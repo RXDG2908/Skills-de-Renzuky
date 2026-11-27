@@ -19,6 +19,38 @@ and obtain the required authorization before an authorized production pause; an 
 remains unresolved rather than being described as passed. This ordering is executed by the release
 executor through the repository's existing publisher; this reference installs no enforcement.
 
+### Replay the next maintenance cycle through every gate
+
+When adding a managed resource, changing replacement behavior, or editing a plan/apply wrapper,
+exercise the next maintenance cycle as well as the first deployment. A certificate upload can
+pass its service-specific plan validator while the publisher's shared-resource lifecycle gate
+rejects the next `create,delete` replacement. Initial creation never exercises that deletion path.
+
+Read the actual entry and follow its invoked validators, target/environment forwarding and
+global lifecycle checks. Use the project's existing offline fixture runner to feed native-shaped
+plan JSON through that complete chain, with synthetic certificate/key values and explicit owner
+identity. Calling only the new validator or mocking the other gates as successful does not test
+the maintenance path. Keep fixture execution outside live backends and cloud writes; where a
+gate cannot run offline, report that boundary and its required verification rather than bypass it.
+
+For a project that explicitly authorizes rotation of its currently bound certificate, cover:
+
+| Plan scenario | Required result through the complete publisher gate chain |
+|---|---|
+| First upload: certificate `create`, existing CDN `update` | Accept only the intended hostname, certificate reference and unchanged non-certificate fields |
+| Next rotation: certificate `create,delete`, CDN `update` | Accept only the dedicated maintenance target/environment, create-before-destroy order and exact old certificate currently bound to that CDN |
+| Repeat after success: both resources `no-op` | Accept after still checking hostname, ownership, certificate presence and the bound ID |
+| Standalone deletion or `delete,create` replacement | Reject |
+| Wrong/missing/empty owner, target, environment or required certificate values | Reject |
+| An unrelated resource mutation or a different old certificate | Reject |
+
+Keep the negative controls on the normal full-apply and teardown routes: they must not inherit
+the maintenance exception. A project-specific rotation exception belongs at the existing lifecycle
+boundary, after proof of the complete restricted plan; do not remove shared-resource protection
+or permit deletion of every resource of that provider type. Read the actual fixture results and
+retain both the scoped-validator and full-chain outcomes. Reuse this evidence while its publisher,
+validators and relevant inputs remain unchanged.
+
 ## 1. Static configuration
 
 Run the repository's canonical formatter and wrapper. If no wrapper exists:
@@ -35,6 +67,67 @@ provider APIs and cannot prove environment values, runtime modules, network acce
 Use variable validation and resource preconditions for values Terraform knows before mutation.
 Postconditions run after a resource operation and do not roll back earlier effects. Terraform `check`
 blocks report warnings and continue, so they are observability rather than a destructive-change gate.
+
+### Preserve typed inputs in the saved plan
+
+When a publisher compares frozen approval values with `terraform show -json`, the release executor
+checks the saved plan's `variables` values separately from evaluated outputs. A `number` constraint
+can produce a numeric output while the original environment input remains a string in `variables`.
+This was reproduced with Terraform 1.5.7 and 1.15.8; it is not a claim that `TF_VAR_*` is invalid.
+
+For a type-sensitive comparison, pass the frozen values through a typed `.tfvars.json` file and
+the actual publisher's `-var-file` path. Preserve the approved values and verify their types in
+the saved plan; do not fix a mismatch by weakening the approval comparison or inventing new values.
+Run the following provider-free control with the release's approved Terraform binary
+(`TERRAFORM_BIN` may select its absolute path). It prints the real CLI version and checks a numeric
+freeze against each saved representation; it does not apply resources or contact a cloud backend.
+
+```bash
+python3 - <<'PY'
+import json, os, pathlib, subprocess, tempfile
+
+terraform = os.environ.get("TERRAFORM_BIN", "terraform")
+env = {k: v for k, v in os.environ.items()
+       if not k.startswith(("TF_VAR_", "TF_CLI_ARGS"))
+       and k not in ("TF_DATA_DIR", "TF_WORKSPACE")}
+env.update(TF_IN_AUTOMATION="1", CHECKPOINT_DISABLE="1")
+expected = 2000000600
+with tempfile.TemporaryDirectory(prefix="saved plan types ") as directory:
+    root = pathlib.Path(directory)
+    (root / "main.tf").write_text(
+        'variable "deadline" { type = number }\n'
+        'output "deadline" { value = var.deadline }\n')
+    (root / "frozen.tfvars.json").write_text(json.dumps({"deadline": expected}))
+
+    def run(*args, variables=None):
+        return subprocess.check_output([terraform, *args], cwd=root,
+            env={**env, **(variables or {})}, text=True, stderr=subprocess.STDOUT)
+
+    print(json.loads(run("version", "-json"))["terraform_version"])
+    run("init", "-backend=false", "-input=false", "-no-color")
+    for name, args, variables in (
+        ("environment", [], {"TF_VAR_deadline": str(expected)}),
+        ("typed-file", ["-var-file=frozen.tfvars.json"], {})):
+        run("plan", "-input=false", "-no-color", "-out=" + name + ".plan",
+            *args, variables=variables)
+        plan = json.loads(run("show", "-json", name + ".plan"))
+        raw = plan["variables"]["deadline"]["value"]
+        output = plan["planned_values"]["outputs"]["deadline"]["value"]
+        assert type(output) is int and output == expected
+        matches = type(raw) is int and raw == expected
+        print(json.dumps({"input": name, "saved_value": raw,
+                          "saved_type": type(raw).__name__,
+                          "integer_freeze_matches": matches}))
+        if name == "typed-file":
+            assert matches
+PY
+```
+
+On the reproduced versions, `environment` reports `saved_type: "str"` and a failed integer
+comparison; `typed-file` reports `"int"` and passes. If another version produces two numeric
+representations, retain that result rather than diagnosing this mismatch. The local control covers
+this numeric representation only. Before publishing, exercise the real wrapper's input construction
+and saved-plan comparison too; a direct CLI control does not prove the wrapper forwarded the file.
 
 ## 2. One environment schema
 
@@ -246,6 +339,28 @@ A zero exit from `terraform apply` proves only that Terraform completed its oper
 environment-specific live verifiers next. Record the staging/promotion receipt only after they all pass,
 and bind it to the saved-plan digest, exact source/artifact identities, verifier set, and timestamp.
 
+Record apply, live verification, deployed identity, evidence storage and executor cleanup as separate
+facts bound to that candidate. Preserve verified application facts when later cleanup fails; keep the
+cleanup failure and the workflow's failure visible. Neither a green job nor `terraform apply` alone
+can replace the required application proof, and retained proof does not authorize deleting an unknown
+executor or bypassing the next environment's isolation requirements.
+
+Choose recovery from the independently observed side effects:
+
+| Established state | Recovery through the canonical release entry |
+|---|---|
+| Application, required live verifiers and identity passed; cleanup failed | Retain the original application proof and retry only safe cleanup. Recheck exact executor identity and in-flight work before deletion; satisfy any required retirement/isolation proof before promotion. Do not rebuild or reapply the unchanged application just to obtain a green workflow. |
+| Apply completed; a post-apply verifier failed | Keep the application unaccepted. Read back current identity/configuration and rerun only the missing verification when its bound inputs still match. Do not replay the consumed plan or repeat the completed apply. |
+| Apply partially completed, or its effects are unknown | Inspect actual state and live resources, then form a fresh, scoped recovery plan under the normal review/authorization contract. Do not infer that a nonzero wrapper exit means no mutation occurred. |
+
+Check the publisher's existing supported modes and applicable authorization before treating a missing
+continuation entry as a blocker. Use a supported retained-executor or other authorized path when it
+can complete the original business outcome while preserving required isolation and evidence. Do not
+make controller repair a prerequisite when that path exists. Repair a necessary action's blocker only
+when no supported path can perform it; continue independent authorized work. Never substitute manual
+apply, change plan timestamps or silently ignore failure. Use section 5's fresh-plan contract for an
+expired plan that has not been applied.
+
 Before production, freshly read the authoritative remote branch and prove the candidate commit belongs
 to it; cached tracking refs are not provenance. After apply, independently read back deployed identity,
 service health, and the real user path. Post-deploy checks remain necessary, but they are detection and
@@ -266,6 +381,63 @@ Keep these checks in the project's canonical pre-deploy wrapper instead of trust
 
 Fail with the concrete mismatch and next action. Do not continue to apply merely to collect a more
 expensive version of the same error.
+
+### Restore an existing host without skipping shared dependencies
+
+When a restoration reuses an existing compute resource or replaces its address, trace the selected
+execution path through the hostname's owning resource and state. An existing-instance branch can
+skip shared reconciliation; a clean compute plan does not prove a DNS record in another state is
+current. Inspect that owner's desired target and live record, then reconcile through its authorized
+publisher. Do not create a second record or move state ownership to repair an address mismatch.
+
+The restoring agent verifies the normal hostname over TLS from the intended consumer's network,
+and exercises SSH with the actual selected `IdentityFile` and `UserKnownHostsFile`. Inspect effective
+selection with `ssh -G <same-options> <host>` using the same constructed options as the selected
+publisher, without connecting; then run the authorized read-only SSH probe with those settings and
+host-key checking intact. Validate the constructed arguments through the actual
+SSH parser, including missing and empty paths the selected publisher declares required; preserve
+deliberate SSH defaults when its contract permits them.
+An IP/`--resolve` probe or another machine's success can isolate a local resolver/proxy failure,
+but cannot certify the failing consumer path. Keep malformed SSH options distinct from DNS or
+server failures; preserve any unverified path.
+
+Replay this branch in the existing project harness with synthetic old/new addresses
+`192.0.2.10` / `192.0.2.20` and `app.example.com`: existing compute + stale separately owned DNS
+must report the mismatch; the supported reconciliation must update the owning record without a
+duplicate; unchanged target must remain a no-op. Test the actual SSH option construction with
+valid, malformed, missing and empty settings. After the normal hostname TLS and SSH probes pass,
+resume the original application journey; infrastructure readiness alone does not close acceptance.
+
+### Relocate a running application on existing compute
+
+Decide which surfaces the request changes: compute, public origin, application revision, database
+schema/data, and object storage. For a placement-only move, reuse the running image by immutable
+identity when the destination supports it. Bind the destination runtime to the intended existing
+database and storage, verify schema compatibility, and retain the old deployment and routing for
+rollback. Decide which deployment owns scheduled jobs and singleton workers across cutover, and
+verify that each shared-state job has just one active owner. An unrelated source upgrade, schema
+replay, or data copy needs its own reason.
+
+Before starting a large transfer or activating an ingress, run the smallest distinguishing probe
+from the consumer that will execute the step:
+
+| Consumer | Verify with that consumer |
+| --- | --- |
+| Destination host fetching the artifact | Fetch a bounded byte range from the proposed route, measure it, and estimate the full transfer. Compare a destination-region cache when geography or routing dominates. Keep objects private, content-addressed and immutable, and verify size and digest after the real download. |
+| Deployment runner and cloud command agent | Check runner egress and job capacity independently of the target agent's control-plane reachability. Round-trip a nonsecret sample through the actual command envelope, interpreter and agent. A queued invocation alone does not establish delivery. |
+| Certificate issuer and shared gateway | Check authoritative DNS and resolution from the certificate host, plus the actual challenge path. Validate the effective gateway configuration and probe existing neighbors. If an unrelated legacy upstream prevents loading the entire configuration, isolate the exact dependency and its owner before any change or reload. |
+| Container engine | After rendering Compose, exercise the affected runtime option on the actual engine with a disposable container, isolated from production data and application jobs. A rendered model can be valid while mount options or other runtime arguments fail at container creation. |
+
+After a failure, identify the last verified boundary and inspect the specific stage's native error
+and live state. Resume from already-verified outputs when their identities still match. For shared
+Compose projects, include stopped containers and their project/service labels in the mutation
+inventory. A targeted service command can remove stopped siblings with the same labels.
+
+Record request acceptance, artifact readiness, public deployment and the affected authenticated
+user journey on separate timestamps. Start-to-journey elapsed time includes waits and retries.
+Report deployment and business verification separately, including untested writes or missing data.
+Check media playback with decoded frames and original downloads with exact bytes when those
+outcomes are part of the release. A signed URL or a moving playhead does not establish either.
 
 ## Primary contracts
 

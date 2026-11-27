@@ -5,7 +5,7 @@ Use **ChatGPT OAuth** through the supported Codex login flow. Keep this route se
 ## How Authentication Works
 
 1. Resolve the actual CLI entry, `CODEX_HOME` and configured credential store.
-2. Choose the supported login branch for that owner: a verified existing native owner below, or a fresh store for an independent grant. The default file store is `~/.codex/auth.json`.
+2. Choose the recovery route against the user's required account and ordinary workflow. Consider usable saved-login adoption and the project's supported source-reuse path before new authorization. Current recovery configuration describes deployed behavior; it does not establish the user's choice or prove reuse unavailable. The default file store is `~/.codex/auth.json`.
 3. Treat the desktop app and CLI as possible consumers of the same store. Separate directories do not create independent server-side grants.
 4. Let only an authorized refresh owner use native authentication; token refresh can rotate credentials.
 
@@ -20,13 +20,13 @@ Use **ChatGPT OAuth** through the supported Codex login flow. Keep this route se
 ### Bind the credential store before changing it
 - Resolve the actual `CODEX_HOME`, credential-store configuration, and CLI entry on the target. The examples below assume the file-backed default `~/.codex/auth.json`; use Codex's supported login flow for another store instead of exporting a keychain.
 - The desktop app and CLI can share the same store. A logout can affect both; do not log out merely to inspect an account.
-- Obtain independent grants for distinct cross-machine or cross-purpose auth roots. In inspected upstream 0.160/0.163 login paths, ordinary browser/device login calls `clear_existing_auth_before_login` → `logout_with_revoke` before OAuth. Do not seed an independent login attempt with old credentials: it can revoke the grant still used elsewhere. This version-specific source order does not describe every login route; the verified 0.165 existing-owner branch below has a different lifecycle. Source order establishes a mechanism, not a captured production revoke request or its success.
+- Obtain independent grants when the actual backend/consumer contract requires independent refresh ownership, or the user has chosen that route. Different machines, directories or purposes alone do not establish this requirement; neither does a suspected refresh risk. In inspected upstream 0.160/0.163 login paths, ordinary browser/device login calls `clear_existing_auth_before_login` → `logout_with_revoke` before OAuth. Do not seed an independent login attempt with old credentials: it can revoke the grant still used elsewhere. This version-specific source order does not describe every login route; the verified 0.165 existing-owner branch below has a different lifecycle. Source order establishes a mechanism, not a captured production revoke request or its success.
 - Preserve an explicitly authorized **TRANSFER** of a verified login as a separate single-owner recovery case. Confirm which source consumers will stop using the grant before the target takes ownership; the transfer does not authorize concurrent copying, refreshing or re-login against that grant. Do not repeatedly reinstall rejected credentials.
 - Back up credential bytes for local recovery, but do not treat that backup as a way to reverse server-side revocation. Never use destructive logout as an account diagnostic.
 
 ### Bind refresh ownership before native queries
 - Treat even a nominally read-only quota query as potentially refreshing credentials, including native workspace 401 recovery. File equality before/after a query and access-token expiry gating cannot enforce no server-side refresh.
-- Before initializing a native client or quota collector, bind an authorized refresh-owning source. Reuse the project's deployed provider/query owner when present; use independently obtained grants for separate query and execution roots. If ownership is unknown, stop that native query rather than testing it against a copied grant.
+- Before initializing a native client or quota collector, bind an authorized refresh-owning source. Reuse the project's deployed provider/query owner when present; apply the actual consumer's refresh-ownership contract; separate query and execution roots alone do not require independent grants. If ownership is unknown, stop that native query rather than testing it against a copied grant.
 - Keep cached identity, authentication, quota, process adoption and billing as separate facts. If the user requires no old-account Credit consumption, arrange already authorized fresh-account execution or handoff before long work and verify its actual account. Replacing the default file does not switch a running TUI.
 
 ### Check existing sessions separately
@@ -83,9 +83,9 @@ Bind the approved target host, target user/home, expected account, and authoriza
 For an already-running native owner, first [compare the live account and saved login](#existing-native-owner-recovery). Use [same-owner OAuth adoption](#existing-native-owner-oauth-adoption) when new authorization is needed and the owner's browser-login capability is verified. The fresh-store steps below remain the route for independent grants and old or unverified login implementations; they are not a requirement to restart every existing process.
 
 1. **Resolve the entry the user actually runs.** Inspect the target through its login shell, including wrappers and process-scoped network configuration. On macOS, an approved SSH alias can run `/bin/zsh -lic 'command -v codex; codex --version'`. Do not assume a Homebrew path or call a native package binary when the normal entry supplies its network environment. Use the existing remote/network owner if the authenticated command plane fails.
-2. **Separate identity, validity, and quota.** Cached email/plan metadata and `codex login status` locate a login; neither proves its refresh token works or that quota remains. Bind refresh ownership before native initialization. If the target already has the expected account and a fresh authorized request succeeds, keep that valid login and finish without replacing it or requesting another authorization. Distinguish authentication rejection such as `invalid_refresh_token`, quota rejection and transport failure. Stop repeating invalid credentials; stop only task-owned probes whose terminal authentication failure is established.
+2. **Separate identity, validity, and quota.** Cached email/plan metadata and `codex login status` locate a login; neither proves its refresh token works or that quota remains. Bind refresh ownership before native initialization. If the target already has the expected account and a fresh authorized request succeeds, keep that valid login and finish without replacing it or requesting another authorization. Distinguish authentication rejection such as `invalid_refresh_token`, quota rejection, model-entitlement gaps, and transport failure: before upgrading a host or fleet to a higher-tier model, verify the account's `models_cache.json` actually lists that model slug (a valid lower-tier login passes auth but still fails model capability verification). Stop repeating invalid credentials; stop only task-owned probes whose terminal authentication failure is established.
 3. **Preserve the target before mutation.** For a file-backed store, create an exact private backup in a directory with mode `0700`, keep the file `0600`, and independently verify its bytes. Preserve target config, history, sessions and Hooks. Never print tokens, put them in command arguments, or copy a whole home directory. A backup cannot undo server-side revocation.
-4. **Choose independent login or explicit TRANSFER.** For distinct roots, obtain a fresh grant in step 5. Only for an authorized single-owner transfer, verify the source account and actual access, release its consumers without logout/re-login, transfer privately, and check identity and integrity. If verification refreshed the source, transfer the resulting current credentials. Continue at step 8; do not run login on the transferred grant. If rejected, use a fresh empty attempt for authorized recovery rather than recycling the cache.
+4. **Choose supported reuse or new authorization.** Check the selected source/store, active consumers and supported refresh ownership against the requested workflow. A mature copy path does not prove every concurrent use is supported; an independent policy setting does not prove copying is impossible or user-selected. Keep observed state, deployed policy and decision provenance separate; do not invent a policy value or historical reason. Check the actual operation and consumer before assigning side effects. Do not label a source probe, export or GET as refreshing merely because a native client can refresh; if unverified, keep that operation unknown and continue metadata/code assessment. Apply its verified ownership and authorization contract rather than requiring every probe to be non-refreshing. A reuse preference guides the requested recovery, not a policy-migration task, proposal or approval item. Request a decision only for a specific necessary write outside existing authorization; supported OAuth already covered by that authorization needs no new approval. For an authorized single-owner transfer, verify the source account and actual access, release its consumers without logout/re-login, transfer privately, and check identity and integrity. If verification refreshed the source, transfer the resulting current credentials. Continue at step 8; do not run login on the transferred grant. If rejected, use a fresh empty attempt for authorized recovery rather than recycling the cache. If the required reuse path remains unverified, state the concrete missing evidence or implementation restriction. Unknown evidence supplies no new permission and cancels no applicable existing authorization.
 5. **Start login in a fresh EMPTY auth store.** Create a task-owned `0700` attempt directory with no old auth; preserve only necessary CLI entry/network settings and applicable workspace restrictions. For file-backed login, bind both `CODEX_HOME` and `cli_auth_credentials_store="file"` explicitly so a new directory cannot silently select a shared keyring. Use the same resolved wrapper/network context and verify it honors that attempt binding. Run supported `codex login` or `codex login --device-auth` there, not over the live target. Retain the task-owned process/provider request handle, URL, current code and expiry. The request authorizes only the named account and scope; do not change device policy or privileges.
 
    For a verified empty file-store attempt, use the resolved entry in place of `codex`:
@@ -98,7 +98,7 @@ For an already-running native owner, first [compare the live account and saved l
 
    For another store, require owner-verified isolation and supported installation; do not assume a new home isolates a keyring or export one.
 
-6. **Complete the browser half with the existing controller.** Use an available, authorized browser automation owner (`ego-browser` when installed). Otherwise use an existing approved controller or hand off the same authorization page for the human-only step; do not install a browser or extract cookies as an implicit prerequisite. Open the URL emitted by the attempt CLI, confirm the expected email before continuing, and enter only the code from that still-running CLI. Inspect the current visible form, including separately rendered code-character inputs. Wait for visible input or completion state, not merely the presence of a hidden input. Treat MFA, disabled device authorization, an expired code, or a different account as an explicit recovery condition; do not retry the old code or approve a different account. For expiry, first confirm/cancel the task-owned old attempt, then obtain a new code.
+6. **Complete the browser half with the existing controller.** Use an available, authorized browser automation owner (`ego-browser` when installed). Otherwise use an existing approved controller or hand off the same authorization page for the human-only step; do not install a browser or extract cookies as an implicit prerequisite. When completing remote browser OAuth through a local `127.0.0.1:1455` SSH callback tunnel, serialize one host at a time with an ephemeral ControlSocket torn down after each confirmation (verify port `1455` is free with `lsof` before the next host). Open the URL emitted by the attempt CLI, confirm the expected email before continuing, and enter only the code from that still-running CLI. After clicking an account on a federated SSO chooser, wait for the redirect to settle rather than re-clicking over a loading overlay. Inspect the current visible form, including separately rendered code-character inputs. Wait for visible input or completion state, not merely the presence of a hidden input. Treat MFA, disabled device authorization, an expired code, or a different account as an explicit recovery condition; do not retry the old code or approve a different account. For expiry, first confirm/cancel the task-owned old attempt, then obtain a new code.
 7. **Verify the attempt before installation.** Require the CLI's successful terminal exit, then use the existing provider's bounded native account observation to verify the attempt's expected identity and server access through the same entry, home and store without exposing credentials. If this observation cannot establish access, use the separately authorized model-request check below; do not silently treat cached identity as a substitute. Browser success alone, a lost CLI receipt or a failed token exchange cannot pass this step. Keep unknown attempts bound to their original handle and reconcile before retrying.
 8. **Install through the bound owner and read back.** Use the provider's existing protected installation, or coordinate exclusive access to the exact target file store, recheck target identity and unchanged pre-install state, and atomically install only the verified current auth with mode `0600`. Preserve target config/history/Hooks; do not replace the directory. Independently confirm target identity, permissions and installation before target validation. Hand refresh ownership from the attempt to the confirmed target; do not keep querying both stores. On timeout or unknown write receipt, inspect/query the same operation before retry; do not overwrite or start another login to diagnose it.
 9. **Verify target access and report its scope.** Read the installed target through its refresh-owning provider and ordinary entry, then confirm the expected identity remains selected. For quota-driven continuation apply the check above and verify the first useful business action on that target; do not require another no-op when equivalent fresh access evidence already exists. Report identity, authentication, quota, existing-process adoption and Credit policy separately. Finish the browser controller's task and read task-owned probes to terminal state; preserve other users' sessions. Arrange an authorized execution handoff before long work if the current TUI has not adopted the required account.
@@ -111,12 +111,64 @@ account with the account reported by that same live owner. Cached identity locat
 the saved login; it does not prove server access, remaining quota or session adoption.
 Minions-managed account binding remains with Account Manager.
 
+Before starting a switch, ask that owner for the exact target's supported
+saved-login route and eligible registered sources. A browser's SSO session, a
+saved Codex grant and the running owner's adopted account are different facts.
+Check source identity/validity and target adoption capability separately. A
+missing adoption capability does not invalidate a saved login; a registered
+source does not prove this owner can adopt it. Prefer supported saved-login
+adoption. When unavailable, retain the precise capability or source failure and
+choose only an already authorized recovery route; do not silently fall through
+to new browser authorization or copy credentials outside the existing owner.
+
 | Observed state | Next action |
 |---|---|
 | The live owner already uses the expected account and authorized work succeeds | Keep the login and continue the task; do not restart or log in again. |
 | An already authorized expected login is saved, but the shared daemon still reports the previous account | Consider the saved-login adoption below, with explicit authority for its process-wide effect. |
+| An eligible saved login exists, but this owner cannot adopt it through its supported interface | Report the target capability gap separately from source validity; retain the login and use only an authorized recovery route. |
 | The store and live owner agree, but authentication fails | Use the existing refresh-owning provider's supported recovery; do not infer that another account must be adopted. |
 | No usable expected login is available | Choose the verified [same-owner OAuth](#existing-native-owner-oauth-adoption) or [independent-grant/TRANSFER](#remote-account-switch-and-expired-login-recovery) route. |
+
+Report the exact session's observed account, the original operation's receipt
+and subsequent useful work separately. The expected live account can be observed
+while the operation remains `unknown`; neither fact substitutes for the other.
+A matching account alone does not prove later requests used it or every task
+resumed. Read back the original request through its owner; do not start another
+login or restart merely to repair its receipt. If no replayable completion exists,
+retain that gap instead of promoting a current-account observation to operation
+success. Preserve the original SIDs and pending work throughout recovery.
+
+When the request covers both newly launched and existing sessions, verify both
+through the ordinary entry and the bound existing-session observer. A new
+session's native `/status` can establish its displayed account; an existing
+session's SID+cwd+unique-runtime observation can establish its current owner
+identity. Worker preferences, fresh quota, published candidates and another
+session's successful request do not cover those two checks. State the verified
+set and leave unresolved sessions explicit. Neither account check proves that
+an old task automatically resumed; require subsequent useful work under that
+original session before claiming continuation.
+
+If the live identity matches but the original login receipt remains unknown,
+keep the same request and its barriers. Use the owning controller's supported
+expired-request reconciliation when applicable; retain the original journal and
+failed/unconfirmed login result. A released resource or a successful current
+account/limits read is a reconciliation result, not retroactive login success.
+
+For an authorized routine switch on an existing saved-login/shared-owner path,
+keep the operation lane limited to the deployed owner's preflight, any supported
+target-scoped quota refresh, one original request, same-ID status/observation,
+and target-account readback from that same owner. Measure the 60-second budget
+from the user's request to that readback. Do not put code edits, tests, dependency
+installation, PRs, builds, deployment or an all-account refresh in this lane.
+If a deployed consumer lacks a required fix, report that attempt as missed;
+repair it in the separately authorized engineering lane without moving the start
+time or retroactively marking the original operation successful. New OAuth,
+MFA, independent grants and exceptional recovery do not inherit the routine
+60-second guarantee; their original IDs and safety barriers still apply.
+
+### Pre-clear challenges without transferring the formal AM space
+
+If Cloudflare is expected to block a shared-owner OAuth flow, use a neutral `https://auth.openai.com/` page with no OAuth parameters before the formal POST. The user may complete the human challenge there and stop without logging in. Once Account Manager creates the formal login TaskSpace, its browser consumer owns that space through success-page observation and finish/verify on the ordinary success path. If that consumer positively identifies a user-verification challenge, it stops page input without finishing or transferring the space; the same native receiver and login ID settle the original request within its existing deadline. Do not call `handOff`, `claimTaskSpace`, automatically enter a security code, or drive the space from another agent: transferring ownership makes the consumer's snapshots fail. A Signed in page still requires the independent account, original-receipt and continuation checks above.
 
 ### Adopt a saved login in a shared daemon
 
@@ -219,6 +271,11 @@ it does not require a model turn. Use the following model-request check only whe
 authorized and necessary to establish execution access, or replace its no-op with
 the first bounded useful action from the original task and inspect that result.
 
+Keep the ordinary entry's already-adopted sandbox and permission settings. Express
+this probe's no-tools/no-edits intent in its prompt; do not silently add a different
+test mode. A separately requested sandbox variant keeps its own verdict and cannot
+substitute for acceptance through the user's normal entry.
+
 For a build supporting `--no-daemon`, bind the check to an independent process as
 below. Confirm that option in the selected ordinary entry's `--help`; if unavailable,
 resolve its process/auth isolation before using the result as target-store evidence.
@@ -228,9 +285,14 @@ resolve its process/auth isolation before using the result as target-store evide
 # Use the resolved normal CLI entry and its required network context.
 CODEX_HOME="${AUTH_CHECK_HOME:?Set the verified attempt or target root}" \
   codex --no-daemon -c 'cli_auth_credentials_store="file"' \
-  exec --skip-git-repo-check --ephemeral --sandbox read-only --json \
+  exec --skip-git-repo-check --ephemeral --json \
   'Reply only OK. Do not use tools.'
 ```
+
+Require a successful completed turn with the requested nonempty final response;
+exit 0 with an empty turn or zero-output-token receipt is not response proof.
+Retain matched turn usage when exposed; missing usage is an evidence limit, not
+an authentication rejection.
 
 Bind an authorized refresh owner before this probe; it is a real request and can use allowance or Credit under that account's policy. For a non-file store, retain the owner's supported store binding rather than applying this file-store example. Use a bounded task-owned process and inspect its actual terminal result. Do not retry a known authentication rejection until credentials change. Success proves access at that time, not full remaining quota or adoption by already-running sessions. See [OpenAI authentication documentation](https://developers.openai.com/codex/auth/) for supported login/cache mechanisms.
 

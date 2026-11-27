@@ -14,9 +14,34 @@ Keep runtime definitions in their executable owners:
   conditions and job deadlines. Inspect any command-specific timeout there before
   treating the job deadline as a timeout for each command.
 - [test-suites.txt](../scripts/ci/test-suites.txt): admission criteria and registered suites.
+- [select_registered_suites.py](../scripts/ci/select_registered_suites.py): diff-based
+  suite selection and fail-closed on-demand tool flags (`need_*`).
 - [run_registered_tests.sh](../scripts/ci/run_registered_tests.sh): dispatcher commands,
-  file selection and aggregate failure status. This runs the registry, not every
-  workflow step.
+  file selection and aggregate failure status (runs `python-unittest` suites via
+  [run_unittest_parallel.py](../scripts/ci/run_unittest_parallel.py)). This runs the
+  registry, not every workflow step.
+
+## Repository PII dispatch
+
+Read [.githooks/pre-push](../.githooks/pre-push) for the delegated PII stage's
+runtime selection, timeout override and cap, then inspect its referenced shared
+runner and guard. Keep those values in the executable owners. The PII stage's
+deadline does not measure or bound the entire Git push. Diagnose completed scan
+receipts through the guard's existing operating SOP before requesting another scan.
+
+Treat the public PII stage as fail-closed. Missing or non-executable guards,
+missing publication runtimes, repository-controlled guard/runtime paths, and
+missing, malformed, truncated or incomplete repository worktree inventories all
+block the push with exit 2. Restore the external guard or required runtime
+through its owner, then retry the normal push. Do not report a mainline-only run
+as a successful PII scan, weaken the dispatcher, or bypass it.
+
+Use [test_pii_hook_dispatch.py](../scripts/ci/test_pii_hook_dispatch.py) for the
+actual delegation boundary, publication-budget arguments and failure propagation:
+
+```bash
+python3 -m unittest discover -s scripts/ci -p test_pii_hook_dispatch.py -v
+```
 
 ## Bind the check before diagnosing it
 
@@ -56,9 +81,47 @@ For GitHub readback and authorized reruns, use
 When evidence establishes an installation/environment failure, keep that result and
 the unrun steps visible. An authorized retry must bind the same candidate and unchanged
 inputs; verify the new runner, actual installation result and final required-check state.
+If a release's browser download endpoint repeatedly fails, compare the pinned asset
+through the official release API before changing the installer in
+[ci.yml](../.github/workflows/ci.yml). Accept recovery only after installation,
+the scanner's positive control and the repository scan all succeed.
 Do not loop reruns while the cause remains unknown or replace a required check with an
 unrelated local green run. Local reproduction must use the workflow's relevant environment
 and declared dependencies; preserve prior valid results when their inputs have not changed.
+
+## Deleted-target Markdown links
+
+Use [the checker](../scripts/ci/check_deleted_markdown_links.py) after moving or
+removing tracked paths. Bind the baseline and final integrated candidate, then
+inspect every Markdown consumer in that candidate, including files outside the
+original diff:
+
+```bash
+repo="$(git rev-parse --show-toplevel)" || exit 1
+base="$(git rev-parse '<base-ref>^{commit}')" || exit 1
+candidate="$(git rev-parse '<final-candidate-ref>^{commit}')" || exit 1
+uv run --directory "$repo/daymade-skill/skill-creator" --frozen \
+  --with markdown-it-py python "$repo/scripts/ci/check_deleted_markdown_links.py" \
+  --repo "$repo" --base "$base" --candidate "$candidate"
+```
+
+Run this example from the repository checkout; replace the ref placeholders with
+the selected baseline and final integrated candidate. The `--directory` option
+selects the locked tool project, while `--with` supplies the checker's additional
+parser dependency without changing that project's lockfile or installing globally.
+Read Git objects rather than working-tree repairs. Exit `0` means no covered stale
+link was found (including an explicit no-deletions skip), `1` reports stale consumers,
+and `2` means verification
+was incomplete or input was invalid. `--json` exposes the exact commits, removed
+path count, examined Markdown count and issues. Issue line numbers identify the
+containing Markdown block.
+
+Check relative Markdown links/images and this repository's GitHub `blob/main` or
+`tree/main` URLs to paths that existed in the baseline and are absent in the final
+tree. Ignore code examples, plain mentions, other repositories, immutable-revision
+URLs and unrelated inherited broken links. Keep bare paths, Wiki links, raw HTML
+and other uncovered forms under
+[Docs Cleaner's reference-maintenance procedure](../daymade-docs/docs-cleaner/SKILL.md#updating-references-to-a-file-you-moved-or-deleted).
 
 ## Temporary-Git fixture lifecycle
 

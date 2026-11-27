@@ -34,6 +34,16 @@ Then enforce these boundaries:
    A collaborator-owned worktree, branch, or PR discovered later stays report-only until the user
    names it as a change target. If the user says to leave it alone, record that exclusion and do
    not inspect its working-tree contents, back it up, merge it, unlock/remove it, or mutate its refs.
+- **Resolve authority from the current request and applicable standing user instructions.**
+   Authority for any action under this Skill is the current request read together with the standing
+   user instructions that apply to this task (for example, a standing instruction that a task ends
+   with checks, commit, publication, readback, and retiring that task's own temporary
+   branches/worktrees). Later user restrictions still control. Splitting the work into phases alone
+   does not revoke authority the task already carries: when the task already includes retiring its exact temporary resources, complete Mode E
+   within that same task — a new task or fresh confirmation solely for entering retirement is a
+   re-ask, not a gate. Mode E's evidence, preservation, and readback gates still apply in full.
+   A merge alone still does not authorize extra targets, and targets the task's authority does not
+   name stay report-only until separately authorized.
 - **Preserve the smallest set threatened by the next authorized destructive action.** If the
    current phase is only commit/push/verify and no deletion, reset, gc, history rewrite, or
    worktree removal is authorized, do not create an all-refs bundle or pin every dangler.
@@ -371,18 +381,25 @@ The load-bearing few:
   branch inside the same checkout does not isolate the shared working files, current branch, or
   index. Writer ownership comes from the repository's task/coordination contract, not a guessed
   file list. If ownership is unclear or another writer is active, do not mutate the checkout.
-  (§ Shared checkout and concurrent sessions: one writer — also governs the two "parallel session"
-  bullets below, and now also covers finding an unidentified writer by process evidence rather
+  (§ Shared checkout and concurrent sessions: one writer — also governs the "parallel session"
+  bullets below and covers finding an unidentified writer by process evidence rather
   than a guessed name.)
 - **Commit before switching and push WIP early.** Prefer a remote-backed commit over stash
   juggling, but preserve a higher-authority narrow stash exception; never use an unscoped stash
   to make a dirty checkout look ready.
   (§ Parallel / multi-branch work; § Push work-in-progress branches early.)
+- **Failed fast-forward or partially synchronized checkout:** follow
+  [Guarded checkout recovery](references/prevention_practices.md#guarded-checkout-recovery).
+  Without a verified guarded synchronizer, wait for the WIP owner; do not substitute an ad hoc
+  patch/hold fast-forward.
 - **Worktrees are explicitly authorized, named exceptions — not the standing default.** They
   isolate working files, `HEAD`, and index but still share refs, stashes, object storage, config,
   and hooks, and do not copy ignored dependencies. When approved, a linked worktree is safer than
   an invisible independent clone but remains a separately audited retirement target.
   (§ Audit every authorized worktree before retirement.)
+- **For an authorized sparse worktree, initialize and verify the complete index** through
+  [Initialize an authorized sparse worktree](references/prevention_practices.md#initialize-an-authorized-sparse-worktree)
+  before editing and after staging; a path-limited checkout does not seed the baseline.
 - **Handoff and merge by exact commit, then finish with an AND gate.** Record branch, local `HEAD`,
   and fresh remote tip; require them to equal the handoff SHA. Direct merges name that SHA, not the
   branch. Hosted merges use an expected-head-SHA precondition when available, or an immediately
@@ -392,8 +409,9 @@ The load-bearing few:
   can write this checkout counts as a writer even when its paths are disjoint. Before Git mutation,
   the project's existing coordination must prove it quiescent and transfer exclusive ownership;
   without that mechanism, stay read-only and report the gap. Do not stop, reconfigure, or invent a
-  lease for automation under this generic Skill. Retire refs or checkouts only through separately
-  authorized Mode E evidence. (§ Known automated writers are not session-owned WIP.)
+  lease for automation under this generic Skill. Retire refs or checkouts only through Mode E
+  evidence, with authority resolved per the authority definition in the Outcome contract above.
+  (§ Known automated writers are not session-owned WIP.)
 - **Confirm the current branch before committing** (`git branch --show-current`) — a fix committed
   onto the wrong feature branch is invisible to its real PR and easy to lose on cleanup.
   (§ Confirm the branch before every commit — including why removal from the wrong branch waits
@@ -418,7 +436,8 @@ The load-bearing few:
   follow the incident-only relocation procedure in § Recover stranded work after a parallel session
   switched the shared tree: prove your files match
   across bases, commit only explicit paths, and restore the prior branch before handing ownership
-  back. Branch deletion remains a separately authorized Mode E action.
+  back. Branch deletion remains a Mode E action, with authority resolved per the authority
+  definition in the Outcome contract above; a merge or handoff does not itself authorize it.
 - **The inverse case: another session's *commit* lands on your branch, and every check you already
   run stays green.** In a shared checkout, a commit a sibling session makes while `HEAD` sits on
   your branch becomes a parent of yours and ships inside your PR. `git branch --show-current` names
@@ -453,7 +472,7 @@ The load-bearing few:
   commit, your own earlier commits included, and exits 0. Then re-run the detection above: the
   rebase's exit code does not tell you whether it took something of yours with it. Retiring either
   ref afterwards requires Mode C/E deletion-grade evidence, not a guess. Full procedure,
-  and why the two obvious "did their work survive?" probes return the wrong answer, in **A foreign
+  and why the "did their work survive?" probes return the wrong answer, in **A foreign
   commit adopted onto your branch** in
   [references/prevention_practices.md](references/prevention_practices.md). Real incident: a
   sibling session committed while `HEAD` sat on a freshly created branch; the PR carried that
@@ -526,15 +545,18 @@ The load-bearing few:
 
 The opposite worry from Mode A: not "I lost something" but "these leftovers are piling up —
 which can I destroy?" Deleting is trivial; **proving each item is superseded is the work**.
-Start from the Outcome contract. For an exhaustive audit or unknown target, run checkout discovery;
+Start from the [Outcome contract](#outcome-contract--keep-the-safety-net-subordinate-to-the-users-job), including its authority definition.
+For an exhaustive audit or unknown target, run checkout discovery;
 for one named worktree/branch, stay in its owning repository. Run `git_loss_audit.sh` only when all
 worktrees/refs/tags/reflogs/stashes/danglers it enumerates are inside evidence scope; treat inspect-only
 objects as report-only, keep explicitly excluded collaborator resources out of both the retirement
 plan and its terminal counts, then retire only the named targets. If any enumerated surface is
 excluded, do not run the full loss audit or an `--all-refs` export; use checkout/ref-scoped checks
 and targeted exports instead. Preserve the original authorized outcome when a batch finishes:
-unreviewed refs and unlanded keeper changes remain unfinished even after its worktrees or backup
-have been handled.
+give every original inventory item an explicit outcome, and leave unreviewed refs and unlanded
+keeper changes unfinished even after its worktrees or backup have been handled. Preservation alone
+is not delivery; apply [the terminal-state proof](references/merge_verification.md#5-prove-the-user-visible-terminal-state)
+before claiming either a retained-recovery or no-leftovers outcome.
 
 **Step 1 — classify each leftover: live WIP, or superseded draft?** Evidence ladder, strongest first:
 
@@ -557,9 +579,13 @@ have been handled.
    the leftover is a superseded draft. Real case: a stash labeled "unfinished dev" held a 1128-line
    renderer; main's version was 1151 lines — the same functions *plus* a later feature parameter.
    Restoring that stash would have been a regression, not a recovery.
-4. **Function/marker-level probe** — grep the base for the leftover's distinctive additions
-   (`def new_helper`, a constant, an error string). All present on the base → superseded.
-   This catches "absorbed into a refactor" cases where file shapes changed too much for rung 2.
+4. **Function/marker-level candidate search** — grep the base for the leftover's distinctive
+   additions (`def new_helper`, a constant, an error string) only to locate candidate current code.
+   Then compare every affected hunk and behavior with the current base and its current consumers.
+   All markers present, a longer new file, an identical function name, no currently configured
+   caller, or a historical merge alone does not prove that the effective current change is
+   delivered. A complete hunk/behavior and current-consumer comparison can still prove legitimate
+   supersession through a refactor; otherwise the affected behavior stays live.
 
 Anything you cannot prove superseded stays alive (same safety bias as Mode C: a false "superseded"
 loses work; a false "still live" costs a branch name). One warning that changes verdicts: **the
@@ -568,24 +594,23 @@ early draft; judge content against the current base, never the name. Worked exam
 rungs (including the squash-artifact and absorbed-into-refactor cases):
 **[references/merge_verification.md](references/merge_verification.md)** § Supersession triage.
 
-**Step 2 — after deletion authority exists and immediately before deletion, preserve exactly what
-that deletion threatens:**
+**Step 2 — after deletion authority exists, finish preparation, then freeze and preserve exactly
+what deletion threatens:**
 
 Apply [the preservation decision](references/merge_verification.md#preservation-before-retirement)
-before exporting. A clean temporary checkout whose exact tip is already an ancestor of an
-independently verified, retained remote main needs no redundant history bundle. Keep a ref-to-full-SHA
-manifest and recheck both the tip and retained carrier immediately before deletion. Content-only
-containment after a squash is not this exact-object exemption. Unique WIP, ignored files, independent
-clone metadata and submodule objects still need their existing preservation checks.
+before choosing an export. For linked worktrees, follow the complete
+[worktree retirement procedure](references/merge_verification.md#worktree-retirement--prove-the-checkout-is-disposable-before-removal),
+including retained carriers, rebase withdrawals, dependency caches, submodules and interrupted preparation.
 
 ```bash
 # Only when the preservation decision requires a recovery export.
-scripts/git_export_before_drop.sh --branch <branch> --out <external-backup-dir>
+SKILL_ROOT="<absolute-loaded-git-safety-net-directory>"
+"$SKILL_ROOT/scripts/git_export_before_drop.sh" --branch "<branch>" --out "<external-backup-dir>"
 # Pin only an authorized dangling SHA; leave unrelated danglers report-only.
 git update-ref refs/dangling-backup/<sha> <sha>
 # Full ref topology: only when every captured ref is explicitly authorized.
-scripts/git_export_before_drop.sh --all-refs --out <external-backup-dir>
-scripts/git_export_before_drop.sh --verify-current <external-backup-dir>/all-refs.bundle
+"$SKILL_ROOT/scripts/git_export_before_drop.sh" --all-refs --out "<external-backup-dir>"
+"$SKILL_ROOT/scripts/git_export_before_drop.sh" --verify-current "<external-backup-dir>/all-refs.bundle"
 ```
 
 The targeted `update-ref` reaches only the authorized dangling commit. If every reported dangler is
@@ -595,8 +620,7 @@ incremental bundle or a size limit. Inspect the selected object scope and destin
 exporting. `--all-refs` captures branches, tags, stashes, hidden backup
 refs, and linked-worktree HEAD refs, so it is valid only when that whole captured set is authorized;
 add `--all-stashes` only when stashes are also deletion targets. `--verify-current` is the final
-compare-and-swap gate: it exits 1 if any recorded ref moved or disappeared. Refresh remote authority
-before it, and reclassify a changed tip before rebuilding a required bundle. Without a bundle, compare
+compare-and-swap gate: it exits 1 if any recorded ref moved or disappeared. Without a bundle, compare
 against the frozen ref manifest instead. Keep backups outside the repository; never turn
 one branch into a repo export.
 
@@ -608,29 +632,47 @@ coordination to prove quiescence and transfer exclusive ownership through final 
 reference adds the moving-ref inventory, dirty-WIP preservation, immutable-candidate, duplicate-PR,
 and final branch-count gates that a single-branch retirement does not need.
 
+**Mixed WIP convergence — one shared checkout, several residue types.** Use this recipe only
+after [Mode E](#mode-e--retire-worktrees-stashes-and-branches-safely) authority and per-path
+evidence are satisfied:
+
+1. Pin current `HEAD` (`OLD`) and a fresh `origin/main` SHA (`TIP`). Inventory
+   tracked/untracked paths with `git status --porcelain=v1 --untracked-files=all` and
+   ignored paths with `git ls-files --others --ignored --exclude-standard -z`. Do not
+   declare "blocked by collaborator WIP" from dirty line count or a diverged local `main`
+   alone: classify both **working-tree and index** blobs (`git hash-object` /
+   `git rev-parse <ref>:<path>`) against `TIP`, recent ancestor commits, and other
+   local/remote branches or open PR heads into `landed residue`, `superseded source`,
+   `disjoint from OLD..TIP`, `already committed on another branch/PR`, `runtime logs`,
+   `rebuildable dependency`, or `unknown` (truly uncommitted novel delta overlapping
+   `OLD..TIP`). Check whether any diverged local `main` commit is already superseded by a
+   merged PR on `origin/main`. Back up only bytes not already recoverable from a ref or
+   history (or keep a small patch backup when reconciling paths committed on another
+   branch/PR); do not create a blanket stash or bundle.
+2. Restore landed, superseded, or verified-committed-elsewhere overlapping source from the
+   pinned ref (preserving disjoint dirty paths untouched and notifying any active peer
+   owner), remove only logs proven reproducible, and leave `unknown` overlapping paths
+   untouched and blocking.
+3. Resolve the exact external `sync-main-to-origin.sh`, read its source/usage, and verify the
+   `<repo> <pinned-origin/main>` interface plus plan/exit contract before running it; stop if the
+   helper is absent or differs. It is not bundled here. For content-only checkout alignment, use
+   [git_align_checkout.sh](scripts/git_align_checkout.sh) under its own contract, not as a substitute
+   for ref synchronization.
+4. Verify local `main` equals a freshly read remote SHA,
+   `git status --porcelain=v1 --untracked-files=all` is empty — or, when Step 2 preserved
+   disjoint collaborator dirty paths, contains only those explicitly attributed disjoint
+   paths with zero remaining overlapping, residue, or unclassified entries — and the ignored
+   inventory has no unclassified path. Explicitly record any retained ignored dependency as
+   rebuildable and outside the residue set; otherwise it blocks completion.
+5. Retire only task-owned temporary resources through the
+   [worktree retirement helper](references/worktree-retirement-helper.md); retain unknown or
+   collaborator-owned resources.
+
 **Step 3 — destroy, in the safe order:**
 
 - Stashes: drop from the **highest index down** (`drop stash@{2}` before `stash@{1}`) — indices
   shift as you drop, and top-down keeps every number meaning what your backup filenames say.
-- Linked worktrees: require an empty `git -C <path> status --porcelain=v1 --untracked-files=all`,
-  then inventory ignored paths separately with `--ignored`. A normal clean status hides `!!`
-  files, and no bundle can preserve them; copy out anything not proven reproducible, preserve its
-  relative path, and verify it against a recorded pre-removal content hash.
-  Record the exact HEAD, prove it contained/superseded against a freshly fetched base, apply the
-  preservation decision above, retain its exact ref manifest or required verified bundle, and obtain
-  current-session deletion authority. As the final pre-remove gate, re-run the empty status and
-  the complete ignored inventory. Require exact equality with the frozen
-  pre-removal manifest for every ignored path, entry type, file hash, and symlink target, and
-  re-verify each preserved source and backup copy; any difference aborts. Removal must be the next
-  operation. Try `git worktree remove <absolute-path>` without force first. Only a clean,
-  fully preserved submodule worktree refused specifically because of its submodules may use
-  the controlled single-`--force` branch in the referenced § Worktree retirement procedure; dirty, unknown,
-  locked, occupied, or incompletely backed-up state still stops removal. Afterwards prove the path and
-  registration are gone while the recorded HEAD still resolves through the kept branch/base or the
-  verified bundle and every copied ignored item still matches its recorded hash. Never remove the
-  primary/current checkout; retire its branch only as a separate,
-  separately authorized action. Follow
-  **[references/merge_verification.md](references/merge_verification.md)** § Worktree retirement.
+- Linked worktrees: complete [Worktree retirement](references/merge_verification.md#worktree-retirement--prove-the-checkout-is-disposable-before-removal).
 - Local branches: prefer `git branch -d` (refuses unmerged); use `-D` only for items Step 1
   proved superseded, backed up, and the user authorized deleting. **A squash-merge is the usual
   reason `-d` refuses a branch whose content is fully merged**: `-d` judges by commit ancestry, and
@@ -677,18 +719,22 @@ and final branch-count gates that a single-branch retirement does not need.
 - **Independent clones need ref-complete preparation before retirement.** A clean worktree says
   nothing about clone-only refs, reflog history, ignored bytes, stashes, hooks/config, or an
   `objects/info/alternates` dependency created by `git clone --shared`. Run
-  `scripts/git_prepare_clone_retirement.sh --clone <absolute-clone> --survivor <absolute-kept-checkout> --out <new-external-backup-dir>`;
+  `scripts/git_prepare_clone_retirement.sh --clone <absolute-clone> --survivor <absolute-kept-checkout> --out <new-external-evidence-dir>`;
   it refuses those hidden loss states, every clone-only unreachable Git object, partial/promisor
   clones, attached linked worktrees, local submodule repositories, known Git LFS/annex object stores,
-  tracked content filters, and repository-local config/hook indirection that the recovery archive
-  cannot resolve safely. It disables repository fsmonitor execution, freezes ref tips plus
-  symbolic-ref topology and metadata file types/modes, then creates a self-contained all-refs bundle
-  and a content-bound receipt. Finish every preliminary Git probe, freeze the absent quarantine
-  target, run process occupancy by itself, then run `--verify-current <backup-dir>` as the final
-  probe with the authorized no-clobber quarantine move as the **next operation**. This order keeps
-  `lsof` from observing a sibling Git process without opening a larger post-verification gap. Prove
-  old-path absence + new-path presence; permanent deletion is a separate explicit decision. Full
-  READ-DO sequence and `--shared` boundary:
+  tracked content filters, and unresolved repository metadata or dependency state. By default it
+  proves that every clone object remains reachable from the independent survivor's durable refs,
+  freezes both carriers, and retains only metadata not already present there. An equivalent
+  survivor needs no new payload. Incomplete coverage stops preparation: preserve only the unique
+  work first; select `--full-backup` only when a self-contained recovery export is actually needed.
+  Finish every preliminary Git probe, freeze the exact authorized removal path (and absent
+  no-clobber destination when moving), run process occupancy by itself, then run
+  `--verify-current <evidence-dir>` as the final probe with the authorized removal or move as the
+  **next operation**. This order keeps `lsof` from observing a sibling Git process without opening
+  a larger post-verification gap. Prove
+  old-path absence and the selected retained carrier; a move also requires new-path presence.
+  A preparation receipt supplies no deletion authority and does not require a new quarantine copy
+  when existing authority already covers exact removal. Full READ-DO sequence and `--shared` boundary:
   **[references/merge_verification.md](references/merge_verification.md)** § Independent clone retirement.
   The shared-file writer probe in `references/prevention_practices.md` and the clone/worktree
   occupancy probes in `references/merge_verification.md` share the same read-only,
@@ -713,8 +759,15 @@ rename or refactor, not a deletion)? A diff that is mostly `-` with a few `+` is
 work lost. Apply the same test to any preserved backup: byte-identical or survivor-superset is safe;
 a line the survivor genuinely lacks anywhere is the one to escalate.
 
-**Recovery, if you regret it:** patches re-apply with `git apply`; the untracked tar extracts
-in place; the bundle restores full history via `git fetch <file>.bundle <branch>:restored/<branch>`.
+**Recovery, if you regret it:** follow
+[Export and recover selected stashes](references/recovery_playbook.md#export-and-recover-selected-stashes)
+for the generated recovery command, runtime prerequisites, stored-byte limits, artifact layout,
+and independent reconstruction. Use the same recovery playbook for bundle restoration.
+
+For closeout resource postconditions against the first frozen original manifest, follow
+**[references/merge_verification.md](references/merge_verification.md)** § Prove the user-visible
+terminal state and use `scripts/git_verify_closeout.py`. It does not prove that the initial inventory
+was complete, semantic/business delivery, remote publication, or deletion authority.
 
 **Step 5 — close the temporary recovery-artifact lifecycle only when it is separately
 authorized.** First finish Step 4 and prove the maintained survivor contains or intentionally
@@ -741,11 +794,16 @@ never tell a user to run bare `git_verify_branch_merged.sh` unless `command -v` 
 | `scripts/git_verify_branch_merged.sh <branch> [base] [--no-fetch] [--base REF] [--merge-commit SHA]` | Give a content-level MERGED/UNMERGED verdict for one branch. `--merge-commit` adds a rung that proves containment at a historical merge commit when base later changed the same lines and the CURRENT base can no longer prove it; the verdict also names the current-base shape (conflict = routine, clean-but-changes = regression candidate). `--no-fetch`/`--base` support offline and flag-driven batch use | Remote-tracking refs unless `--no-fetch`; trial merges can write unreferenced Git objects in either mode |
 | `scripts/git_classify_refs.sh --base SHA [--pr-map JSON] [--all-namespaces]` | Batch content classification; bind a selected set with `--expected-common-dir PATH --target-manifest TSV` to reject another clone or missing/moved tips and report full OIDs plus coverage. Classification success does not establish convergence. `--pr-map` retains the historical-merge rung. | Trial merges can write unreferenced Git objects; no fetch or changes to refs, index or working files; no ownership or deletion authority |
 | `scripts/git_align_checkout.sh --preview --target SHA` / `--apply --target SHA --source-worktree PATH --backup-manifest FILE` | Preview or materialize a checkout's content up to a target commit without a throwaway snapshot branch and without moving HEAD; `--apply` only overwrites a path once its current content is proven reproducible (target's own history, or a manifest sha256) | `--preview`: nothing. `--apply`: working-tree files only for paths it proves safe — never the real index, never HEAD, never a delete |
-| `scripts/git_export_before_drop.sh [export options]` | Export stashes plus selected branches or every current ref into verified bundles | Writes backup files only (never drops/deletes) |
+| `scripts/git_export_before_drop.sh [export options]` | Export authorized refs or stashes; follow [the recovery procedure](references/recovery_playbook.md#export-and-recover-selected-stashes) for dependencies, artifacts and restoration | Writes backup files only (never drops/deletes) |
+| `scripts/git_stash_tree_archive.py --repo PATH --tree TREE_OID --output FILE` | Internal verified frozen-tree tar exporter; use through the parent exporter under [the recovery procedure](references/recovery_playbook.md#export-and-recover-selected-stashes) | Writes only the selected backup tar |
 | `scripts/git_export_before_drop.sh --verify-current BUNDLE` | Fail if any bundled ref moved or disappeared since export | Nothing (read-only) |
-| `scripts/git_prepare_clone_retirement.sh --clone PATH --survivor PATH --out DIR` | Refuse hidden/unhandled clone state, then freeze every ref tip, symbolic-ref target, reflog identity, and scoped config/hooks/info metadata into a self-contained recovery set; after freezing an absent no-clobber destination and process occupancy, `--verify-current DIR` is the final probe and the move must be the next operation | Writes only the new external backup directory; disables lazy fetch/fsmonitor and refuses tracked content filters; never moves/deletes or changes refs |
+| `scripts/git_verify_closeout.py --repo PATH --expected-common-dir PATH --target-manifest TSV --expected-manifest-sha256 SHA256 [postcondition options]` | Verify only requested resource postconditions against the first frozen original manifest: ref absence or explicit caller retention, exact path/worktree absence, and optional primary-main/cleanliness conditions. JSON keeps business content delivery unassessed; initial-inventory completeness, semantic delivery, publication, and deletion authority remain with the caller | Nothing (read-only, no fetch or writes to refs, objects, index, worktrees, or files) |
+| `scripts/git_prepare_clone_retirement.sh --clone PATH --survivor PATH --out DIR [--full-backup]` | Default: prove every clone object retained by an independent survivor's refs, record exact recovery identities and copy only unique metadata. Refuse gaps rather than silently creating a full bundle; `--full-backup` explicitly retains the self-contained export branch. Run `--verify-current DIR` after standalone occupancy and immediately before the authorized removal/move. | Writes only the new external evidence directory and any necessary metadata/export; disables lazy fetch/fsmonitor; never moves/deletes or changes refs |
+| `scripts/git_prepare_worktree_retirement.py` | Use within [Worktree retirement](references/merge_verification.md#worktree-retirement--prove-the-checkout-is-disposable-before-removal) for supported layouts. | Writes only external evidence; never changes source refs or removes a worktree |
+| `scripts/git_prepare_sparse_worktree.py init` / `verify` | Use [sparse initialization](references/prevention_practices.md#initialize-an-authorized-sparse-worktree) for a new authorized worktree and read-only baseline/scope verification after staging. | `init`: adds only a new task branch/worktree, seeds its full index and selected files; refuses existing targets. `verify`: read-only, never repairs an index |
 
-These helpers run from the repository root. They use read-only enumeration/configuration commands such as
+The sparse helper accepts an explicit repository root; run the other helpers from the repository root.
+They use read-only enumeration/configuration commands such as
 `find`, `config`, `symbolic-ref`, `submodule status`, `status`, `cat-file`, `rev-list`, `rev-parse`,
 `fsck`, `for-each-ref`, and `remote get-url`; plus scoped `fetch`, `archive`, `bundle create/verify`,
 metadata hashing/archive, and (preserve only) `update-ref` where each script's table row says so.

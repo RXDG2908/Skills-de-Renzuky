@@ -1,6 +1,6 @@
 # emilkowalski-skills
 
-Animation/UI-craft skills from Emil Kowalski (Vercel, Sonner/Vaul author, animations.dev) — <https://github.com/emilkowalski/skills> (MIT). Includes performance-cheatsheet.md as supplementary reference.
+Animation/UI-craft skills from Emil Kowalski (Vercel, Sonner/Vaul author, animations.dev) — <https://github.com/emilkowalski/skills> (MIT). Includes performance-cheatsheet.md and ui-cheatsheet.md as supplementary references. Refreshed from upstream 2026-11-26 (20 skills).
 
 - **animate-expo** — Build animations in React Native and Expo, making the decisions in the order that determines whether they feel right — should it animate, which thread it runs on, which properties, spring or timing, how the gesture hands off, how it degrades. Writes the implementation with Reanimated, Gesture Handl…
 - **animate** — Build an animation from scratch, making the decisions in the order that determines whether it feels right — should it animate at all, what purpose, which tool, which properties, which curve and duration, how it interrupts, how it exits. Writes the implementation. Use when asked to animate something…

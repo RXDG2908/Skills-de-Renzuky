@@ -5,7 +5,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const repoRoot = path.resolve(here, '../..');
+const repoRoot = path.resolve(here, '..');
 
 function read(relativePath) {
   return fs.readFileSync(path.join(repoRoot, relativePath), 'utf8');
@@ -36,7 +36,7 @@ test('showcase intake requires reproducible proof, redaction, and explicit publi
   assert.match(template, /required:\s*true/g);
 
   const submissionUrl = 'https://github.com/tt-a1i/archify/issues/new?template=showcase.yml';
-  for (const readme of ['README.md', 'README_EN.md', 'README_ZH.md']) {
+  for (const readme of ['README.md', 'README_EN.md', 'README_ZH.md', 'README_JA.md']) {
     assert.match(read(readme), new RegExp(submissionUrl.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), `${readme}: direct showcase link`);
   }
 });
@@ -82,12 +82,12 @@ test('contributor and pull-request guides keep proof changes reproducible and st
   for (const required of [
     '.github/ISSUE_TEMPLATE/showcase.yml',
     '.github/ISSUE_TEMPLATE/bug-report.yml',
-    'npm test',
+    'pnpm test',
     'node scripts/build-gallery.mjs docs',
     'Do not include secrets',
     'Agent-first',
     'diagnostics[]',
-    'Start from the latest `main`',
+    'Start from the latest `dev`',
     'tracked-only, symlink-safe',
     'is **skipped**, not passed',
   ]) {

@@ -36,7 +36,7 @@
 | 避免常见错误 | 无指引 | 缓存编辑警告、前置依赖检查、安全扫描门禁 |
 | 了解架构选项 | 未提及 | Inline vs Fork 决策指南（选错会静默破坏你的 skill） |
 | 发布前验证 | 基本 YAML 检查 | 扩展结构校验 + 带来源核验的现有 skill 新旧能力审计；打包时重验完整 review，不信任 marker 自证 |
-| 安全审查 | 无工具 | `security_scan.py` + gitleaks 集成——打包前硬门禁 |
+| 检查密钥与归档路径 | 无工具 | `security_scan.py`：Gitleaks 加 Python 归档路径专项分析，打包前必跑 |
 | 从真实失败中学习 | 无失败案例 | 实战方法论 + 文档化的失败模式和踩坑记录 |
 | 安全蒸馏历史对话 | 未覆盖 | 显式本地 manifest、消息级时间窗、先脱敏后落盘、匿名 source ID、默认忽略 `.enrich/`，候选只能人工晋升进 references/scripts |
 | 用证据锚定知识型 skill | 泛化建议 | 从真实调用和机器可读规范到生产代码的权威源阶梯，加上可执行示例冒烟与证据边界规则 |
@@ -208,7 +208,7 @@ codex plugin add daymade-codex@daymade-skills
 claude plugin install daymade-claude-code@daymade-skills
 ```
 
-一次安装即可获得扩展 Claude Code 本体的全部 power-user 技能——跨代码、项目文档、Skill/SOP、会议、微信归档与对话历史的已有工作检索；跨 Claude Code/Codex 的快速本地对话发现；会话恢复；CLAUDE.md 调优；随 lark-cli 版本同步的飞书路由；故障诊断；statusline 配置；导出修复；marketplace 开发与 suite 收敛；终端截图渲染；用量分析；以及多 Provider 模型切换：
+一次安装即可获得扩展 Claude Code 本体的全部 power-user 技能——跨代码、项目文档、Skill/SOP、会议、微信归档与对话历史的已有工作检索；跨 Claude Code/Codex 的快速本地对话发现；会话恢复；CLAUDE.md 调优；故障诊断；权限提示与 Agent Team teammate 分诊；statusline 配置；导出修复；marketplace 开发与 suite 收敛；终端截图渲染；用量分析；以及多 Provider 模型切换：
 
 ```text
 /daymade-claude-code:claude-code-ops-router
@@ -222,6 +222,7 @@ claude plugin install daymade-claude-code@daymade-skills
 /daymade-claude-code:statusline-generator
 /daymade-claude-code:fixing-claude-export-conversations
 /daymade-claude-code:marketplace-dev
+/daymade-claude-code:claude-code-permission-triage
 /daymade-claude-code:terminal-screenshot
 /daymade-claude-code:claude-usage-analyst
 /daymade-claude-code:claude-switch-models-setup
@@ -229,7 +230,6 @@ claude plugin install daymade-claude-code@daymade-skills
 /daymade-claude-code:claude-migrate-memory-to-doc
 /daymade-claude-code:claude-code-hooks
 /daymade-claude-code:prior-work-retrieval
-/daymade-claude-code:lark-cli-router
 /daymade-claude-code:claude-code-ping-start-5h-quota
 /daymade-claude-code:agent-web-search-setup
 /daymade-claude-code:tech-selection
@@ -269,8 +269,8 @@ claude plugin install github-ops@daymade-skills
 # Teams 通信
 claude plugin install teams-channel-post-writer@daymade-skills
 
-# 本机 Claude/Codex Agent 通讯
-claude plugin install peer-message@daymade-skills
+# 本机 Claude/Codex/Antigravity Agent 通讯（替代 peer-message）
+claude plugin install agent-message@daymade-skills
 
 # Repomix 提取
 claude plugin install repomix-unmixer@daymade-skills
@@ -326,6 +326,8 @@ claude plugin install windows-remote-desktop-connection-doctor@daymade-skills
 
 # 产品审计与优化
 claude plugin install product-analysis@daymade-skills
+# product-analysis 的 ux/full 渲染审计所需的伴随插件
+claude plugin install frontend-visual-qa@daymade-skills
 
 # Scrapling CLI 抽取与故障排查
 claude plugin install scrapling-skill@daymade-skills
@@ -479,7 +481,15 @@ CC-Switch 支持以下中国 AI 服务提供商：
 
 > **安装**：`claude plugin install daymade-claude-code@daymade-skills`（仅作为套件成员发布，调用方式 `daymade-claude-code:claude-code-ops-router`）
 
-按任务读取一个专用 Skill：插件和 Skill 故障、marketplace、状态栏、模型 Profile 与源码同步、1M 上下文提前压缩、用量和额度定时器、memory 迁移、导出 `.txt` 修复。原有专用斜杠命令仍可手动调用。
+按任务读取一个专用 Skill：插件和 Skill 故障、marketplace、权限提示与 Agent Team teammate 分诊、MCP 启动上下文、状态栏、模型 Profile 与源码同步、1M 上下文提前压缩、用量和额度定时器、memory 迁移、导出 `.txt` 修复。原有专用斜杠命令仍可手动调用。
+
+---
+
+### **claude-code-permission-triage** - Claude Code 权限提示分诊
+
+> **安装**：`claude plugin install daymade-claude-code@daymade-skills`（仅作为套件成员发布，调用方式 `daymade-claude-code:claude-code-permission-triage`）
+
+诊断 subagent、后台 worker 与 Agent Team teammate 出现的异常、缺失、延迟、卡住或错投权限提示。区分卡片类型、投递状态、worker 类型和有效模式时间线，匹配已知上游 issue，并生成脱敏反馈。不修改权限规则、不编写或修改 hook、不处理 MCP OAuth，也不负责读取历史会话。
 
 ---
 
@@ -533,32 +543,39 @@ CC-Switch 支持以下中国 AI 服务提供商：
 
 ---
 
-### **peer-message** - 本机 Claude/Codex Agent 通讯
+### **agent-message** - 本机 Claude/Codex/Antigravity Agent 通讯
 
-内置本机共享协调记录，维护任务与资源声明、重复请求抑制和短时窗口有效期。
+替代原 `peer-message`（原包保留为兼容别名与可执行转发层）。内置本机共享协调记录，维护任务与资源声明、软租约（`--ttl` / `coord renew`）、重复请求抑制和短时窗口有效期。
 首次调用自动初始化，不依赖 Agent Fleet 或常驻进程；原生通信仍走原生工具，
-按[协调流程](peer-message/references/local-coordination.md)执行发送前检查与收件分流。
+按[协调流程](agent-message/references/local-coordination.md)执行发送前检查与收件分流。
 
-实验性的[配对网络入口](peer-message/references/network-preview.md)支持邀请、联系人和获准文档问答，通过现有 Claude/Codex 宿主返回带引用的答案。预览需要操作者提供 relay，不代表公共托管网络已经上线或用户采用已获验证。
+原跨机器配对预览已退役；跨机器或跨用户零信任 Agent 通信请改用 **Agent Use**（`https://useagent.app`）。
 
-> **安装**：`claude plugin install peer-message@daymade-skills`
+> **安装**：`claude plugin install agent-message@daymade-skills`
 
-当前宿主原生工具能覆盖目标时，直接使用其发现、发送、回传和等待机制。仅为原生工具未覆盖的本机 Claude Code/Codex 目标补齐脚本通信，或在协调证据需要核实时加载本 Skill。
+当前宿主原生工具能覆盖目标时，直接使用其发现、发送、回传和等待机制。仅为原生工具未覆盖的本机 Claude Code / Codex / Antigravity（`agy`）目标补齐脚本通信，或在协调证据需要核实时加载本 Skill。
 
 **使用场景：**
 - 向已确认、原生工具未覆盖的独立目标发送依赖、暂停、交接或完成通知
+- 一键回复（`reply <id>`）、基于 `kqueue` 的零轮询等待（`wait`）与三产品统一收件箱（`inbox`）
 - 按原消息查询对应回复，无需手工检查本地消息存储
-- 从脚本或其他产品访问原生工具未覆盖的 Claude inbox；第三方 provider 本身不是使用补缺通道的依据
+- 从脚本或其他产品访问原生工具未覆盖的 Claude/Codex/Antigravity inbox；第三方 provider 本身不是使用补缺通道的依据
 - 共享 checkout 上别人的未提交改动、锁或分支挡住了你——先核实它是否真在飞，再问属主，别自己停手或绕开
 - 向经过确认的目标清单广播同一条协调消息
 
-📚 **文档与命令**：[peer-message/SKILL.md](./peer-message/SKILL.md) 拥有路由、稳定运行前置与“peer 不得代替用户授权”的边界；`peer-message/scripts/peer.py --help` 拥有 CLI 语法；[protocol-and-discovery.md](./peer-message/references/protocol-and-discovery.md) 拥有寻址、信封与送达证据；[official-feature.md](./peer-message/references/official-feature.md) 拥有会随产品变化的运行要求与具体机制；[coordination-and-learning-loop.md](./peer-message/references/coordination-and-learning-loop.md) 拥有回传寻址、正文与送达状态措辞、发现共享资源上有别人在制品时怎么核实、怎么开口、等多久、等不到怎么继续，判定一条 peer 断言与一组 peer 否认各值多少的两份核验合同，以及证据闸门下的改进循环。
+📚 [执行入口与详细 SOP](./agent-message/SKILL.md)。
 
 ---
 
-### **ghostty-use** - Ghostty 终端会话快照与恢复
+### **peer-message** - 兼容别名
 
-通过[规范 Skill](ghostty-use/SKILL.md)保存和恢复已记录的 Ghostty CLI 会话。
+**`agent-message`** 的兼容别名与可执行转发壳，迁移说明见[兼容通告](./peer-message/SKILL.md)。
+
+---
+
+### **ghostty-use** - CLI 会话备份与 Ghostty 恢复
+
+会话备份、采集范围与恢复入口见[规范 Skill](ghostty-use/SKILL.md)。
 定期元数据备份、未覆盖项和运行前提见
 [自动快照流程](ghostty-use/references/automatic-snapshots.md)。
 
@@ -775,12 +792,12 @@ python3 scripts/safe_mix.py /path/to/codebase
 
 > **安装**：`claude plugin install daymade-audio@daymade-skills`（仅作为套件成员发布，调用方式 `daymade-audio:transcript-fixer`）
 
-用 Stage 1 字典预处理、必须执行的 Native AI 全文通读，以及带原始音频的人审门，纠正语音转文本（ASR/STT）中的措辞、人名、数字和实体错误。
+用 Stage 1 字典预处理、必须执行的 Native AI 全文通读，并依据现有证据处理待审的措辞、人名、数字和实体，纠正语音转文本（ASR/STT）错误。
 
 **使用场景：**
 - 纠正会议记录、讲座录音、访谈中的转录错误
 - 修复中英文同音、术语和专名错误
-- 只打开当前这份逐字稿的待审项，并直接听对应时间片段
+- 只打开当前这份逐字稿的待审项，依据现有证据逐项处理
 - 让稳定错误复用，同时把一次性误识留在当前文件
 
 **主要功能：**
@@ -792,13 +809,14 @@ python3 scripts/safe_mix.py /path/to/codebase
 
 **示例用法：**
 ```bash
-# 执行完整纠错
-uv run scripts/fix_transcription.py --input meeting.md --stage 3
+# 先运行 Stage 1
+uv run scripts/fix_transcription.py --input meeting.md --stage 1
 
-# 只打开这份逐字稿并听音频裁定
+# 随后加载 transcript-fixer，完成 Native AI 全文通读
+# 依据现有证据处理剩余待审项；有音频时可播放对应片段
 uv run scripts/review-dashboard/server.py --file "/absolute/meeting.md"
 
-# 人审结束后精确读回；pending_total 必须为 0
+# 处理后精确读回；pending_total 必须为 0
 uv run scripts/fix_transcription.py \
   --list-review --review-file "/absolute/meeting.md" \
   --review-status all --json
@@ -1706,14 +1724,18 @@ claude plugin install windows-remote-desktop-connection-doctor@daymade-skills
 **主要功能：**
 - 自动识别项目类型和 `codex` 可用性
 - 按任务选择[审计范围](product-analysis/SKILL.md#scope-modes)
+- `ux` 与 `full` 范围在综合前必须安装独立的 `frontend-visual-qa` 伴随插件并取得真实渲染证据流
+- 将源码估计与渲染实测的首屏控件数、启动到首次价值的步数分开记录
+- 源码授权、交互/动作授权与目标变更授权三权分立
 - Claude 与可选 Codex 代理并行探索
 - 按[综合判断方法](product-analysis/references/synthesis_methodology.md)核对证据和选择优先级
 - 输出可落地的优化方案（行动项 + 依据）
 
 **示例用法：**
 ```bash
-# 安装技能
+# 安装技能及 ux/full 渲染审计所需的伴随插件
 claude plugin install product-analysis@daymade-skills
+claude plugin install frontend-visual-qa@daymade-skills
 
 # 然后请求审计
 "用 full 模式做一轮产品上线前审计"
@@ -1728,7 +1750,7 @@ claude plugin install product-analysis@daymade-skills
 
 📚 **文档**：参见 [product-analysis/SKILL.md](./product-analysis/SKILL.md) 与 [product-analysis/references/analysis_dimensions.md](./product-analysis/references/analysis_dimensions.md) 了解审计维度与工作流。
 
-**要求**：可选 `codex` CLI（用于多模型并行模式）。未安装时自动降级为纯 Claude 分析。
+**要求**：可选 `codex` CLI（用于多模型并行模式）。未安装时自动降级为纯 Claude 分析。`ux` 与 `full` 还需要 `frontend-visual-qa@daymade-skills`；缺少该伴随插件时，渲染门禁明确标记为 blocked，不得用源码检查替代。
 
 ---
 
@@ -2118,25 +2140,26 @@ uv run douban-skill/scripts/douban-rss-sync.py <douban-user-id>
 
 ---
 
-### **stepfun-tts** - 阶跃 StepAudio 2.5 Contextual TTS
+### **stepfun-tts** - 阶跃情境语音合成与声音克隆
 
 > **安装**：`claude plugin install daymade-audio@daymade-skills`（仅作为套件成员发布，调用方式 `daymade-audio:stepfun-tts`）
 
-用 `stepaudio-2.5-tts` 做中文 / 日语语音合成。封装了 TTS 部分两个会浪费时间的非显然坑：`voice_label` 被移除（改用自然语言 `instruction`）以及 2.5 时代更严格的审查（死/消失/政治敏感词）。
+通过原生 HTTP、SSE 和 WebSocket 使用表达控制与克隆音色。[API 参考](daymade-audio/stepfun-tts/references/api_reference.md) 区分现行官方能力、历史观察和仍需试听验证的效果。
 
 **使用场景：**
 - 带情感和韵律控制的中 / 日语 TTS（耳语、停顿、加重、句中情绪转折）
-- 批量生成游戏 / 应用语音条目，每条单独处理 `censorship_block` 兜底
+- 批量生成独立游戏 / 应用语音条目，逐条报告审查失败
+- 上传参考音频，创建、预览音色并查询音色清单
 - 从 `step-tts-2` 迁移到 `stepaudio-2.5-tts`（`voice_label` → `instruction` 是破坏性变更）
 - 之前能合成的内容现在被审查拦截
 
 **主要功能：**
-- `stepaudio-2.5-tts`：用 `instruction`（≤200 字自然语言情绪）+ 文中 `()` 行内韵律
-- 内置 `tts_generate.py`（含 `--batch <jsonl>`）、`ab_compare.sh`
-- API key 解析顺序：`$STEPFUN_API_KEY` → `${CLAUDE_PLUGIN_DATA}/config.json` 兜底
-- `references/migration_from_v2.md` 给出审查拦截的改写策略
+- 完整原生 request/extra 通道，保留原始响应与流事件
+- 兼容原有文本 / 批处理 CLI，支持完整 JSON 请求与离线输入检查
+- HTTP 使用标准库；WebSocket 使用可选原生客户端
+- [表达控制、音色生命周期示例与验证边界](daymade-audio/stepfun-tts/references/api_reference.md)
 
-**要求**：StepFun API key 的 "Normal" 等级（https://platform.stepfun.com/）。如需 ASR / 转写，使用下方的姊妹技能 `stepfun-asr`。
+**要求**：StepFun 凭据及对应账户端点，见[配置入口](daymade-audio/stepfun-tts/SKILL.md#authentication-and-prerequisites)。如需 ASR / 转写，使用下方的姊妹技能 `stepfun-asr`。
 
 ---
 
@@ -2312,7 +2335,7 @@ claude plugin install daymade-claude-code@daymade-skills
 **主要功能：**
 - 基于当前对话、用户明确授权的过往会话、本地 SOP、已装插件/MCP、skills.sh、官方插件、npm/PyPI 做先验调研——复用基础设施，只把用户独有的方法论编码进技能
 - inline vs `context: fork` 决策指引（subagent 不能 spawn subagent 或调 skill）与可组合/正交的技能设计
-- `init_skill.py` 脚手架、`package_skill.py`（自动校验）、`security_scan.py`（基于 gitleaks 的密钥/PII 检测）
+- `init_skill.py` 脚手架、`package_skill.py`（自动校验）、`security_scan.py`（Gitleaks 密钥检测加本地 Semgrep Python 归档路径专项检查；通过不代表代码整体安全）
 - 现有 skill 迁移闸门：工具签发的快照或已核验 Git commit 基线、区分运行时可达性的能力审计、逐项 disposition，以及无法被 clean commit 或手写 marker 绕过的打包时重验
 - 风险分级验证路由：Tier 1 定向校验、Tier 2 抽样行为回放、Tier 3 标记大改/高风险但不自动扇出
 - 单独授权的完整 Eval 工具链：用户明确要求，或能改变决策的证据计划获得同意后，才运行带技能 + baseline、断言、评分、聚合基准和 HTML viewer
@@ -2330,7 +2353,7 @@ claude plugin install daymade-skill@daymade-skills
 "把这个 skill 和无技能 baseline 做基准对比"
 ```
 
-**要求**：Python 3、`uv`、PyYAML（校验/打包）、gitleaks（安全扫描）。只有 agent eval 与 description 优化需要 `claude` CLI。
+**要求**：运行时、扫描器及各阶段依赖统一见 [Skill Creator 前置条件](daymade-skill/skill-creator/references/prerequisites.md)。
 
 ---
 
@@ -2835,6 +2858,8 @@ claude plugin install frontend-visual-qa@daymade-skills
 - A–D 证据阶梯，禁止用 headless、renderer 或 handler 结果冒充真实 GUI 验证
 - 先确认 state/viewport（含已登录但无角色状态与精确投影/演示画布），再结合已打开的截图与 DOM 几何取证
 - 加固后的 Playwright 机械扫描：HTTP/final URL、有效移动端视口、溢出、裁切、自定义控件焦点候选、图片和 section 证据
+- 基于 sitemap 的全站路由结构普查，可重复发现结构性错误，并明确不与视觉验收混为一谈
+- 强制覆盖可选视觉资产塌缩、跨入口返回上下文与本地化 404 旅程
 - 核心视觉、复杂旅程/页面类型、data-viz 三类按需 reference，覆盖单位/来源/时间/新鲜度、密集碰撞、runtime 文案真实性和真实文件选择器边界
 - 自包含公开 fixture 的行为 eval 与触发 eval
 
@@ -3434,8 +3459,8 @@ README、文件、实现、行为或验证，不会触发检索。真正运行�
 
 ### **lark-cli-router** - 单一、随版本同步的飞书路由
 
-> **安装**：`claude plugin install daymade-claude-code@daymade-skills`
->（仅作为套件成员发布，调用方式 `daymade-claude-code:lark-cli-router`）
+> **安装**：`claude plugin install lark-cli-router@daymade-skills`
+> 调用方式：`lark-cli-router:lark-cli-router`。此前随 `daymade-claude-code` 发布；升级该套件至 v5.0.0 时，请单独安装本插件。
 
 把飞书／Lark／豆包请求路由到当前 `lark-cli` 内嵌的对应指南，无需把每个
 飞书领域 Skill 都放进模型目录。腾讯 IMA 继续独立使用 `ima-skill`。
@@ -3729,6 +3754,24 @@ Daymade Skill Evolver 组装已有 Skills，为指定现有 Skill 完成一轮�
 
 ---
 
+### **ai-quota-calibrator** - 黑盒 AI 订阅配额实证反推
+
+> **安装**：`claude plugin install ai-quota-calibrator@daymade-skills`
+
+将本地 `tokscale` 真实消耗与平台实时配额比例（Antigravity Gemini/Claude 池、Codex 及其他百分比订阅）按窗口起点精确对齐，反推 5 小时池与周池的等效 API 美元规模、周÷5h 倍率与当前火力下的剩余续航。
+
+**适用场景**：查询黑盒订阅 5 小时/周额度大概相当于多少 API 美元、排查池子为什么触发限流（含 `< 1%` 预扣软锁死、Top 烧钱与长上下文滚雪球会话归因、重置倒计时与同订阅可切换替代池），并用方向感知稳态采样与 Cache Write 敏感度区间校准真实消耗。
+
+```text
+用 ai-quota-calibrator 结合 tokscale 校准我当前的 Antigravity Gemini 和 Claude 配额池。
+```
+
+**要求**：`tokscale` CLI（`antigravity-cli` / `codex` 等本地客户端）、Antigravity 另需 `agy` CLI，以及 Python 3.9+ 标准库（零第三方 pip 依赖）。
+
+📚 **文档**：[ai-quota-calibrator](./ai-quota-calibrator/SKILL.md)。
+
+---
+
 ## 🎬 交互式演示画廊
 
 想要在一个地方查看所有演示并具有点击放大功能？访问我们的[交互式演示画廊](./demos/index.html)或浏览[演示目录](./demos/)。
@@ -3765,7 +3808,7 @@ review 后修复/落地时，使用 **github-review-pr**。
 使用 **teams-channel-post-writer** 分享知识，使用 **statusline-generator** 在工作时跟踪成本。
 
 ### 本机 Agent 协调
-联系当前原生工具能覆盖的 agent 或 session 时，直接使用宿主通信机制。只有未覆盖的本机目标、跨产品／脚本通信，或需要核实协调证据时，才使用 **peer-message**；详见其[路由合同](./peer-message/SKILL.md)。消息被拒绝或 Held 不构成换通道的理由。
+联系当前原生工具能覆盖的 agent 或 session 时，直接使用宿主通信机制。只有未覆盖的本机目标、跨产品／脚本通信，或需要核实协调证据时，才使用 **agent-message**（替代原 `peer-message`）；详见其[路由合同](./agent-message/SKILL.md)。消息被拒绝或 Held 不构成换通道的理由。
 
 ### 仓库管理与安全
 使用 **repomix-unmixer** 提取和验证 repomix 打包的技能或仓库。使用 **repomix-safe-mixer** 安全地打包代码库，在分发前自动检测和阻止硬编码凭据。
@@ -3884,8 +3927,8 @@ rollout 身份、fork／compaction lineage 与 Codex-only 搜索使用
 ### 网络、流式与协议层调试
 使用 **debugging-network-issues** 应对症状和"显然原因"对不上的场景：HTTP/2 `RST_STREAM`、SSE 在 60s/100s/130s 整点卡死、"时灵时不灵"故障、客户端代理/VPN/TUN 错路由导致的 `ERR_CONNECTION_CLOSED` 或 `SSL_ERROR_SYSCALL`、或 CDN / 代理 / CGNAT / TUN 链路上的空闲超时/规则覆盖事件。Skill 用**分层隔离实验**（同一逻辑请求走三条以上、每条仅差一跳的路径）替代假设堆叠，再加一套反审查模式——只在假设被**证伪**而不是单纯被"证实"之后才上 fix。认知陷阱清单含反向路径/方向不对称，以及代理节点 DNS ≠ 客户端 DNS。
 
-### 中文 TTS（StepFun 阶跃 StepAudio 2.5）
-使用 **stepfun-tts** 进行中 / 日语语音合成（通过 `instruction` + 行内 `()` 控制情绪与韵律）。封装了让 StepAudio 2.5 新用户必踩的两个 TTS 破坏性变更：`voice_label` 移除和 2.5 时代更严的审查规则。可把 `step-tts-2` 作为单条审查兜底来组合使用。
+### 语音合成与声音克隆
+使用 [stepfun-tts](daymade-audio/stepfun-tts/SKILL.md) 操作情境语音、音色生命周期与原生流接口。保留被拒文案及身份选择，不自动更换模型或音色。
 
 ### 长音频转写（StepFun 阶跃 StepAudio 2.5）
 使用 **stepfun-asr** 单次 SSE 调用转写最长 30 分钟的中 / 英文音频（32K context、~85-101× RTF、无需客户端切片）。封装了 #1 大坑——模型**不在** `/v1/audio/transcriptions`，错端点返回误导性的 "model not supported" 错误。可与 **transcript-fixer** 组合做 ASR 纠错，或与 **meeting-minutes-taker** 把长录音变成结构化纪要。
@@ -3911,7 +3954,7 @@ rollout 身份、fork／compaction lineage 与 Codex-only 搜索使用
 - **mermaid-tools**：参见 `daymade-docs/mermaid-tools/references/setup_and_troubleshooting.md` 了解设置指南
 - **statusline-generator**：参见 `daymade-claude-code/statusline-generator/references/color_codes.md` 了解自定义
 - **teams-channel-post-writer**：参见 `teams-channel-post-writer/references/writing-guidelines.md` 了解质量标准
-- **peer-message**：参见 `peer-message/SKILL.md` 了解路由、稳定运行前置与安全边界；运行 `peer-message/scripts/peer.py --help` 查看 CLI 语法；参见 `peer-message/references/protocol-and-discovery.md` 了解传输与验证；参见 `peer-message/references/official-feature.md` 了解会变化的产品要求与机制；参见 `peer-message/references/coordination-and-learning-loop.md` 了解 parent/worker 回传与证据闸门下的改进循环
+- **agent-message**（替代原 `peer-message`）：参见 `agent-message/SKILL.md`（路由与安全边界）及 `agent-message/scripts/peer.py --help`（CLI 语法）
 - **repomix-unmixer**：参见 `repomix-unmixer/references/repomix-format.md` 了解格式规范
 - **skill-creator**：参见 `daymade-skill/skill-creator/SKILL.md` 了解完整的技能创建工作流
 - **skill-evolver**：参见 [skill-evolver/SKILL.md](./skill-evolver/SKILL.md) 了解针对指定目标的研究、实施与结果验证
@@ -3956,7 +3999,7 @@ rollout 身份、fork／compaction lineage 与 Codex-only 搜索使用
 - **douban-skill**：参见 `douban-skill/SKILL.md` 了解导出工作流，参见 `douban-skill/references/troubleshooting.md` 查看 7 种被测抓取方案及失败原因的完整日志
 - **terraform-skill**：参见 `terraform-skill/SKILL.md` 查看按确切报错 → 根本原因 → 复制粘贴修复组织的实操陷阱完整目录
 - **debugging-network-issues**：参见 `debugging-network-issues/SKILL.md` 了解证伪优先工作流，参见 `debugging-network-issues/references/layered-isolation-experiment.md` 了解多跳隔离模式，参见 `debugging-network-issues/references/case-sse-rst-130s.md` 查看 SSE 生产案例，参见 `debugging-network-issues/references/case-proxy-tun-cname-override.md` 查看客户端代理/TUN CNAME 规则覆盖案例
-- **stepfun-tts**：参见 `stepfun-tts/SKILL.md` 了解 Contextual TTS 决策树，参见 `stepfun-tts/references/migration_from_v2.md` 查看 `voice_label` → `instruction` 迁移手册和审查改写清单
+- **stepfun-tts**：现行操作见 [Skill](daymade-audio/stepfun-tts/SKILL.md)，已有 step-tts-2 语料迁移见[迁移参考](daymade-audio/stepfun-tts/references/migration_from_v2.md)
 - **stepfun-asr**：参见 `stepfun-asr/SKILL.md` 了解 SSE 端点工作流和 ASR 侧四个坑（错端点、Plan vs Normal key、重复幻觉、SSE `error` 事件）。`stepfun-asr/references/api_reference.md` 给出原始 HTTP 集成所需的 JSON 请求体和 SSE 事件契约
 - **llm-eval-harness**：参见 `llm-eval-harness/references/evaluation_disciplines.md` 了解每条纪律背后的推理（环境变量传 key、thinking-aware 吞吐、代理隔离、概率化协议判定），以及 `llm-eval-harness/references/quality_blind_judge.md` 了解独立盲审质量方法
 - **meme-creator**：参见 `meme-creator/SKILL.md` 了解完整流程，及 `meme-creator/references/tracking-playbook.md` 了解 CSRT 失效分类与手工关键帧接管
@@ -3994,7 +4037,7 @@ rollout 身份、fork／compaction lineage 与 Codex-only 搜索使用
 - **Python 3.10+**（用于四个本地历史读取／续做 Skill）：内置标准库 reader 与 validator
 - **uv + Scrapling CLI**（用于 scrapling-skill）：`uv tool install 'scrapling[shell]'`，浏览器抓取前运行 `scrapling install`
 - **Node.js 18+ + curl + unzip**（用于 ima-copilot）：`npx skills` 按需从 npm registry 拉取；IMA OpenAPI 凭据从 [https://ima.qq.com/agent-interface](https://ima.qq.com/agent-interface) 获取
-- **StepFun API key**（用于 stepfun-tts 和 stepfun-asr——必须是 "Normal" 等级，Plan key 调音频端点会无声失败）：在 [https://platform.stepfun.com/](https://platform.stepfun.com/) → API Keys 获取
+- **StepFun API key**：按所用语音 Skill 核对账户和端点，从[阶跃平台](https://platform.stepfun.com/)获取凭据
 - **uv + 被测端点的 API key**（用于 llm-eval-harness）：`openai` 和 `aiohttp` 通过 `uv run --with` 自动安装；key 仅按环境变量名传入
 - **FFmpeg + uv**（用于 meme-creator）：`brew install ffmpeg`；随包脚本通过 `uv run` 自行解析 Python 依赖；源是 URL 时才需要 `yt-dlp`
 

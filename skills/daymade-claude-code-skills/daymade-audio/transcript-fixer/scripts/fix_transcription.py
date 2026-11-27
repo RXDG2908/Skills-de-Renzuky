@@ -80,10 +80,15 @@ from cli import (
 )
 
 
-def main() -> None:
+def _main() -> None:
     """Main entry point - parse arguments and dispatch to commands"""
     parser = create_argument_parser()
     args = parser.parse_args()
+    if getattr(args, "defer_shared_publish", False):
+        import shared_evidence as _se
+        _ev = _se.current()
+        if _ev is not None:
+            _ev.defer_publish = True
     state_commands = [
         name for name in ("disable_context_rule", "enable_context_rule")
         if getattr(args, name, None) is not None
@@ -255,6 +260,8 @@ def main() -> None:
     elif getattr(args, "lookup_term", None) is not None:
         cmd_lookup(args)
     elif args.input:
+        from external_dispatch import dispatch_cli
+        dispatch_cli("transcript.correct", __file__, args)
         if getattr(args, "json_output", False):
             # --json contract: stdout carries ONLY the machine-readable Stage 1
             # status object so consumers never infer no-op vs failure from whether
@@ -268,6 +275,12 @@ def main() -> None:
             cmd_run_correction(args)
     else:
         parser.print_help()
+
+
+def main() -> None:
+    from shared_evidence import evidence_operation
+    with evidence_operation():
+        _main()
 
 
 if __name__ == "__main__":

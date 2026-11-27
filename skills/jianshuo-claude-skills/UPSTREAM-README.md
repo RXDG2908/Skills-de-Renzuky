@@ -92,6 +92,7 @@ cp -r wjs-transcribing-audio ./.claude/skills/
 | [`wjs-voicedrop-reading-aloud`](./wjs-voicedrop-reading-aloud/) | 文字转有声书 mp3（豆包 seed-tts-2.0 多声色编排朗读，先写脚本再合成） | `做成有声书` / `朗读出来` / `读给我听` / `/wjs-voicedrop-reading-aloud` |
 | [`wjs-converting-text-to-video`](./wjs-converting-text-to-video/) | 把公众号文章做成竖屏解说短视频 | `article.md` → 1080×1920 MP4（TTS + 水彩背景 + GSAP 动画） |
 | [`wjs-creating-video-book`](./wjs-creating-video-book/) | 把一本书做成按章节的 YouTube 横屏视频：VoiceDrop 有声书 mp3 作音轨，GPT Image 2 生成配图，Ken Burns 缓推 + 中心思想大字叠加 | `书名/书架章节` → 每章一支 1920×1080 YouTube 视频 |
+| [`wjs-voicedrop-creating-motion-book`](./wjs-voicedrop-creating-motion-book/) | 把 VoiceDrop 书架整本书做成分章解说动画（口播＝书架听书 mp3，无需重新 TTS），竖屏 9:16 默认，画风自动选型，交付 HTML 播放器 + 可选 MP4；支持 Tokyo VPS mb 账号无人值守一命令出书 | `把这本书做成动画` / `做成艺术动画片` / `motion book` / `/wjs-voicedrop-creating-motion-book <书名>` |
 | [`wjs-transcribing-audio`](./wjs-transcribing-audio/) | 音视频转字幕（原语言） | 视频/音频 → 同语言 SRT |
 | [`wjs-translating-subtitles`](./wjs-translating-subtitles/) | 字幕翻译 + 标点重切 | A 语言 SRT → B 语言 SRT（或双语 SRT） |
 | [`wjs-dubbing-video`](./wjs-dubbing-video/) | 文本时间对齐 TTS 配音 | 视频 + 目标语 SRT → 配好音的视频 |
@@ -113,6 +114,8 @@ cp -r wjs-transcribing-audio ./.claude/skills/
 | [`wjs-cleaning-spam`](./wjs-cleaning-spam/) | 清理 X 推文下的同城引流 spam 回复：dry-run 预览 → 人工审 borderline → 隐藏 + 静音 | spam 回复列表 → 隐藏条数 + 静音账号数（7 天窗口内） |
 | [`wjs-auditing-project`](./wjs-auditing-project/) | 项目状态体检 | 一句"看看哪里出问题了" → grouped checklist |
 | [`wjs-eating-and-growing`](./wjs-eating-and-growing/) | 5 步反思框架：把"吃堑"变成 L3 权重的真实改变 | 吃亏的经历 → 堑 + 自动输出 + 旧参数 + 新参数 + 替代动作 |
+| [`wjs-trading-diary`](./wjs-trading-diary/) | 投资交易日记：下单前念教训、下单后记账、吃亏变规则——三本只追加不改历史的账本 | `记一笔投资` / `交易日记` / `下单前` / `/wjs-trading-diary` |
+| [`wjs-researching-company`](./wjs-researching-company/) | 把一家上市公司研究清楚并做成 VoiceDrop 书：Unusual Whales + ZeroHedge + 基本面 → 多空辩论 → 裁决预测 → 6 章科普书直接上架 | `研究一下 INTC` / `多空辩论` / `做一本公司研究书` / `/wjs-researching-company <ticker>` |
 | [`wjs-teaching-english`](./wjs-teaching-english/) | 把一个英语单词做成 HLS 视频超剪（word + IPA + 中文解释 + 真实片段） | `teach love` / `学英语 <word>` / `/wjs-teaching-english <word>` |
 | [`wjs-explaining-tv-slang`](./wjs-explaining-tv-slang/) | 解释美剧/英剧台词、口头语、俚语和梗：给出实际用途、语气分量、中文对应说法、使用场景，并追加记录到个人生词本 | `美剧口头语` / `台词什么意思` / `这是什么梗` / `/wjs-explaining-tv-slang` |
 | [`wjs-fetching-movie`](./wjs-fetching-movie/) | 把电影清单变成 Relisten 可直接导入的 HEVC mp4（含英/中内封字幕），只用合法片源（Internet Archive 公版片、官方免费放映等） | `找电影` / `给 relisten 准备片子` / `电影列表` / `/wjs-fetching-movie` |
@@ -123,6 +126,7 @@ cp -r wjs-transcribing-audio ./.claude/skills/
 | [`wjs-publishing-appstore`](./wjs-publishing-appstore/) | iOS TestFlight build → App Store：截图 + 元数据文案 + 提审（fastlane deliver + release lane） | `提交 App Store` / `准备截图和文案` / `/wjs-publishing-appstore` |
 | [`wangjianshuo-perspective`](./wangjianshuo-perspective/) | 切换到王建硕视角写作与思考 | "用王建硕的角度" → 以他的声音回应，直到用户说"退出" |
 | [`wjs-distilling-style`](./wjs-distilling-style/) | 从少量样文提炼任意作者写作指纹，再把目标文本改写成那种味道；日常用一次性 prompt 一把过，深验时开完整判官盲测闭环 | `蒸馏文风` / `把这篇改成XX的味儿` / `/wjs-distilling-style` |
+| [`wjs-beacon-ticker-book`](./wjs-beacon-ticker-book/) | 给一只美股代码写成 13 章股票书（先弄懂生意、价格最后才看），发布到 beacon.jianshuo.dev 和 Beacon app 的「分析」页签 | `给 AAPL 写一本书` / `写股票书` / `ticker book` / `/wjs-beacon-ticker-book <TICKER>` |
 
 ---
 
@@ -208,7 +212,7 @@ VoiceDrop 新文章的自动后处理——由 launchd `com.jianshuo.voicedrop-p
 把文字（段落、文件、URL 或 VoiceDrop 文章）重写成有声书朗读脚本，再用火山引擎豆包 seed-tts-2.0 合成 mp3。核心不是照字念，而是**编排**：不同性质的内容（正文叙述、引用、大白话吐槽）分配不同音色，关键转折处加表演指令，合成后 SendUserFile 发回。
 
 - **编排即再创作**：洗掉 markdown 视觉残留，把表格列表改成口语句，标题化进过渡句，主声贯穿全篇，引用/吐槽换声——声音切换是给听众的「格式信号」，等价于视觉上的引用块。
-- **合成工具**：`~/code/volcano-tts/tts.py --script` 模式，支持 `@voice` 声道切换和 `[表演指令]` 嵌入；只用 `_uranus_bigtts` 后缀音色（seed-tts-2.0），裸 API 会把标注原样念出来。
+- **合成工具**：`~/code/lab/volcano-tts/tts.py --script` 模式，支持 `@voice` 声道切换和 `[表演指令]` 嵌入；只用 `_uranus_bigtts` 后缀音色（seed-tts-2.0），裸 API 会把标注原样念出来。
 - **验收**：`afinfo out.mp3` 对时长；疑似标注被念出来时用 ASR 抽查。
 
 > 触发词：`做成有声书` / `朗读出来` / `读给我听` / `念出来` / `read aloud` / `/wjs-voicedrop-reading-aloud`
@@ -241,6 +245,18 @@ VoiceDrop 新文章的自动后处理——由 launchd `com.jianshuo.voicedrop-p
 - **版权提示**：整章朗读原文仅适用于公版书或用户拥有权利的书；在版权书发布前会先向用户确认。
 
 > 触发词：`把这本书做成视频` / `有声书做成视频` / `讲书视频` / `book video` / `/wjs-creating-video-book <书名>`
+
+### [`wjs-voicedrop-creating-motion-book`](./wjs-voicedrop-creating-motion-book/)
+
+把 VoiceDrop 书架上的整本书做成**分章解说动画**。口播直接用书架「听本章」那份完整朗读 mp3（不另写稿、不新花 TTS 钱），画面由 Canvas 逐帧动画引擎生成，画风按书的内容气质自动选型（套件库 37 款：`kurzgesagt` / `banknote` / `flat2026` / `8bit` / `constructivism` / `ink` / `kusama` / `rickmorty` / `bauhaus` / `kirby` / `haring` / `raytrace` / `ghibli` / `shadowpuppet` / `vangogh` / `shinkai` / `impression` / `cubism` / `roman` / `klimt` / `renaissance` / `nouveau` / `picasso_blue` / `cave` / `rubberhose` / `seurat` / `dunhuang` / `dali` / `monet` / `munch` / `vaporwave` / `egypt` / `gothic` / `greek` / `hopper` / `matisse` / `pop`，用量流水自动记录）。
+
+- **默认竖屏 1080×1920@30（视频号 9:16），交付 HTML 播放器**；用户要 MP4 才渲（macOS 本地）；MP4 渲完自动加 1 秒书封片头，可用 `split_chapters.mjs` 拆成分章文件供单章下载。
+- **10 步流水线**：取书 → 选画风 → 建工程 → 取口播/ASR → 分章并行制作 → 总装 → 冒烟检查 → 审片 → QA → HTML/MP4 交付。
+- **Tokyo VPS 一键无人值守**：`bash cloud/run_book.sh <slug>` 开 Vultr 机器 → Claude Code 自动做到 HTML → 发布到书架 `/books/<slug>/video/` → 销毁机器，整本约 1–2 小时。
+- **线上入口**：任何人打开 `voicedrop.cn/books/<slug>/video/` 会自动触发后台下单，书架已有时直接播放；`lab.jianshuo.dev/api/video-book?slug=` 可查进度。
+- **口播零成本复用**：听书缓存命中不花钱；只改了几镜时 HTML 重打包不到 1 秒。
+
+> 触发词：`把这本书做成动画` / `做成艺术动画片` / `读书动画` / `听书配动画` / `motion book` / `/wjs-voicedrop-creating-motion-book <书名>`
 
 ---
 
@@ -416,7 +432,7 @@ VoiceDrop 新文章的自动后处理——由 launchd `com.jianshuo.voicedrop-p
 - **10 节完整格式**：字面 vs 实际用法 → 来源/为什么这么说 → 语气与分量（正式度/冒犯度/情绪/地域/时代感）→ 你能不能用 → 中文对应说法 → 例句 → 剧里的上下文 → 怎么接话 → 近义/变体/容易混淆 → 发音（连读/吞音）
 - **批量/SRT 模式**：扫字幕文件，跳过普通词汇，逐条速查格式输出 + 末尾汇总表
 - **事实纪律**：剧集出处先 WebSearch 核实，2023 年后网络俚语也先查再答，不确定直说
-- **生词本**：每次解释后自动追加到 `~/code/tv-slang/notebook.md`；用户说「复习」时随机抽题考察
+- **生词本**：每次解释后自动追加到 `~/code/lab/tv-slang/notebook.md`；用户说「复习」时随机抽题考察
 
 > 触发词：`美剧口头语` / `台词什么意思` / `这是什么梗` / `这个口头语怎么用` / `/wjs-explaining-tv-slang`
 
@@ -455,6 +471,40 @@ VoiceDrop 新文章的自动后处理——由 launchd `com.jianshuo.voicedrop-p
 
 > 触发词：`反思` / `复盘` / `吃一堑` / `这次又栽了` / `为什么我总是…` / `知道道理但做不到`
 
+### [`wjs-trading-diary`](./wjs-trading-diary/)（交易日记）
+
+每一次**下单前 / 下单后 / 吃一堑**都跑一遍，把投资决策追加到两本只增不改的账本里。
+
+- **三种模式**：下单前（先念已有的教训 + 铁律，违反时要求当事人亲口说出理由）、下单后/体检（优先从 Futu OpenD API 取事实，再从截图抽；对不上就追更正条）、吃一堑（走 `wjs-eating-and-growing` 五步，再把结论压成一条投资规则）。
+- **两本账**（`10-investing/LOG.md` 和 `LESSONS.md`）：新条目倒序插在文件最前，写完即用 `git diff --numstat` 验证删除行数为 0——任何"整理"旧条目的动作一律禁止。
+- **金额和持仓不进本 SKILL.md**：只写进私有记忆库，公开仓库里的 skill 文件不记录任何仓位数字。
+
+> 触发词：`下单前` / `下单后` / `成交了` / `账户体检` / `亏了` / `赚了` / `投资复盘` / `记一笔投资` / `交易日记` / `/wjs-trading-diary`
+
+### [`wjs-researching-company`](./wjs-researching-company/)（公司研究书）
+
+当王建硕想深入研究一家上市公司——不只看价格，而是从多角度做多空辩论、写成可分享的科普书——走这个 skill。
+
+- **数据收集（三 agent 并行）**：Unusual Whales（价格、期权/IV、资金流、做空、内部人/机构）+ ZeroHedge 文章 + 财报基本面，同时主循环拉富途 OpenD 快照和期权链。
+- **多空辩论（三轮）**：多方和空方独立 agent，互相只看对方的成稿；裁判是第三个没参与辩论的 agent，给出四个时间窗（1 周 / 1 月 / 3 月 / 12 月）的方向、价格区间、上涨概率和 confidence。
+- **直接成书发布**：6 章科普书（现状 + 历史 + 市场投票 + 多方论证 + 空方论证 + 裁决预测），用 `build.mjs` 直接发到 `voicedrop.cn/books`，不走云端 AI 重写。
+- **预测留档**：每次裁决结果追加到 `predictions.tsv`，方便日后回头打分校准。
+
+> 触发词：`研究一下 INTC` / `研究清楚这家公司` / `多空辩论` / `做一本公司研究书` / `/wjs-researching-company <ticker>`
+
+### [`wjs-beacon-ticker-book`](./wjs-beacon-ticker-book/)（Beacon 股票书）
+
+把一只美股代码写成一本「股票书」：先弄懂生意，价格最后才看。写好后发布到 `beacon.jianshuo.dev/books/<TICKER>/`，Beacon app 的「分析」页签和每只股票详情页都会链接到它。
+
+- **13 章结构**：9 章叙述（哪家公司 / 靠什么赚钱 / 谁在付钱 / 护城河 / 公司怎么说 / 数字自洽 / 会先死吗 / 谁在掌舵 / 红旗）+ 3 章实时（便宜还是贵 / 别人怎么看 / 最近表现）+ 1 章一页体检表（12 项自动汇总）
+- **写手 + 评审双 agent**：每章先由写手起草，再由独立评审逐项核对数字；不过评审就打回重写，过审才发布
+- **日报（每日追加）**：每个交易日收盘后，`scripts/fetch_daily.py` 采集当日价格、期权、暗池、卖空、新闻、公告；代理写短评逐数核对后追加到 `books/<TICKER>/daily/`，休市日自动跳过
+- **服务器全自动**：app 点「分析」→ 请求进队列 → 服务器用 `install.sh` 装最新 skill → 照 `RUNBOOK.md` 无人值守完成采集 / 写作 / 发布；本机也可手动触发
+- **只给三档估值**：明显贵 / 明显便宜 / 说不清——不给评级，不给目标价，不预测股价
+- **目前限于美股**（向 SEC 提交 10-K 年报的公司），A 股 / 港股 / 20-F 外国公司尚不支持
+
+> 触发词：`给 AAPL 写一本书` / `写股票书` / `ticker book` / `分析这只股票写成书` / `改写书流程` / `部署写书到 VPS` / `/wjs-beacon-ticker-book <TICKER>`
+
 ---
 
 ## 9. 思维框架 / Perspective
@@ -479,8 +529,8 @@ VoiceDrop 新文章的自动后处理——由 launchd `com.jianshuo.voicedrop-p
 - **事实骨架纪律**：先把原文信息点列成 bullet，改写只换「怎么说」，不增不减事实——改风格不是改内容。
 - **默认一次性 prompt（日常推荐）**：`references/oneshot-prompts.md` 提供两段自包含提示词——Prompt A（Style Card + 目标文章 → 改写稿）和 Prompt B（样本文章 → Style Card）——内嵌 9 轴指纹、事实骨架纪律和 AI 露馅 6 条反制，把多轮判官循环压缩成一轮内联自检，够用、一把过。
 - **独立判官盲测（深验时启用）**：起一个 subagent，只给它 Style Card + 改写稿，不告诉它是 AI 改的，逐轴评分（1–5），列出具体出戏句；发布级 / 批量高仿真时才跑完整闭环（含图灵判别盲测）。
-- **两种模式**：蒸馏（样本 → `~/code/style-cards/<author>/style-card.md`）/ 改写（目标文本 + Style Card → 改写稿，不达标最多 2–3 轮回炉）。样本 < 3 篇会明确提示用户指纹会不稳。
-- Style Cards 存在本地独立库（`~/code/style-cards/`），不同步到公开 repo，防止他人稿件外泄。
+- **两种模式**：蒸馏（样本 → `~/code/lab/style-cards/<author>/style-card.md`）/ 改写（目标文本 + Style Card → 改写稿，不达标最多 2–3 轮回炉）。样本 < 3 篇会明确提示用户指纹会不稳。
+- Style Cards 存在本地独立库（`~/code/lab/style-cards/`），不同步到公开 repo，防止他人稿件外泄。
 
 > 触发词：`蒸馏文风` / `提炼XX的风格` / `把这篇改成XX的味儿` / `mimic this writer` / `match this author's style` / `/wjs-distilling-style`
 

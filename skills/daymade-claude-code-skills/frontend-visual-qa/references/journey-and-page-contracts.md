@@ -42,6 +42,69 @@ For each relevant state, verify:
 Do not require every possible state for a local visual-only change. Cover the
 states affected by the implementation or explicitly requested by the user.
 
+### Operational Asset Review: Select, Understand, Resolve
+
+When the user disputes a workspace's hierarchy, start from their original task,
+not the current tabs or the author's checklist. Separate stored facts, the
+person's intended decision and computed attention reasons before judging the
+grouping. For example, a renewal plan, a registrar's auto-renew setting and an
+unresolved usage conflict are different facts; acknowledging a warning does not
+resolve the conflict. Ask a reader unfamiliar with the implementation to identify
+the object, present state, available action and expected result from the screen.
+
+If the hierarchy remains unsettled, use the existing `interaction-design-board`
+workflow to compare viable interaction models before another structural patch.
+If the user's latest instruction already settles the behavior, implement and
+audit that decision without reopening the choice or requesting approval again.
+Keep layout decisions with the project's product contract.
+
+For a changed asset ledger and inspector, exercise the applicable sequence:
+
+    ordinary entry -> select A -> select B -> filter/page -> Back -> refresh
+
+Observe the selected identity, visible highlight, detail content, URL, draft and
+focus together. Follow the product's selection and draft policy rather than
+inventing one. If whole-row selection is supported, exercise ordinary cells,
+keyboard activation, repeated selection, text selection and nested controls;
+checkboxes, buttons and links must retain their own actions. Cover empty results
+and explicit object links when selection or filtering changes.
+
+Compare the whole workspace before and after opening or switching details at
+the requested desktop widths. Record actual viewport and pane widths, header
+positions, column readability, unused space, overflow and scroll owners. A wider
+pane alone does not pass if it reflows navigation, obscures the next row or leaves
+a short ledger stretched across an unnecessarily wide canvas. A persistent
+selected-object inspector can suit repeated review; an overlay can suit brief
+inspection. Neither is a universal default, and neither desktop case introduces
+mobile work outside the user's scope.
+
+Follow an issue action through resolution, not merely navigation. In a fixture,
+an asset planned for retirement can still be an application's active address.
+Open its specific issue, identify the exact address and supported correction,
+cancel once to verify no mutation, then save the authorized correction. Read back
+the affected records and the original asset's attention reasons. Opening a
+generic application page, hiding a row or changing a count without removing the
+actual conflict does not establish completion. Use isolated data for writes;
+visual review does not authorize changing real renewal or ownership decisions.
+
+For independent review, supply the raw user request, immutable candidate and
+relevant observed sequence. The reviewer must be able to reject the task model
+or composition as well as individual controls. Preserve a healthy control, such
+as a readable persistent inspector or a valid unresolved warning, so an audit
+does not reject a pattern simply because it is permanent or still needs work.
+
+For changed asynchronous loading or saving, the executing auditor uses the
+authorized project harness to distinguish success, a delayed response, an explicit
+failure, no response headers, and headers followed by a body that never completes.
+An eventual error does not exercise permanent waiting. Observe the visible exit
+and usable recovery under the product's declared deadline or cancellation contract;
+do not import a universal timeout. Preserve already-readable content where promised.
+For an uncertain write, verify the existing readback/idempotency path before any
+retry; a timeout does not establish that the write failed. Release a held response
+after recovery or navigation and check that it cannot overwrite current work or
+repeat completion feedback. Keep a normal-success control. This is a journey the
+auditor must exercise; the generic visual sweep does not simulate these failures.
+
 For a changed multi-item read or batch result, the executing auditor uses the
 authorized project harness to fail one known item while the enclosing request
 succeeds. Reconcile the expected identities with the visible successes, failures
@@ -53,6 +116,41 @@ successful work. Keep uncertain writes behind the project's existing recovery
 contract; this recipe does not authorize resubmission. Exercise an all-success
 control as well. No generic sweep determines per-item completeness or safe retry;
 retain the exact selection, visible outcome and recovery observations in the audit.
+
+### Collection readiness and retained context
+
+For a collection that opens reports or keeps unfinished work, bind the expected
+answers and preservation policy before driving it. Use this concrete matrix to
+separate outcomes that a row-count or DOM-presence assertion conflates:
+
+| State or action | Observe through the ordinary UI | Counterexample to reject |
+|---|---|---|
+| Collection rows have arrived | Read the promised summary for each expected item; distinguish true missing data from a failed read. | Rows exist, but their summaries say the read failed. This is neither usable summary content nor a healthy empty collection. |
+| Open a report with a repeated title | Check the requested report identity, its readable body and addressability where promised. | A readable report with the same title belongs to another record. |
+| Return to the collection | Compare the selected record, filter, actual scroll owner and focus against the bound return policy. | The exact report opens correctly, but returning clears the filter and moves the reader to the top. |
+| Close, discard, then change scope | Exercise each action separately under the product's draft policy. | Closing loses unfinished input; explicit discard resurrects it; another scope inherits it. Preserving everything indiscriminately also fails. |
+| Leave an inactive view mounted, then press Escape in the active view | Deliver the real key with ordinary focus; observe dismissal, focus and preserved context. | An invisible cached dialog node causes a global modal-presence check to swallow Escape. |
+| Assert current visible content | Read the active rendered surface and check hidden retained nodes separately. | `textContent` or an unscoped text locator finds an old report still mounted under `display:none` and declares it current or duplicated. |
+
+Retention is a useful healthy control: an inactive mounted view may legitimately
+keep drafts or reading state. DOM presence alone proves neither a visible defect
+nor an active modal. Conversely, an accessible role or visible box alone does not
+establish that its content answers the actor's question. Preserve separate verdicts
+for collection readiness, exact reading, return and unfinished-work boundaries.
+
+Source-checkout calibration: `evals/files/collection-context-fixture.html` is a
+self-contained synthetic collection with repeated report titles, a scrolled list,
+scope-bound drafts and a hidden retained dialog. From an **existing Playwright
+project** with an installed Chromium, run
+`node --test <skill-root>/tests/test_collection_context.mjs`; the test resolves that
+project's `playwright`, `@playwright/test` or `playwright-core` dependency from the
+working directory. Missing renderer/dependency fails explicitly; this command does
+not install one. Set `COLLECTION_CONTEXT_EVIDENCE_DIR` to retain screenshots and
+observations. The same output-level assertions distinguish healthy journeys from
+deliberately faulty controls. The fixture declares its draft policy;
+it does not impose that policy on another application or certify its semantics.
+These source-development resources are excluded from the runtime package and are
+not prerequisites for ordinary audits or evidence of a deployed product passing.
 
 For nested zoomable workspaces, the executing auditor treats the ordinary entry,
 enlarged mode, affected zoom levels and return-to-ordinary as separate states.
@@ -107,6 +205,59 @@ provider inventory. Use declared decisions; keep unknown intent on the project's
 existing review path. Excluding intentional retirements must preserve attention
 for a still-retained failing control.
 
+### Continuous zoomable maps
+
+Use this recipe when the product promises an overview and deeper workflow or
+task detail through continuous zoom on the same map. A map that intentionally
+uses discrete levels has a different contract; do not invent continuous LOD as
+a universal requirement. Reuse the existing camera and input harness.
+
+Before driving, take the accepted pre-change map and the user's corrections as
+the reference for protected grouping, node identity, relationships and return
+behavior. Record what the actor must learn at each promised reading level. For
+example: the overview explains the business loop; a closer view explains a
+workflow; detail identifies its inputs, outputs and associated work. The newest
+candidate alone cannot define what survived.
+
+Exercise the affected sequence in the actual application and viewport:
+
+1. Establish the entry, actor and active map revision using the target and
+   freshness checks in the main workflow. Capture the ordinary shell and map
+   together before inspecting a standalone or enlarged rendering.
+2. Move over a named map feature and deliver small wheel or pinch increments
+   through the authorized input channel. Inspect intermediate frames around each
+   disclosure boundary, then reverse direction. Record visible new information,
+   camera state when available, and the corresponding feature's position.
+   Larger text or a smooth camera animation alone does not establish LOD.
+3. Where the contract promises pointer-anchored zoom, follow the same named
+   content point under the pointer. Check for unexpected recentering, detached
+   labels, stale completion after reversed input, and rapid appearance/disappearance
+   around a boundary. Judge gain against browser-received input using the linked
+   wheel recipe, not the automation request's delta.
+4. Read the newly disclosed relationship at the intended level. Follow an input
+   into an action and its output, or explain the task's relationship to the
+   workflow, using visible evidence. Look for overlapping layers, faded duplicate
+   labels and detail clipped by the real host's navigation or toolbar. A wide
+   concept image or an open-state flag cannot clear these failures.
+5. Exercise the affected existing controls: pan, fit/return to overview,
+   region navigation, task search and its return path. Check historical-version
+   opening and return only when that is a supported affected journey. Confirm
+   the selected object, source and relevant reading state rather than merely
+   observing that another view opened.
+
+Use these counterexamples to calibrate the verdict:
+
+| Rendered behavior | Judgment under a continuous same-map contract |
+|---|---|
+| Buttons or scale thresholds swap independent overview and detail diagrams. | Discrete switching; it does not demonstrate continuous LOD. |
+| The camera moves continuously, but every detail layer appears together and becomes unreadable. | Camera continuity passes; useful disclosure fails. |
+| The standalone map is readable, but the ordinary embedded map clips the required detail behind the host chrome. | Standalone evidence does not pass the consuming surface. |
+| Detail is deferred at far zoom, becomes readable while zooming, and disappears predictably on reversal while spatial context survives. | Healthy disclosure, provided the actor's promised questions are answered at their intended levels. |
+
+Retain only the affected states, visible answers and reference comparisons in
+the existing report. Do not turn the recipe into a camera rewrite, force every
+detail into the overview, or claim physical trackpad feel from synthetic input.
+
 ### Embedded readers and semantic zoom
 
 Use this bounded recipe when an affected workspace moves from cards or summaries
@@ -152,6 +303,10 @@ preserve the product's own unknown/read-only boundary.
 
 #### Long-document reading positions
 
+For timed course prose with an original-video player, also use
+[course video reading](course-video-reading.md) for real playback, fixed-area
+offsets and orientation/state-retention checks. It includes healthy and injected-failure controls.
+
 When a change affects a long document's outline, active-section cue or source
 sidebar, the executing auditor selects relevant positions through the existing
 project harness. Keep the same document/version and actual scroll owner; use
@@ -193,7 +348,7 @@ source-inspection checks still decide original-content fidelity and misbinding.
 
 #### Reader usability counterexamples
 
-When reader sizing, surrounding navigation or overlays change, use these observed
+When reader sizing, surrounding navigation, selection or overlays change, use these observed
 failure shapes to choose the affected checks. Retention alone does not establish
 reader usability; neither build success nor a matching iframe resolves these failures.
 
@@ -202,6 +357,7 @@ reader usability; neither build success nor a matching iframe resolves these fai
 | The document, Find and scroll survive return, but the body has zero height or only a clipped sliver beneath a long title. | Inspect the ordinary, populated page with its actual navigation and title; read the body and use its controls. Measure the body rather than the iframe shell. A larger frame is not a pass if the prose remains unreadable. |
 | A status bar outside the Reader's bounded layout preserves the document, Find and scroll but pushes the final record beyond the parent clip. | With the failure visible, ordinarily scroll the actual body to its end and read the final prose and footnote through the parent clipping boundary. Check the same state after recovery; hiding the failure or retaining the iframe alone does not establish usability. |
 | A new global action changes the mobile grid, or a relationship overlay stays above the original-text control. | Inspect the complete header and reader together, then use the ordinary visible control. Compare the hit owner at the pointer with the promised action; DOM presence or a forced/programmatic click cannot clear an intercepted control. |
+| The original-text request succeeds, but the reader closes when the list and the reader identify the same record by different handles. | Open the ordinary list item and check that the correct body remains readable after the response and selection update settle. Return and reopen the same item. In isolation, pair the same-record alias with a real source change and verify that only the new source can supply the current body. |
 | Returning appears to recreate the reader, but the driver changed viewport or emulation between observations. | Mark that comparison inconclusive, bind the same settled viewport and repeat only the affected journey before attributing the recreation to the product. Refresh element references after a driver operation invalidates them. |
 
 Keep a healthy same-target reading/return control alongside the failure case.
@@ -264,6 +420,40 @@ capabilities or decide data preservation. A copy-only edit does not require it.
    healthy near-boundary control. Inspect the same affected journey on the real
    current page at Level A/B; source, build, and handler assertions alone cannot
    close the rendered finding. Leave unavailable page or write evidence explicit.
+
+For a message reader, use one archived reply whose source contains an attachment
+or a forwarded bundle. Follow the reply to its source, open the nested item,
+verify the actual attachment opens or plays, then close the detail and confirm
+return to the originating message. If the reader offers a thread view, repeat
+from that reply and reconcile the discussion root, original content, and reply
+relationships against the source. Include the original link or media card when
+it starts the discussion.
+
+For a virtualized list or a list performance fix, pick a target near the end of a
+representative real large list from authoritative data. Open its deep link and
+find it through ordinary search. Check the same item identity and visible content
+after both actions. Measure any claimed speedup from the user action until the
+correct item is usable. Report an isolated function timing as a component measure.
+
+For a catalog or topology refactor, apply the same preservation recipe to these
+representative reading tasks:
+
+- Read each relationship's role from authoritative data. Distinguish a production
+  deployment from a machine used for maintenance and a runner used for standard
+  CI. Verify that the visible labels and detail view let the reader identify
+  which machine hosts the service; a shared "related" label must not turn all
+  three roles into deployment claims. Keep an unknown host unknown.
+- Use a query with a known match initially below nonmatching records. Verify the
+  task's promised search priority in the visible list; highlighting a match in
+  place does not prove it was brought forward. Open that result and verify its
+  identity, relationship role and selection context in the detail view. Change
+  or clear the query and follow the promised return path; compare the visible
+  selection and context with the pre-change contract rather than requiring a
+  new retention behavior.
+- Keep a genuine production-host record as a healthy control. Check the mixed
+  roles and search/detail journey as separate outcomes; a correct total or an
+  intact diagram cannot establish either one. Retain necessary provenance and
+  uncertainty while removing redundant explanation.
 
 Retain a compact map in the existing report:
 `old operation -> current entry -> expected IDs/values -> observed result -> evidence/verdict`.
@@ -386,6 +576,30 @@ The essential-content boundary follows
 [GOV.UK's details guidance](https://design-system.service.gov.uk/components/details/).
 These sources do not prescribe one detail format or prove this target's correctness.
 
+### Nonblocking diagnostics during refresh and return
+
+When secondary diagnostics share a surface with ordinary work, the auditor
+separately checks the data condition, the user's disclosure choice and the
+component lifecycle through authorized Level A/B interaction. Bind the expected
+initial state, refresh behavior and return policy to the product contract before
+testing; an error count alone does not decide which panel should open.
+
+| Transition | Inspect in the actual render |
+|---|---|
+| Open the ordinary collection while another source is unavailable | Required uncertainty stays visible, the main work remains reachable, and secondary reasons follow the contracted default. |
+| Explicitly expand diagnostics, then receive a real data refresh | The complete reasons remain readable and the disclosure follows the contracted update policy; test both continuing errors and recovery. |
+| Explicitly collapse diagnostics, then receive a new failure | The summary updates without unexpectedly reclaiming the main work area when the contract gives the user control. |
+| Enter a task, then return to the collection | Check the promised object and reading context plus the diagnostic state. Distinguish a retained component from a remount: preserving a choice during refresh does not prove that choice survives navigation. |
+
+Use a blocking failure of the selected task as a healthy boundary control:
+its essential explanation and safe next action must remain visible according to
+the recovery contract. Do not prescribe universal default collapse or persistent
+expansion across remounts. Read the collapsed summary, expanded causes and main
+work after the affected transitions; an `open` flag alone cannot establish their
+usability. Reuse the rejected old evidence for fix closure, keep refresh and
+return verdicts separate, and stop after the affected lifecycle cases are resolved.
+These are auditor checks; the generic layout sweep does not enforce them.
+
 ## Authorization, Mode, And Runtime Truth
 
 Apply these checks only when authorization, modes, providers, or runtime status
@@ -463,7 +677,8 @@ refresh or deep linking is route-state drift.
 ## Transient UI
 
 A late screenshot cannot prove a toast, snackbar, inline validation message, or
-short animation never appeared. Arm observation before the trigger:
+short animation never appeared. For DOM-rendered feedback, arm observation before
+the trigger:
 
     () => {
       window.__visualQaTransient = [];
@@ -485,7 +700,27 @@ short animation never appeared. Arm observation before the trigger:
       return "observer armed";
     }
 
-Trigger the action repeatedly, then read window.__visualQaTransient.
+Trigger the authorized action once, then read `window.__visualQaTransient`.
+Repeat only when the product's recovery contract and a safe test state permit it;
+use the specific confirmation or game-feedback recipe below for save operations.
+
+For native and hybrid feedback, the DOM observer cannot establish that a native toast, bridge error or
+out-of-renderer request succeeded. The auditor uses the project's canonical
+native harness, bound to the installed artifact and app process, and arms its
+supported request, notification and runtime-error observation before the action.
+Continue through the required child controls and recovery until requests settle;
+a successful main response cannot cancel a failed child request or an earlier
+unexpected message. Interpret business success using that API's actual schema.
+
+Calibrate observation inside the same delivery build: release settings may
+suppress a JavaScript console channel that worked in development. In an isolated
+authorized fixture, trigger a known harmless prompt/error and verify the native
+observation records it. Then run the healthy journey separately and retain both
+results. Keep expected validation feedback distinct from unexpected errors; do
+not make every toast a universal release failure. Missing events, process changes
+or incomplete collection leave that claim unverified, even when the final screen
+looks correct. Reuse the project's collector and evidence policy; this recipe
+does not install a global observer or grant access to private request bodies.
 
 Distinguish the observed outcomes:
 
@@ -497,6 +732,54 @@ Distinguish the observed outcomes:
 For actionable failures, prefer persistent inline placement or a notification
 that remains long enough to act. Check role=alert, focus behavior, localization,
 and whether fields requiring re-entry return to a legible state.
+
+### Action targets after confirmation
+
+When a save or confirmation replaces controls with a receipt, test the transition
+with the pointer left at the original click position. Arm observation before the
+click; inspect the transition and settled result, not just two isolated screens.
+Record which element occupies that viewport point before and after, together with
+the affected controls' geometry. Does collapsing feedback pull a different action
+under the stationary pointer, or move the intended next action away?
+
+Use hit testing and the inspected frames to distinguish a changed click target
+from harmless decoration. A new action under the pointer is an accidental-click
+risk; call an unintended activation observed only if the safe, authorized journey
+actually reproduces it. Do not submit again or trigger a destructive action just
+to prove the risk. Judge required stability from this task's action sequence and
+hit areas, rather than imposing a universal pixel threshold or banning all motion.
+After a repair, repeat the same transition, including the affected reduced-motion
+path, and stop once the intended action remains usable and the observed risk is
+resolved. See [coordinate diagnosis](browser-driving-and-observation-traps.md#separate-viewport-movement-from-layout-movement)
+before attributing displacement to layout.
+
+### Game and expressive feedback
+
+For game or expressive feedback, the executing auditor uses the authorized
+project harness to capture and inspect the visible sequence: before the action,
+at impact, through intermediate frames, and at the stable final state. Arm
+recording or sampling before the trigger. Check what action the feedback
+acknowledges and whether its final outcome is clear without debugger context.
+
+When the action saves participation, exercise confirmed, delayed and failed
+saves. Pending or failed saves must not announce success; inspect their visible
+state and the project's safe recovery path. Confirmed participation may receive
+vivid feedback. Claims such as “correct” or a correctness-based streak require
+the product's reliable decision criterion; saving alone does not establish correctness.
+
+For rewards the product defines as one-time completion events, refresh, revisit
+and safely retry the same completed action; verify these paths do not grant the
+reward again or count it twice. Distinguish explicitly supported animation
+playback from a new reward. Follow the project's existing recovery contract for
+an uncertain write rather than resubmitting to obtain evidence.
+Repeat the affected journey with reduced motion and confirm that a clear final
+acknowledgment remains when motion is shortened or removed.
+
+Separate observed timing, legibility and outcome truth from subjective impact.
+Pixels, DOM presence, frame counts and reviewer scores do not establish that
+feedback feels satisfying or that a person approved it. Leave human acceptance
+unknown until observed. No bundled checker decides emotional quality; the
+auditor records the inspected sequence and the limits of that judgment.
 
 ## Drawers, Modals, Popovers, And Focus
 
@@ -528,6 +811,23 @@ For every relevant overlay, record:
 
 Use rendered geometry, not wrapper props, as evidence. Sticky headers, footers,
 notifications, and non-modal dialogs must not entirely hide focused controls.
+
+### Scoped Styles And Portal Content
+
+When shared controls or their help move into a portal, inspect that actual
+mounting location. A visually-hidden class defined under `@scope` for the main
+workspace will not style a modal mounted outside it: explanatory text can become
+visible and overflow even while the control's accessibility reference remains
+valid. Compare the same control inside and outside the scope. Verify the hidden
+description's computed geometry and clipping, the visible button treatment,
+modal overflow and the accessible description's presence; do not hide the help
+with `display: none` merely to repair the screenshot.
+
+Exercise hover and keyboard focus help on the rendered control, including the
+unavailable-control explanation where applicable. Let the transition settle
+before judging contrast or clipping. A mid-fade tooltip can look low-contrast;
+confirm its final opacity, computed colors and outstanding animations before
+changing shared styles. A settled healthy tooltip is the counterexample to keep.
 
 ## Browser-Integrated Outputs
 
@@ -645,7 +945,8 @@ Expected:
 - compact filters and actions near the data they affect;
 - overview metrics only where they help triage;
 - addressable workspaces;
-- details invoked by selection rather than a permanent generic rail;
+- details tied to the selected object, with a persistent inspector when the
+  repeated-review task calls for it rather than a permanent generic rail;
 - one intentional scroll owner per region;
 - mobile alternatives preserving identity, status, decision fields, and action.
 - charts and KPI views that expose units, data source/provenance, selected time
@@ -681,6 +982,28 @@ its own component checks while the page reads as a disaster:
   counts, unlabeled gauges. An aria-label satisfies the accessibility tree but
   not the sighted reader; if the audit cannot say what a number means from the
   rendered page alone, neither can the user.
+
+### Long lists and first-viewport controls
+
+When the task promises first-viewport discovery or controls that remain available
+while browsing a long list, name those controls before auditing: for example, a
+fold/expand action and its count. Do not require every list item above the fold.
+Use representative long data and the agreed viewport. At the ordinary entry,
+before any scrolling or automatic positioning, inspect the named controls' full
+labels, current bounds, clipping ancestors and topmost hit targets. DOM presence
+alone cannot pass a control buried after the last row. Do not assign `scrollTop`
+or call `scrollIntoView()` to manufacture a first-viewport pass.
+
+When continued availability during scrolling is promised, use the
+[nested-list input check](browser-driving-and-observation-traps.md#nested-vertical-lists-use-the-same-fresh-input-target-check)
+to reach the actual list end through ordinary scrolling and inspect the named
+controls there. When a declared control folds or expands items, exercise it and
+reconcile its displayed counts with the represented subsets. Keep a healthy long
+list whose ordinary rows extend below the viewport as a control. Reject a
+promised entry control placed after those rows; making it visible only after
+scrolling does not repair the entry failure. If a scroll attempt that should move
+the list has no verified displacement, keep that reached-state check unverified
+instead of reporting that the bottom has lost its controls.
 
 ## Design-System Artifacts
 
@@ -723,6 +1046,35 @@ Verify:
 
 Use a real device when gesture, performance, or device-specific map behavior is
 material. Chrome Device Mode is only an approximation.
+
+### Relationship Maps With Semantic Zoom
+
+Use this bounded recipe when the map explains work, dependencies or handoffs.
+The auditor follows the existing browser journey; these checks are not enforced
+by the generic layout sweep. Use the agreed desktop viewport and actual inspector
+geometry. Add a mobile matrix only when that surface is affected or requested.
+
+Start from the reader's question: can they identify the selected task, the work
+it belongs to, its relevant upstream/downstream relationships and the next action?
+At each detail level, inspect new meaning and its visible parent association.
+Larger labels or a task grid covering the relationship network do not establish
+semantic disclosure. A task-association line must not silently become a new
+prerequisite arrow.
+
+Exercise the affected counterexamples with a healthy control:
+
+| Observed failure shape | Journey and passing evidence |
+|---|---|
+| A minimum camera scale and an open inspector put both a distant task and its corresponding work outside the visible canvas; only their connecting line remains. | Select a distant task through ordinary search with the inspector open, then compare a nearby task. The selected task title must remain readable. If both real objects fit legibly, show them; otherwise expose an explicit, named offscreen-work anchor, open the real corresponding object, and return to the task. Do not report the offscreen-anchor case as two objects visible together. Verify that the nearby task does not retain the distant task's anchor. |
+| Entering a module clips its name beneath the toolbar even though its internal nodes appear. | Enter from overview and read the module name, current location and core internal relationships without first dragging the canvas. Then return to the same overview. |
+| A search-results panel overflows the viewport, or a failed query leaves an empty, unfocused search showing “not found.” | Use a failing query, clear it, blur the input, and recover with a known task. Check the actual viewport/panel bounds and document scroll, neutral empty state and selectable recovered result. Preserve any product-specific empty-but-focused contract. |
+| Clicking a relationship's label does nothing while clicking its bare line opens an explanation. | Trigger both visible targets through the ordinary browser path and compare the opened relationship identity and explanation. If the label is intentionally not actionable, its affordance must make that distinction clear. |
+
+Use source-bound task fields when reading the inspector: unknown follow-up stays
+unknown, and an observed handoff does not become a completed downstream action.
+Keep the camera, selected object and relationship identity bound to the evidence.
+Stop after the named failing journeys and healthy controls pass; do not repeat
+unchanged zoom/search checks or claim that map usability proves business results.
 
 ## Review And Annotation Tools
 

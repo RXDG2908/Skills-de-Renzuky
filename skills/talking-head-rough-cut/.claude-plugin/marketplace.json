@@ -1,30 +1,89 @@
 {
   "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
   "name": "my-claude-skills",
-  "description": "Les skills Claude Code que Vincent Ventalon utilise vraiment sur ses sites et ses vidéos.",
+  "description": "Les skills Claude Code que Vincent Ventalon utilise vraiment, en deux packs : skills/short-video/ (huit skills pour la vidéo courte : TikTok, Instagram Reels) et skills/seo/ (cinq skills SEO). Chaque skill porte le nom de ce qu'elle fait (edit, outliers…). Trois plugins : short-video (la vidéo courte seule), seo (le SEO seul), vincent-skills (tout).",
   "owner": {
     "name": "Vincent Ventalon"
   },
   "plugins": [
     {
-      "name": "search-console",
-      "description": "Compte rendu SEO de ton site depuis Google Search Console : ce qui bouge vraiment, ce qui n'est que du hasard, si une baisse vient de la demande ou de ton classement, et un tableau de bord qui se rafraîchit d'une phrase.",
+      "name": "short-video",
+      "description": "La vidéo courte seule (TikTok, Instagram Reels), une skill par tâche : video (l'entrée), setup, edit, clips, audit, outliers, script, publish.",
+      "version": "4.0.3",
       "author": {
         "name": "Vincent Ventalon"
       },
-      "source": "./search-console",
-      "category": "seo",
-      "homepage": "https://github.com/vincentventalon/my-claude-skills/tree/main/search-console"
+      "source": "./",
+      "category": "video",
+      "homepage": "https://github.com/vincentventalon/my-claude-skills",
+      "license": "MIT",
+      "keywords": [
+        "video",
+        "short-video",
+        "editing",
+        "tiktok",
+        "instagram",
+        "reels",
+        "subtitles",
+        "whisper"
+      ],
+      "skills": [
+        "./skills/short-video/"
+      ]
     },
     {
-      "name": "video-editing",
-      "description": "Le dérushage automatique d'une vidéo face caméra : silences et faux départs coupés, dernière prise gardée, transcription (ffmpeg + whisper.cpp). En anglais.",
+      "name": "seo",
+      "description": "Le SEO seul, une skill par tâche : seo-audit (Google lit-il tes pages), competitors (qui tient la page 1), keywords (quoi écrire ensuite, d'après ta Search Console), internal-links (le maillage dans le texte), search-console (ce qui a vraiment bougé).",
+      "version": "3.0.0",
       "author": {
         "name": "Vincent Ventalon"
       },
-      "source": "./video-editing",
+      "source": "./",
+      "category": "seo",
+      "homepage": "https://github.com/vincentventalon/my-claude-skills",
+      "license": "MIT",
+      "keywords": [
+        "seo",
+        "search-console",
+        "audit",
+        "keywords",
+        "internal-links",
+        "competitors"
+      ],
+      "skills": [
+        "./skills/seo/"
+      ]
+    },
+    {
+      "name": "vincent-skills",
+      "description": "Tout : les huit skills vidéo courte (video, setup, edit, clips, audit, outliers, script, publish) et les cinq skills SEO (seo-audit, competitors, keywords, internal-links, search-console).",
+      "version": "4.0.3",
+      "author": {
+        "name": "Vincent Ventalon"
+      },
+      "source": "./",
       "category": "video",
-      "homepage": "https://github.com/vincentventalon/my-claude-skills/tree/main/video-editing"
+      "homepage": "https://github.com/vincentventalon/my-claude-skills",
+      "license": "MIT",
+      "keywords": [
+        "video",
+        "editing",
+        "tiktok",
+        "instagram",
+        "reels",
+        "subtitles",
+        "whisper",
+        "seo",
+        "search-console",
+        "audit",
+        "keywords",
+        "internal-links",
+        "competitors"
+      ],
+      "skills": [
+        "./skills/short-video/",
+        "./skills/seo/"
+      ]
     }
   ]
 }

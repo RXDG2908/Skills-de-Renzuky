@@ -19,8 +19,9 @@ attribution — not process cleanup.
 
 **A fleet-wide symptom is an environment problem until proven otherwise.** When
 independent apps, hooks or agents all start timing out or crawling at the same
-time, none of them is the suspect — something is starving them all. Check the
-machine first; debug individuals only after the machine reads clean.
+time, check shared resource pressure before blaming each component. Check the
+machine first; pursue an individual defect when its own evidence distinguishes
+it from that shared pressure.
 
 ## Triage (READ-DO, in order)
 
@@ -32,10 +33,16 @@ sysctl -n vm.loadavg; uptime
 
 Expected: three numbers, e.g. `{ 3.12 4.01 5.20 }`. Read against the core
 count, not an absolute: single digits are calm on a modern Mac; tens are busy;
-**hundreds mean the run queue is many times oversubscribed and everything on
-the machine is a victim** — hooks time out, keystrokes lag, pushes stall. A
+**hundreds signal severe scheduling or wait pressure and everything on
+the machine can be affected** — hooks time out, keystrokes lag, pushes stall. A
 load in the hundreds with no obvious culprit in the CPU column usually means
 hundreds of small processes, not one big one.
+
+Treat load as a triage signal, not a causal verdict or a count of busy CPU cores.
+Overload can coexist with an individual hook's repeated work. Before deriving a
+CPU rate or process-creation rate, use the
+[measurement controls](references/incident-playbook.md#measurement-controls):
+calibrate units, measure elapsed time and state the sampler's coverage.
 
 ### 2. Process census — run the bundled script
 
@@ -54,8 +61,9 @@ is not the Skill directory. The census readings answer different questions:
   a leak claim needs evidence that children outlive the work they serve or that
   retained counts grow after equivalent work completes. Do not terminate sessions
   to manufacture that evidence; use existing lifecycle records or your own test.
-- **By cumulative CPU time** — *who has been burning for hours?* A GUI app or
-  helper with days of CPU time at ~100% is a busy loop, not a spike.
+- **By cumulative CPU time** — *who has been burning for hours?* Distinguish
+  sustained work from a spike, then check expected work, progress and hot stacks
+  before calling it a busy loop. A legitimate test or export can also stay busy.
 - **By instantaneous %CPU** — *who is burning right now?* Catches the active
   storm that the cumulative view dilutes.
 
@@ -81,14 +89,39 @@ Attribution determines which product/session owns it, whether it is
 supposed to be long-lived (a daemon) or short-lived (a helper that forgot to
 die), and who is allowed to stop it.
 
+Continue past a generic interpreter or shared daemon to the actual business
+operation: use the relevant command, working directory, parent chain and, when
+needed, repository/ref or deployed version. Select only decision-bearing fields
+and redact credentials; never dump the environment. Group a launcher and its
+children as one task when the chain supports that grouping; distinguish separate
+jobs that happen to use the same executable or shared parent.
+
+For “what are these processes doing?”, lead with that work and its current
+state, not a CPU ranking. Follow [Writing the report](references/incident-playbook.md#writing-the-report)
+for the explanation format and short-lived-process evidence. Identify the work
+separately from whether it is faulty or causes the reported lag; keep an unknown
+task, owner, lifecycle or causal link explicit.
+
+For recurring conflicts, retries, or timeouts in scheduled jobs, trace
+[duplicate scheduled work](references/incident-playbook.md#duplicate-scheduled-work)
+through the active producer routes and their receiving system.
+
+If a slow round is still in progress, [capture its stage evidence](references/incident-playbook.md#capture-a-slow-round-while-it-is-active)
+before it exits.
+
 ### 4. Classify the shape before proposing a fix
+
+For an idle Node/Vite preview, follow
+[development preview watchers](references/dev-server-watchers.md) before changing
+the shared process. It covers effective watcher scope, safe reuse and page/HMR
+preservation alongside CPU measurement.
 
 | Shape | Signature | Typical cause |
 |---|---|---|
 | **Leak candidate** | retained child count grows after comparable work finishes, or helpers outlive their documented lifecycle | missing cleanup; confirm workload and lifecycle before calling it a leak |
 | **Fan-out / pool** | many children correlate with active sessions or a stable configured pool | per-thread ownership can be expensive without being a leak |
 | **Storm** | many processes with seconds-short etimes, high fork rate | unthrottled loop (test replay, batch scan, retry without backoff) |
-| **Busy loop** | one process at ~100% with days of cumulative time | app polling without sleep |
+| **Busy loop candidate** | sustained CPU with repeated hot work and no expected progress; verify with a bounded stack/progress probe | app polling without sleep |
 | **Cascade** | load high but suspects scattered | a system service amplifying each new process (security scans, file-sync, Spotlight) |
 
 The fix is different for each: a confirmed leak wants the spawner fixed or restarted, a
@@ -98,6 +131,12 @@ scan disabled, a cascade wants fewer new processes, not faster ones.
 ### 5. Act within the boundary
 
 On a shared machine, **diagnosis is read-only; remediation has an owner**.
+
+A verified PID identifies the target; it does not establish exclusive use.
+In a Spotlight case, normal exit was followed immediately by launchd restart
+for unfinished work or IPC despite disabled overrides. Treat that observation
+as a failed durable stop, not permission to chase new PIDs or restart the login
+session. A lost override's cause remains unknown unless its change is traced.
 
 - Never terminate another session's, agent's or user's processes. A "service
   restart" whose side effect is killing the daemon's children is the same
@@ -169,28 +208,35 @@ Worked cases with real probe outputs live in
 when the census shows something you have not seen before, or when you need a
 precedent for the report you are about to write.
 
-- **Per-thread MCP spawners**: an agent runtime starts the full configured MCP
-  set per conversation thread and never reaps them; hundreds of proxy/helper
-  processes accumulate under one daemon over days. GUI-flavored MCP servers
-  additionally hammer WindowServer.
+- **Per-thread MCP spawners**: an agent runtime can retain separate proxy/helper
+  sets for resident conversations. Check its documented startup/unload behavior
+  and state ownership before calling retention a leak. GUI-flavored helpers can
+  add window-service work; attribute that cost rather than assuming it.
 - **Unthrottled batch loops**: a replay/fuzz/migration loop with no rate limit
   is indistinguishable from a fork bomb to the rest of the machine — same
   rate, same heat, same cascading security-scan load.
-- **GUI busy loops**: a menu-bar or settings app polling without sleep — one
-  core at 100% for days, invisible until cumulative-time census.
+- **GUI busy-loop candidates**: a menu-bar or settings app can poll without
+  sleep. Use cumulative time to locate it, then confirm repeated polling and
+  missing expected progress before naming that mechanism.
 - **Respawn loops**: a launchd job crashing and restarting every few seconds —
   `launchctl list` shows a non-zero last-exit code and a PID that keeps
   changing.
 
 ## Troubleshooting
 
+- **One background round is taking much longer than usual**: follow
+  [live stage attribution](references/incident-playbook.md#capture-a-slow-round-while-it-is-active)
+  to separate time spent waiting, processing input and producing output.
 - **Load is high but every reading looks normal**: the suspects are short-lived
-  — measure the fork rate directly: two `ps -Ao pid=` snapshots a few seconds
-  apart, count the PIDs that appear only in the second
+  — two `ps -Ao pid=` snapshots a few seconds apart identify surviving new PIDs:
+  count the PIDs that appear only in the second
   (`comm -13 <(sort old.txt) <(sort new.txt) | wc -l`, divided by the interval).
-  Dozens per second is a storm; a few is normal churn.
+  This is a lower bound, not the fork rate: children born and exited between
+  snapshots are invisible. A small difference does not rule out a storm. Follow
+  the measurement controls above when this gap could change the diagnosis.
 - **The obvious big-CPU process is innocent**: WindowServer, a terminal, or a
   screen-sharing client at high CPU is often *downstream* of the real cause
   (hundreds of GUI app copies each needing window service). Keep tracing.
-- **Everything points at a system service**: that is the cascade shape — the
-  fix is reducing the rate of new work reaching it, not the service itself.
+- **Everything points at a system service**: investigate a possible cascade.
+  Identify the work reaching it and distinguish normal upstream demand from a
+  defect in the service before choosing an intervention.

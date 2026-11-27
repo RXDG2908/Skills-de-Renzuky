@@ -7,7 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse, serializeOuter } from 'parse5';
 
-const skillRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const skillRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'archify');
 const variants = ['default', 'emphasis', 'security', 'dashed'];
 const attr = (node, name) => node.attrs?.find((entry) => entry.name === name)?.value;
 function descendants(node) {
@@ -105,7 +105,13 @@ test('checkout compare resolves all three baseline arrowheads and keeps snapshot
 });
 
 function variantFixture(operation) {
-  const base = { schema_version: 1, diagram_type: 'architecture', meta: { title: 'Marker variants' }, components: [], connections: [] };
+  const base = {
+    schema_version: 1,
+    diagram_type: 'architecture',
+    meta: { title: 'Marker variants', output: 'marker-variants-base.html' },
+    components: [],
+    connections: [],
+  };
   for (const [index, variant] of variants.entries()) {
     const y = 100 + index * 260;
     for (const [column, suffix] of ['a', 'b', 'c'].entries()) {
@@ -114,6 +120,7 @@ function variantFixture(operation) {
     base.connections.push({ id: variant, from: `${variant}-a`, to: `${variant}-b`, variant });
   }
   const head = structuredClone(base);
+  head.meta.output = 'marker-variants-head.html';
   if (operation === 'removed') head.connections = [];
   else head.connections.forEach((edge, index) => {
     const y = 200 + index * 260;

@@ -22,6 +22,10 @@ class SelectionTests(unittest.TestCase):
         self.assertFalse(result["html_reader"])
         self.assertFalse(result["feishu_reader"])
         self.assertFalse(result["report"])
+        self.assertFalse(result["need_ripgrep"])
+        self.assertFalse(result["need_zsh"])
+        self.assertFalse(result["need_ffmpeg"])
+        self.assertFalse(result["need_apt_self_test"])
 
     def test_prompt_and_fixture_changes_keep_owner_tests(self):
         for path in ("cookie-copy/SKILL.md", "cookie-copy/tests/fixture.json", "cookie-copy/scripts/copy.py"):
@@ -45,7 +49,7 @@ class SelectionTests(unittest.TestCase):
 
     def test_unknown_ci_and_root_test_inputs_run_all(self):
         expected = len(scope.registry(scope.ROOT))
-        for paths in (None, ["unknown-skill/SKILL.md"], ["scripts/ci/test-suites.txt"], [".github/workflows/ci.yml"], ["tests/test_new.py"], ["requirements.txt"], ["CLAUDE.md"], ["AGENTS.md"]):
+        for paths in (None, ["unknown-skill/SKILL.md"], ["scripts/ci/test-suites.txt"], [".github/workflows/ci.yml"], ["tests/test_new.py"], ["requirements.txt"]):
             with self.subTest(paths=paths):
                 result = scope.select(paths)
                 self.assertTrue(result["full"])
@@ -53,6 +57,57 @@ class SelectionTests(unittest.TestCase):
                 self.assertTrue(result["html_reader"])
                 self.assertTrue(result["feishu_reader"])
                 self.assertTrue(result["report"])
+                self.assertTrue(result["need_ripgrep"])
+                self.assertTrue(result["need_zsh"])
+                self.assertTrue(result["need_ffmpeg"])
+                self.assertTrue(result["need_apt_self_test"])
+
+    def test_runtime_tool_selection_tracks_actual_suite_consumers(self):
+        rg_res = scope.select(["daymade-claude-code/prior-work-retrieval/SKILL.md"])
+        self.assertTrue(rg_res["need_ripgrep"])
+        self.assertTrue(rg_res["need_zsh"])
+        self.assertFalse(rg_res["need_ffmpeg"])
+        self.assertTrue(rg_res["need_apt_self_test"])
+
+        audio_res = scope.select(["daymade-audio/transcript-fixer/SKILL.md"])
+        self.assertTrue(audio_res["need_ffmpeg"])
+        self.assertFalse(audio_res["need_ripgrep"])
+        self.assertFalse(audio_res["need_zsh"])
+        self.assertTrue(audio_res["need_apt_self_test"])
+
+        zsh_res = scope.select(["ghostty-use/SKILL.md"])
+        self.assertTrue(zsh_res["need_zsh"])
+        self.assertFalse(zsh_res["need_ripgrep"])
+        self.assertFalse(zsh_res["need_ffmpeg"])
+        self.assertTrue(zsh_res["need_apt_self_test"])
+
+    def test_repository_instructions_keep_shared_contracts_and_real_changed_owner(self):
+        contracts = {"tests", "daymade-claude-code/marketplace-dev/tests"}
+        for path in ("CLAUDE.md", "AGENTS.md"):
+            with self.subTest(path=path):
+                self.assertEqual(self.targets([path]), contracts)
+        # Actual changed_files from Linux job 124495725097: the instruction
+        # update previously promoted this transcript change to all suites.
+        paths = [".claude-plugin/marketplace.json", "CHANGELOG.md", "CLAUDE.md",
+                 "README.md", "README.zh-CN.md", "daymade-audio/transcript-fixer/SKILL.md",
+                 "daymade-audio/transcript-fixer/references/database_schema.md",
+                 "daymade-audio/transcript-fixer/references/dictionary_guide.md",
+                 "daymade-audio/transcript-fixer/references/script_parameters.md",
+                 "daymade-audio/transcript-fixer/scripts/core/correction_service.py"]
+        result = scope.select(paths)
+        self.assertFalse(result["full"])
+        self.assertEqual({target for _, target in result["suites"]},
+                         contracts | {"daymade-audio/transcript-fixer/tests",
+                                      "daymade-audio/stepfun-tts/tests",
+                                      "daymade-audio/asr-transcribe-to-text/tests",
+                                      "daymade-audio/asr-transcribe-to-text/scripts/review-workbench/tests"})
+        self.assertFalse(result["html_reader"])
+        self.assertFalse(result["feishu_reader"])
+        self.assertFalse(result["report"])
+        self.assertFalse(result["need_ripgrep"])
+        self.assertFalse(result["need_zsh"])
+        self.assertTrue(result["need_ffmpeg"])
+        self.assertTrue(result["need_apt_self_test"])
 
     def test_extra_jobs_include_source_tests_and_shared_inputs(self):
         for path in ("report-with-html/assets/template.html", "tests/report-with-html/test_regressions.py", "data-visualization-discipline/SKILL.md"):
@@ -75,6 +130,30 @@ class SelectionTests(unittest.TestCase):
 
     def test_known_empty_diff_still_checks_repository_contracts(self):
         self.assertEqual(self.targets([]), {"tests", "daymade-claude-code/marketplace-dev/tests"})
+
+    def test_youtube_changes_keep_owner_tests_without_unrelated_suites(self):
+        shared = {"tests", "daymade-claude-code/marketplace-dev/tests"}
+        for path in ("youtube-downloader/SKILL.md", "youtube-downloader/scripts/download_video.py",
+                     "youtube-downloader/tests/test_download_video.py"):
+            with self.subTest(path=path):
+                self.assertEqual(self.targets([path]), shared | {"youtube-downloader/tests"})
+
+        # Actual inputs from Linux job 126044347246 previously selected every suite.
+        paths = [".claude-plugin/marketplace.json", "CHANGELOG.md",
+                 "feishu-doc-scraper/SKILL.md",
+                 "feishu-doc-scraper/references/archive-storage-contract.md",
+                 "feishu-doc-scraper/references/original-media-and-reader.md",
+                 "feishu-doc-scraper/scripts/check_archive_storage.py",
+                 "feishu-doc-scraper/tests/test_archive_storage.py",
+                 "feishu-doc-scraper/tests/test_reader_delivery.py",
+                 "youtube-downloader/SKILL.md", "youtube-downloader/references/internal-sop.md"]
+        result = scope.select(paths)
+        self.assertFalse(result["full"])
+        self.assertEqual({target for _, target in result["suites"]},
+                         shared | {"youtube-downloader/tests", "feishu-doc-scraper/tests"})
+        self.assertFalse(result["html_reader"])
+        self.assertTrue(result["feishu_reader"])
+        self.assertFalse(result["report"])
 
     def test_missing_empty_null_and_invalid_refs_retain_full_selection(self):
         good = "a" * 40

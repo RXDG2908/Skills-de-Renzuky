@@ -8,7 +8,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const repoRoot = path.resolve(here, '..', '..');
+const repoRoot = path.resolve(here, '..');
 const checker = path.join(repoRoot, 'scripts', 'check-stable-update-manifest.mjs');
 
 function git(root, args) {

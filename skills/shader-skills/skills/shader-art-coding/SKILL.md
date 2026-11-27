@@ -3,7 +3,7 @@ name: shader-art-coding
 description: >-
   Writes, debugs, and art-directs procedural GLSL fragment shaders (Shadertoy mainImage, WebGL2 / GLSL ES 3.00):
   SDF raymarching, procedural buildings/cities, 2D distance-field graphics, noise / fBm / domain warping, terrain,
-  ocean/coastal water optics, clouds and other volumes, PBR lighting, color and tonemapping. Ships a verified GLSL building-block library with a bundler and
+  ocean/coastal water optics, clouds and other volumes, structural color, black hole lensing, vector-field engraving, feedback simulations, PBR lighting, color and tonemapping. Ships a verified GLSL building-block library with a bundler and
   checker. Use when the user asks for a shader, Shadertoy, GLSL/.frag/.glsl code, a raymarcher, an SDF scene, a
   procedural texture or generative visual, or wants a shader fixed, optimized, ported or explained. Not for
   HLSL/Unity ShaderLab or non-graphics GPU compute.
@@ -28,11 +28,14 @@ can produce it, build it in inspectable stages, and verify each stage with a deb
 ## Workflow
 
 1. **Target.** State the image: subject, camera and framing, dominant forms, materials, light, motion.
-2. **Route.** Pick the rendering model and starting template from `references/subject-routing.md`:
+2. **Route.** Consult [the example guide](references/example-selection.md) for working sources and visual checks. Pick the rendering model and starting template from `references/subject-routing.md`:
    2D distance fields (posters, icons, patterns), SDF raymarching (objects, characters), heightfield marching
-   (landscapes), volume integration (clouds, smoke, fire).
+   (landscapes), volume integration (clouds, smoke, fire). For optical mechanisms, orbital light paths,
+   vector-field prints or evolving patterns, use `references/research-studies.md` to select the representation
+   and a visible test of its behavior.
 3. **Assemble from the library.** Find building blocks with `python3 scripts/glsl_tools.py search <words>` or
    `references/library-index.md`, and call them by name. Do not paste or re-derive library code; it is tested.
+   Run `python3 scripts/glsl_tools.py examples <exactName>` to locate direct calls and debug views. Use `rg -n -w <symbol>` within the relevant world directory for host-side callers.
 4. **First image fast.** Coordinates, background, one primitive, one light. Then add the debug views.
 5. **Refine in order:** proportions, composition, material separation, lighting, atmosphere, color, antialiasing,
    performance.
@@ -80,7 +83,12 @@ Read only what the task needs:
 | `references/noise-use-cases.md` | choosing Perlin/value/simplex/cellular noise, fBm/ridged/billow/warp/hybrid recipes, game use cases and primary-source code links |
 | `references/procedural-buildings.md` | parcel IDs, building massing, setbacks/roofs, facade filtering, city repetition and game integration |
 | `references/terrain-production.md` | terrain representations, designed valleys, slope/altitude materials, tracing limits, chunks and LOD |
+| `references/research-studies.md` | optics, null geodesics, streamline engraving, reaction-diffusion, terrain caching and offline playback |
+| `references/frame-budgets.md` | diagnosing low FPS, GPU timing, foliage culling, half-resolution shafts, cache invalidation, streaming budgets and adaptive resolution |
+| `references/vegetation-habitats.md` | placing tree groves, wet-bank species and understory from shared fields |
+| `references/world-rendering.md` | kelp forests, sponges, shipwrecks, tides, foliage detail, room radiosity and full-world source navigation |
 | `references/water-quality.md` | high-quality ocean/coastal water, wave derivatives, Fresnel/refraction/absorption, foam, presets and engine-side upgrades |
+| `references/material-sampling.md` | breaking up tiled materials while preserving authored trim, layer masks, and relief |
 | `references/shader-workflow.md` | planning a complex shader end to end; review checklist |
 | `references/composition-and-debugging.md` | the image reads poorly, or something is visually wrong |
 | `references/formula-cookbook.md` | multi-step recipes: modular cell lattices, terrain synthesis, organic composition |
@@ -88,10 +96,17 @@ Read only what the task needs:
 | `references/formula-code-couples-terrain.md` | heightfields, density fields, accumulation, atmosphere |
 | `references/formula-code-couples-materials.md` | masks, palettes, lighting terms, polish, motion |
 
-Templates in `templates/` are complete, render-verified starting points (gallery in the repository README):
-`raymarch-sdf.glsl`, `terrain.glsl`, `ocean.glsl`, `volumetric-clouds.glsl`, `sdf-2d-poster.glsl`,
-`pattern-swatches.glsl`, `noise-progression.glsl`, `noise-terrain-map.glsl`, `procedural-city.glsl`,
-`alpine-valley.glsl`, `coastal-water.glsl`.
+[Choose examples and visual checks](references/example-selection.md) across the complete template and multipass collection.
+For a creation or redesign, open the closest implementation. For a repair, compare the failing stage with its working counterpart.
+For an explanation, trace the relevant function and its caller. For a performance request, compare the same view and settings before and after.
+Use supplementary examples for specific features and check the assumptions they share with the primary example.
+For combinations, the guide includes worked inlet, engraved emblem, cached forest and translucent swimmer examples.
+Read the actual debug branches and use the test that isolates the feature being changed. For persistent state, trace
+the writer, the sampler, and the first frame after reset. For a visual deliverable, inspect a render at the requested size and a diagnostic that exposes the main failure mode.
+Report the example used, what you adapted and what you observed. Identify any check you could not run.
+
+For two-pass requests deliver both buffers and their channel bindings. Build the offline viewer with
+`scripts/build_viewer.py` to review motion and diagnostic views.
 
 ## Output expectations
 

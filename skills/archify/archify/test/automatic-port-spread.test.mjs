@@ -7,13 +7,15 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const skillRoot = path.resolve(__dirname, '..');
+const skillRoot = path.resolve(__dirname, '..', 'archify');
 
 function render(mode, doc) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'archify-port-spread-'));
   const input = path.join(tmp, 'input.json');
   const output = path.join(tmp, 'output.html');
-  fs.writeFileSync(input, JSON.stringify(doc));
+  const renderDoc = structuredClone(doc);
+  renderDoc.meta = { ...renderDoc.meta, output: `${mode}-automatic-port-spread.html` };
+  fs.writeFileSync(input, JSON.stringify(renderDoc));
   try {
     execFileSync('node', [
       path.join(skillRoot, `renderers/${mode}/render-${mode}.mjs`),
@@ -33,6 +35,12 @@ function connectionPoints(html, id) {
   return match[1].split(';').map((point) => point.split(',').map(Number));
 }
 
+function connectionLabelPoint(html, id) {
+  const match = html.match(new RegExp(`data-detail="context"[^>]+data-edge-id="${id}"[^>]*>\\s*<rect[^>]*>\\s*<text x="([^"]+)" y="([^"]+)"`));
+  assert.ok(match, `missing rendered connection label ${id}`);
+  return [Number(match[1]), Number(match[2])];
+}
+
 function fanOutArchitecture(connections) {
   return {
     schema_version: 1,
@@ -48,16 +56,117 @@ function fanOutArchitecture(connections) {
   };
 }
 
-test('architecture: automatic fan-out uses distinct symmetric ports with corner clearance', () => {
+function reciprocalArchitecture(connections, transpose = false) {
+  const position = ([x, y]) => transpose ? [y, x] : [x, y];
+  const size = ([width, height]) => transpose ? [height, width] : [width, height];
+  return {
+    schema_version: 1,
+    diagram_type: 'architecture',
+    meta: { title: 'Reciprocal automatic channels' },
+    components: [
+      { id: 'sender', type: 'backend', label: 'Sender', pos: position([125, 250]), size: size([192, 76]) },
+      { id: 'receiver', type: 'backend', label: 'Receiver', pos: position([445, 250]), size: size([182, 76]) },
+      { id: 'store', type: 'database', label: 'Store', pos: position([445, 435]), size: size([182, 76]) },
+    ],
+    connections,
+  };
+}
+
+test('architecture: reciprocal automatic relationships with a third inferred port use separate straight channels', () => {
+  for (const transpose of [false, true]) {
+    const connections = [
+      { id: 'send', from: 'sender', to: 'receiver', ...(!transpose ? { label: 'request' } : {}) },
+      { id: 'reply', from: 'receiver', to: 'sender', ...(!transpose ? { label: 'response' } : {}) },
+      { id: 'persist', from: 'sender', to: 'store', ...(!transpose ? { label: 'persist' } : {}) },
+    ];
+    for (const ordered of [connections, [...connections].reverse()]) {
+      const html = render('architecture', reciprocalArchitecture(ordered, transpose));
+      const send = connectionPoints(html, 'send');
+      const reply = connectionPoints(html, 'reply');
+      const persist = connectionPoints(html, 'persist');
+      assert.equal(send.length, 2, JSON.stringify({ transpose, send, reply }));
+      assert.equal(reply.length, 2, JSON.stringify({ transpose, send, reply }));
+      const axis = transpose ? 0 : 1;
+      assert.equal(send[0][axis], send[1][axis]);
+      assert.equal(reply[0][axis], reply[1][axis]);
+      assert.notEqual(send[0][axis], reply[0][axis]);
+      assert.notDeepEqual(send[0], reply[1]);
+      assert.notDeepEqual(send[1], reply[0]);
+      const travel = transpose ? 1 : 0;
+      assert.ok(send[0][travel] < send[1][travel], 'forward arrow still points to receiver');
+      assert.ok(reply[0][travel] > reply[1][travel], 'reverse arrow still points to sender');
+      assert.notDeepEqual(persist[0], send[0]);
+      assert.notDeepEqual(persist[0], reply.at(-1));
+      if (persist[0][travel] === send[0][travel]) {
+        assert.ok(Math.abs(persist[0][axis] - send[0][axis]) >= 14);
+        assert.ok(Math.abs(persist[0][axis] - reply.at(-1)[axis]) >= 14);
+      }
+    }
+  }
+});
+
+test('architecture: reciprocal repair preserves an authored side and via geometry', () => {
+  const connections = [
+    { id: 'send', from: 'sender', to: 'receiver', fromSide: 'right', toSide: 'left' },
+    { id: 'reply', from: 'receiver', to: 'sender', via: [[400, 230], [355, 230]] },
+    { id: 'persist', from: 'sender', to: 'store' },
+  ];
+  const html = render('architecture', reciprocalArchitecture(connections));
+  const send = connectionPoints(html, 'send');
+  const reply = connectionPoints(html, 'reply');
+  assert.deepEqual(send[0][0], 317);
+  assert.deepEqual(send.at(-1)[0], 445);
+  assert.deepEqual(reply.slice(1, -1), [[400, 230], [355, 230]]);
+
+  const preset = render('architecture', reciprocalArchitecture([
+    { id: 'send', from: 'sender', to: 'receiver' },
+    { id: 'reply', from: 'receiver', to: 'sender', route: 'orthogonal-h' },
+    { id: 'persist', from: 'sender', to: 'store' },
+  ]));
+  const presetReply = connectionPoints(preset, 'reply');
+  assert.ok(presetReply.length > 2, 'authored route preset keeps its bend');
+  assert.deepEqual(presetReply[1], [381, 288]);
+});
+
+test('architecture: reciprocal repair preserves explicit relationship label placement controls', () => {
+  for (const placement of [
+    { labelSegment: 1, labelDy: -30 },
+    { labelDx: 0 },
+    { labelDy: 0 },
+  ]) {
+    const connections = [
+      { id: 'send', from: 'sender', to: 'receiver', label: 'request', ...placement },
+      { id: 'reply', from: 'receiver', to: 'sender', label: 'response' },
+      { id: 'persist', from: 'sender', to: 'store', label: 'persist' },
+    ];
+    const html = render('architecture', reciprocalArchitecture(connections));
+    assert.ok(connectionPoints(html, 'send').length > 2,
+      `explicit ${JSON.stringify(placement)} keeps its authored label segment meaningful`);
+    if (placement.labelSegment !== undefined) {
+      assert.deepEqual(connectionLabelPoint(html, 'send'), [341, 259.5],
+        'labelSegment: 1 remains on the second segment with the authored vertical offset');
+    }
+  }
+});
+
+test('architecture: automatic fan-out uses distinct ports with corner clearance and outward normals', () => {
   const html = render('architecture', fanOutArchitecture([
     { id: 'to-upper', from: 'hub', to: 'upper' },
     { id: 'to-middle', from: 'hub', to: 'middle' },
     { id: 'to-lower', from: 'hub', to: 'lower' },
   ]));
 
-  assert.deepEqual(connectionPoints(html, 'to-upper')[0], [220, 296]);
-  assert.deepEqual(connectionPoints(html, 'to-middle')[0], [220, 310]);
-  assert.deepEqual(connectionPoints(html, 'to-lower')[0], [220, 324]);
+  const routes = ['to-upper', 'to-middle', 'to-lower'].map(id => connectionPoints(html, id));
+  assert.equal(new Set(routes.map(points => JSON.stringify(points[0]))).size, 3);
+  for (const [[x, y], [nx, ny]] of routes) {
+    assert.ok(
+      (x === 220 && y >= 294 && y <= 326 && nx > x && ny === y)
+      || (x === 100 && y >= 294 && y <= 326 && nx < x && ny === y)
+      || (y === 280 && x >= 114 && x <= 206 && ny < y && nx === x)
+      || (y === 340 && x >= 114 && x <= 206 && ny > y && nx === x),
+      `port ${x},${y} must leave the hub normally with at least 14px corner clearance`,
+    );
+  }
 });
 
 test('architecture: automatic port assignment is stable when relationship input order changes', () => {
@@ -305,67 +414,43 @@ test('dataflow: automatic fan-out spreads flows without changing their authored 
   assert.deepEqual(connectionPoints(html, 'to-lower')[0], [156, 398]);
 });
 
-test('lifecycle: automatic fan-out spreads transitions across lifecycle bands', () => {
-  const html = render('lifecycle', {
-    schema_version: 1,
-    diagram_type: 'lifecycle',
-    meta: { title: 'Lifecycle port spread' },
-    lanes: [
-      { id: 'main', label: 'Main' },
-      { id: 'event', label: 'Events' },
-      { id: 'terminal', label: 'Outcomes' },
+test('dataflow: aligned automatic branches stay straight without collapsing their shared ports', () => {
+  const diagram = {
+    schema_version: 1, diagram_type: 'dataflow',
+    meta: { title: 'Aligned branch', quality_profile: 'showcase' },
+    stages: [{ label: 'Input' }, { label: 'Output' }],
+    nodes: [
+      { id: 'hub', type: 'backend', label: 'Hub', stage: 0, row: 0 },
+      { id: 'peer', type: 'backend', label: 'Peer', stage: 1, row: 0 },
+      { id: 'lower', type: 'database', label: 'Archive', stage: 1, row: 2 },
     ],
-    states: [
-      { id: 'hub', type: 'active', label: 'Hub', lane: 'event', col: 0 },
-      { id: 'upper', type: 'waiting', label: 'Upper', lane: 'main', col: 4 },
-      { id: 'middle', type: 'success', label: 'Middle', lane: 'event', col: 2 },
-      { id: 'lower', type: 'failure', label: 'Lower', lane: 'terminal', col: 2 },
+    flows: [
+      { id: 'direct', from: 'hub', to: 'peer', label: 'feed' },
+      { id: 'branch', from: 'hub', to: 'lower', label: 'archive' },
     ],
-    transitions: [
-      { id: 'to-upper', from: 'hub', to: 'upper' },
-      { id: 'to-middle', from: 'hub', to: 'middle' },
-      { id: 'to-lower', from: 'hub', to: 'lower' },
-    ],
-  });
-
-  assert.deepEqual(connectionPoints(html, 'to-upper')[0], [465, 294]);
-  assert.deepEqual(connectionPoints(html, 'to-middle')[0], [465, 307]);
-  assert.deepEqual(connectionPoints(html, 'to-lower')[0], [465, 320]);
+  };
+  for (const reverse of [false, true]) {
+    const input = structuredClone(diagram);
+    if (reverse) for (const flow of input.flows) [flow.from, flow.to] = [flow.to, flow.from];
+    const html = render('dataflow', input);
+    const direct = connectionPoints(html, 'direct');
+    const branch = connectionPoints(html, 'branch');
+    assert.equal(direct.length, 2, 'a free facing endpoint should align instead of adding four turns');
+    assert.equal(direct[0][1], direct[1][1], 'the aligned route must remain orthogonal');
+    const index = reverse ? -1 : 0;
+    assert.ok(Math.abs(direct.at(index)[1] - branch.at(index)[1]) >= 14,
+      'the branch still needs a distinct port');
+  }
 });
 
-test('lifecycle: same-band port spread remains orthogonal', () => {
-  const html = render('lifecycle', {
-    schema_version: 1,
-    diagram_type: 'lifecycle',
-    meta: { title: 'Orthogonal same-band spread' },
-    lanes: [{ id: 'main', label: 'Main' }],
-    states: [
-      { id: 'hub', type: 'active', label: 'Hub', lane: 'main', col: 0 },
-      { id: 'upper', type: 'waiting', label: 'Upper', lane: 'main', col: 2, yOffset: -50 },
-      { id: 'lower', type: 'success', label: 'Lower', lane: 'main', col: 4, yOffset: 50 },
-    ],
-    transitions: [
-      { id: 'to-upper', from: 'hub', to: 'upper' },
-      { id: 'to-lower', from: 'hub', to: 'lower' },
-    ],
-  });
-
-  assert.deepEqual(connectionPoints(html, 'to-upper'), [
-    [153, 150], [248, 150], [248, 107], [343, 107],
-  ]);
-  assert.deepEqual(connectionPoints(html, 'to-lower'), [
-    [153, 164], [402, 164], [402, 207], [651, 207],
-  ]);
-});
-
-test('skill and READMEs describe automatic port spread as bounded default behavior', () => {
-  const skill = fs.readFileSync(path.join(skillRoot, 'SKILL.md'), 'utf8');
-  assert.match(skill, /Automatic Port Spread is a default renderer behavior/);
-  assert.match(skill, /single relationship|single relationships/);
-  assert.match(skill, /explicit `via`.*`channelX`.*`channelY`.*`labelAt`/);
-  assert.match(skill, /facing automatic ports \(`left`\/`right` or `top`\/`bottom`\).*one shared axis/);
-
+test('authoring defaults point to the bounded automatic port rules and READMEs describe the default', () => {
+  const defaults = fs.readFileSync(path.join(skillRoot, 'references/authoring-defaults.md'), 'utf8');
+  assert.match(defaults, /Start with automatic routes and endpoint sides/);
+  assert.match(defaults, /Geometry reference.*measured spacing, port, canvas, and route rules/);
   const authoringContract = fs.readFileSync(path.join(skillRoot, 'references/authoring-contract.md'), 'utf8');
+  assert.match(authoringContract, /Automatic Port Spread is a default renderer behavior/);
+  assert.match(authoringContract, /single relationships/);
+  assert.match(authoringContract, /explicit `via`, `channelX`, `channelY`, `labelAt`/);
   assert.match(authoringContract, /unobstructed facing ports.*may share one horizontal or vertical axis/);
 
   const repoRoot = path.resolve(skillRoot, '..');
@@ -373,4 +458,59 @@ test('skill and READMEs describe automatic port spread as bounded default behavi
     assert.match(fs.readFileSync(path.join(repoRoot, file), 'utf8'), /shared automatic endpoints spread deterministically/);
   }
   assert.match(fs.readFileSync(path.join(repoRoot, 'README_ZH.md'), 'utf8'), /共享的自动端点会确定性展开/);
+  assert.match(fs.readFileSync(path.join(repoRoot, 'README_JA.md'), 'utf8'), /共有される自動接続点は決定論的に分散/);
+});
+
+function settledDetourDataflow() {
+  // Anonymous reduction of a settled outer detour sharing three source slots.
+  return {
+    schema_version: 1, diagram_type: 'dataflow',
+    meta: { title: 'Shared ports around an outer detour', quality_profile: 'showcase' },
+    stages: [{ label: '文文文文文文文'}, { label: '文文文文文文文'}, { label: '文文文文'}, { label: '文文文文文文'}, { label: '文文文文文文文'}],
+    nodes: [
+      {id: 'input', type: 'frontend', label: '文文／文文文文', sublabel: 'xxxx · xxxx', stage: 0, row: 0},
+      {id: 'options', type: 'frontend', label: '文文文文文文', sublabel: '文文、文文、文文文文', stage: 0, row: 3},
+      {id: 'template', type: 'database', label: 'xxxx 文文', sublabel: 'xxxxxx_ / xxxxx_ / xxxxx_', stage: 0, row: 2},
+      {id: 'script', type: 'backend', label: '文文文文', sublabel: '文文文 xxx；文文文文文文', stage: 1, row: 0},
+      {id: 'title', type: 'backend', label: '文文文', sublabel: '文文文文文；文文文文文', stage: 1, row: 1},
+      {id: 'story', type: 'backend', label: '文文文文文文文', sublabel: '文文：文文、文文、文文文', stage: 1, row: 3},
+      {id: 'render', type: 'backend', label: '文文文文文文', sublabel: '文文＋文文＋文文＋文文文文', stage: 2, row: 2},
+      {id: 'segment', type: 'backend', label: '文文文文文文', sublabel: '文文／文文；文文文文文', stage: 2, row: 3},
+      {id: 'audio', type: 'database', label: '文文文文文文', sublabel: 'xxxxxx/xx_xxxxx.xx1', stage: 3, row: 0},
+      {id: 'result', type: 'backend', label: '文文文文文文文文文', sublabel: '文文文文文文；xxxx 文文文文', stage: 4, row: 2},
+    ],
+    flows: [
+      {id: 'e1', to: 'script', label: '文文文文文', from: 'input'},
+      {id: 'e2', to: 'title', label: '文文文文文', from: 'input'},
+      {id: 'e3', to: 'title', label: '文文文文', from: 'options'},
+      {id: 'e8', to: 'story', label: '文文', from: 'title'},
+      {id: 'e18', to: 'render', label: '文文文文', from: 'template'},
+      {id: 'e23', to: 'segment', label: '文文文文', from: 'audio'},
+      {id: 'e32', to: 'result', label: '文文文文', from: 'input'},
+    ],
+  };
+}
+
+test('dataflow: settled detours reorder shared slots so the aligned branch is straight', () => {
+  const doc = settledDetourDataflow();
+  const html = render('dataflow', doc);
+  const direct = connectionPoints(html, 'e1');
+  assert.equal(direct.length, 2, 'same-row flow needs no bridge after assigning the outward return its top slot');
+  assert.equal(direct[0][1], direct[1][1]);
+  assert.ok(direct[0][0] < direct[1][0], 'the arrow still points at its target');
+  const slots = ['e1', 'e2', 'e32'].map(id => connectionPoints(html, id)[0][1]).sort((a, b) => a - b);
+  assert.ok(slots[1] - slots[0] >= 12 && slots[2] - slots[1] >= 12, 'all three branches keep separate ports');
+  for (const flow of doc.flows) {
+    assert.ok(connectionPoints(html, flow.id).length >= 2, `preserve ${flow.id}`);
+  }
+});
+
+test('dataflow: invalid placement retains a useful diagnostic during shared port ordering', () => {
+  const doc = settledDetourDataflow();
+  doc.nodes.find(node => node.id === 'result').row = 6;
+  assert.throws(() => render('dataflow', doc), error => {
+    assert.match(error.stderr.toString(), /Node "result" uses invalid row 6/);
+    assert.doesNotMatch(error.stderr.toString(), /TypeError|Cannot read properties/);
+    return true;
+  });
 });

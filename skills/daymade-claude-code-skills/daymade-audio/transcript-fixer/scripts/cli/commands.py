@@ -10,6 +10,7 @@ All cmd_* functions take parsed args and execute the requested operation.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -33,7 +34,7 @@ def _boundary_check_available() -> bool:
     and --list / --add must not pay that second."""
     from core.dictionary_processor import boundary_check_available
     return boundary_check_available()
-from utils.config import get_config
+from utils.config import get_config, intermediate_directory
 
 # Heavy command-specific imports are deferred to the functions that use them
 # to keep CLI startup fast for simple operations like --list / --add / --stage 1.
@@ -136,8 +137,31 @@ def _get_service() -> CorrectionService:
     """Get configured CorrectionService instance."""
     # P1-5 FIX: Use centralized configuration
     config = get_config()
+    from shared_evidence import current
+    evidence = current()
     repository = CorrectionRepository(config.database.path)
-    return CorrectionService(repository)
+    return CorrectionService(repository, read_repository=evidence.attach(repository) if evidence else None)
+
+
+def _people_roster_path():
+    from shared_evidence import current
+    native = os.getenv("TRANSCRIPT_FIXER_PEOPLE_ROSTER") or get_config().paths.people_roster_path
+    evidence = current()
+    return evidence.roster_path(native) if evidence else native
+
+
+def _load_people_roster(path):
+    from shared_evidence import current
+    from core.people_roster import load_people_roster
+    evidence = current()
+    return evidence.people(path) if evidence else load_people_roster(path)
+
+
+def _load_roster_names(path):
+    from shared_evidence import current
+    from core.people_roster import load_roster_names
+    evidence = current()
+    return evidence.people(path, names=True) if evidence else load_roster_names(path)
 
 
 def _parse_domains(raw: str | None) -> list[str] | None:
@@ -164,17 +188,26 @@ def _load_trap_demotion_sets(domains: list[str] | None) -> tuple[frozenset, froz
     banned: set = set()
     keep: set = set()
     from utils.config import get_config
-    ctx_home = Path(get_config().paths.config_dir) / "contexts"
-    for domain in domains:
-        context_path = ctx_home / f"{domain}.md"
-        if not context_path.is_file():
-            continue
-        try:
-            sets = extract_demotion_sets(context_path.read_text(encoding="utf-8"))
-        except Exception:
-            continue
-        banned.update(sets.banned_froms)
-        keep.update(sets.keep_tokens)
+    from shared_evidence import current
+    evidence = current()
+    if evidence and "transcript-fixer.contexts" in evidence.bindings:
+        texts = [text for _, _, text in evidence.contexts(domains, get_config().paths.config_dir)]
+        for text in texts:
+            sets = extract_demotion_sets(text)
+            banned.update(sets.banned_froms)
+            keep.update(sets.keep_tokens)
+    else:
+        ctx_home = Path(get_config().paths.config_dir) / "contexts"
+        for domain in domains:
+            context_path = ctx_home / f"{domain}.md"
+            if not context_path.is_file():
+                continue
+            try:
+                sets = extract_demotion_sets(context_path.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            banned.update(sets.banned_froms)
+            keep.update(sets.keep_tokens)
     return frozenset(banned), frozenset(keep)
 
 
@@ -734,7 +767,7 @@ def _retired_pairs(domains) -> set:
     scope = domains or None
     disabled = service.get_disabled_pairs(scope)
     active = {(c.from_text, c.to_text)
-              for c in service.repository.get_all_corrections(domain=scope, active_only=True)}
+              for c in service.read_repository.get_all_corrections(domain=scope, active_only=True)}
     return disabled - active
 
 
@@ -753,6 +786,9 @@ def cmd_close_sidecars(args: argparse.Namespace) -> None:
                              f"--output is not an existing directory: {output_dir}", code=2)
         output_dir = output_dir.resolve()
     extra_dirs = _registered_report_dirs(input_path)
+    configured_dir = intermediate_directory(input_path)
+    if configured_dir is not None and configured_dir.is_dir():
+        extra_dirs.append(configured_dir)
     if getattr(args, "sidecar_dir", None):
         explicit = Path(args.sidecar_dir).expanduser().resolve()
         if not explicit.is_dir():
@@ -850,7 +886,7 @@ def cmd_lookup(args: argparse.Namespace) -> None:
     dictionary = [
         {"domain": c.domain, "from": c.from_text, "to": c.to_text, "is_active": bool(c.is_active),
          "confidence": c.confidence, "source": c.source, "added_at": c.added_at, "notes": c.notes}
-        for c in service.repository.get_all_corrections(domain=domains, active_only=False)
+        for c in service.read_repository.get_all_corrections(domain=domains, active_only=False)
         if hit(c.from_text, c.to_text)
     ]
     context_rules = [
@@ -861,12 +897,12 @@ def cmd_lookup(args: argparse.Namespace) -> None:
         and (not domains or not r["domain"] or r["domain"] in domains)   # global + the named domains
     ]
     roster: dict = {"path": None, "hits": [], "names": []}
-    roster_path = os.getenv("TRANSCRIPT_FIXER_PEOPLE_ROSTER") or get_config().paths.people_roster_path
+    roster_path = _people_roster_path()
     if roster_path:
         roster_file = Path(roster_path).expanduser()
         if roster_file.exists():
             from core.people_roster import load_people_roster, load_roster_names
-            variants, _ = load_people_roster(roster_file)
+            variants, _ = _load_people_roster(roster_file)
             hits = [
                 {"variant": v, "canonical": canon} for v, canon in variants.items()
                 if hit(v, canon)
@@ -878,7 +914,7 @@ def cmd_lookup(args: argparse.Namespace) -> None:
             claimed = {h["canonical"] for h in hits}
             names = [
                 {"name": name, "canonical": e["canonical"], "identity": e["identity"]}
-                for name, e in load_roster_names(roster_file).items()
+                for name, e in _load_roster_names(roster_file).items()
                 if hit(name) and e["canonical"] not in claimed
             ]
             roster = {"path": str(roster_file), "hits": hits, "names": names}
@@ -983,20 +1019,22 @@ def cmd_add_correction(args: argparse.Namespace) -> None:
     _reject_all_on_write(getattr(args, "domain", None), "--add")
     domain_to_write = domains[0] if domains else "general"
 
-    # Guard 1 (fail-closed): an OPEN review item already asks about either
-    # text. Writing a dictionary rule over an undecided question short-
-    # circuits the review — resolve the row first, then add the rule.
-    pending_conflicts = _get_review_queue().pending_text_conflicts(
-        [args.from_text, args.to_text]
-    )
+    # Guard 1 (fail-closed): refuse when this literal FROM would replace an
+    # OPEN source or candidate, including a substring of a longer question.
+    # An unrelated row sharing only TO is not affected by the new rule.
+    try:
+        pending_conflicts = _get_review_queue().pending_dictionary_conflicts(args.from_text)
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        sys.exit(2)
     if pending_conflicts:
         rows = "\n".join(
             f"  #{c.id} [{c.kind}/{c.source}] {c.original_text!r} → {c.suggested_text!r}"
             for c in pending_conflicts
         )
         print(
-            f"Error: review queue has {len(pending_conflicts)} OPEN item(s) touching "
-            f"'{args.from_text}'/'{args.to_text}' — a dictionary rule written over an "
+            f"Error: review queue has {len(pending_conflicts)} OPEN item(s) affected by "
+            f"FROM {args.from_text!r} — a dictionary rule written over an "
             f"undecided question short-circuits it. Resolve the row(s) first "
             f"(--show-review / --resolve-review), then --add:\n{rows}",
             file=sys.stderr,
@@ -1181,6 +1219,10 @@ def _cmd_context_rule_state(
             required["--context-rule-pattern"],
             required["--reason"],
         )
+        from shared_evidence import current
+        evidence = current()
+        if evidence:
+            evidence.observe_native(repository)
         if active:
             result = service.enable_context_rule(
                 rule_id,
@@ -1379,7 +1421,7 @@ def cmd_list_corrections(args: argparse.Namespace) -> None:
         for wrong, correct in sorted(corrections.items()):
             print(f"  '{wrong}' → '{correct}'")
     else:
-        all_corrections = service.repository.get_all_corrections(active_only=True)
+        all_corrections = service.read_repository.get_all_corrections(active_only=True)
         for c in all_corrections:
             print(f"  [{c.domain}]  '{c.from_text}' → '{c.to_text}'")
     print()
@@ -1521,9 +1563,11 @@ def cmd_run_correction(args: argparse.Namespace) -> dict | None:
         else:
             output_dir = out_arg
     else:
-        output_dir = input_path.parent
+        output_dir = intermediate_directory(input_path) or input_path.parent
     output_dir.mkdir(parents=True, exist_ok=True)
-    review_dir = Path(args.sidecar_dir).expanduser().resolve() if getattr(args, "sidecar_dir", None) else output_dir
+    review_dir = (Path(args.sidecar_dir).expanduser().resolve()
+                  if getattr(args, "sidecar_dir", None)
+                  else output_dir)
     review_dir.mkdir(parents=True, exist_ok=True)
 
     # Auto-finalize: if a previous Stage 1 run left *_stage1.md behind and it is
@@ -1566,6 +1610,12 @@ def cmd_run_correction(args: argparse.Namespace) -> dict | None:
                 # truthfully even on a path that ran no corrections, so a consumer
                 # never sees the field flip between runs of the same install.
                 "boundary_check_active": _boundary_check_available(),
+                **({"stage1_publication": {
+                    "schema_version": 1,
+                    "state": "already_promoted",
+                    "canonical_path": str(input_path.resolve()),
+                    "sha256": hashlib.sha256(input_path.read_bytes()).hexdigest(),
+                }} if not dry_run else {}),
             }
 
     # Initialize service
@@ -1579,6 +1629,7 @@ def cmd_run_correction(args: argparse.Namespace) -> dict | None:
     # rationale holds per-rule.
     domains = _parse_domains(args.domain)
     corrections, correction_meta = service.get_corrections_with_metadata(domains)
+    history_dictionary_keys = set(corrections)
     # Context rules follow the same domain scoping as corrections: global
     # (domain-less) rules always load; a domain-named rule loads only when its
     # domain is active. None = no filter, the legacy union behavior.
@@ -1653,13 +1704,12 @@ def cmd_run_correction(args: argparse.Namespace) -> dict | None:
     from pathlib import Path as _Path
     from utils.config import get_config
     speaker_labels: set[str] = set()
-    roster_path = (os.getenv("TRANSCRIPT_FIXER_PEOPLE_ROSTER")
-                   or get_config().paths.people_roster_path)
+    roster_path = _people_roster_path()
     if roster_path:
         roster_path = _Path(roster_path).expanduser()
         if roster_path.exists():
             from core.people_roster import load_people_roster
-            roster_corr, _ = load_people_roster(roster_path)
+            roster_corr, _ = _load_people_roster(roster_path)
             speaker_labels.update(roster_corr)
             speaker_labels.update(roster_corr.values())
             # A rule disabled via --report-false-positive is *absent* from the
@@ -1704,8 +1754,9 @@ def cmd_run_correction(args: argparse.Namespace) -> dict | None:
         )
         sys.exit(1)
     original_bytes = input_path.read_bytes()
-    with open(input_path, 'r', encoding='utf-8') as f:
-        original_text = f.read()
+    # Decode the same captured bytes; a second open could read a different file.
+    import io
+    original_text = io.TextIOWrapper(io.BytesIO(original_bytes), encoding='utf-8').read()
     if len(original_text) > runtime_config.resources.max_text_length:
         print(
             "❌ Error: input text exceeds configured max_text_length "
@@ -1763,7 +1814,7 @@ def cmd_run_correction(args: argparse.Namespace) -> dict | None:
         if dry_run:
             print("   (DRY RUN — no files will be written)")
         elif review_mode and getattr(args, "apply_domain", False) and domains:
-            print(f"   (SAFE MODE + trusted domain '{', '.join(domains)}' — its rules apply at every risk level; roster/other rules still defer to *_needs_review.md.)")
+            print(f"   (SAFE MODE + trusted domain '{', '.join(domains)}' — domain rules are trusted; ambiguous occurrences and roster/other rules still defer to *_needs_review.md.)")
         elif review_mode:
             print("   (SAFE MODE [default] — only low-risk auto-applied; medium/high → *_needs_review.md. Pass --apply-all to apply every level.)")
         else:
@@ -1920,7 +1971,13 @@ def cmd_run_correction(args: argparse.Namespace) -> dict | None:
             max_concurrent=config.resources.max_concurrent_tasks,
             speaker_labels=speaker_labels,
         )
-        stage2_text, stage2_changes = ai_processor.process(stage1_text)
+        from shared_evidence import current
+        evidence = current()
+        shared_context = evidence.stage2_context(domains, config.paths.config_dir) if evidence else None
+        if shared_context is None:
+            stage2_text, stage2_changes = ai_processor.process(stage1_text)
+        else:
+            stage2_text, stage2_changes = ai_processor.process(stage1_text, context=shared_context)
         stage2_failed_chunks = ai_processor.failed_chunks
         stage2_total_chunks = ai_processor.total_chunks
 
@@ -1968,6 +2025,7 @@ def cmd_run_correction(args: argparse.Namespace) -> dict | None:
             changes=applied_stage1 + stage2_changes,
             success=stage2_failed_chunks == 0,
             error_message=stage2_error,
+            **({"evidence_refs": evidence.references(domains)} if evidence and evidence.bindings else {}),
         )
 
         # Run learning only when enabled. Auto-approval is a separate, default-
@@ -2050,7 +2108,22 @@ def cmd_run_correction(args: argparse.Namespace) -> dict | None:
     # run, mirroring the "skip writing when byte-identical" contract above), and
     # input_unchanged is the authoritative no-op signal. Scope is Stage 1 status;
     # a --stage>=2 run still reports the Stage 1 result here.
-    return {
+    if args.stage == 1 and not dry_run and stage1_output_written is not None:
+        from history_projection import capture_success
+        from shared_evidence import current
+        evidence = current()
+        recipe = {"revision": hashlib.sha256(Path(__file__).with_name("commands.py").read_bytes()).hexdigest(),
+            "domains": domains, "apply_all": apply_all,
+            "apply_domain": bool(getattr(args, "apply_domain", False)),
+            "trap_froms": sorted(demote_froms), "trap_keep": sorted(keep_tokens),
+            "shared_contexts": bool(evidence and "transcript-fixer.contexts" in evidence.bindings),
+            "speaker_labels": sorted(speaker_labels or []),
+            "fallback_corrections": {key: value for key, value in corrections.items() if key not in history_dictionary_keys},
+            "fallback_metadata": {key: correction_meta[key] for key in corrections if key not in history_dictionary_keys}}
+        capture_success(args=args, original_bytes=original_bytes, original_text=original_text,
+            output_path=stage1_output_written, output_text=stage1_text, recipe=recipe,
+            evidence_refs=evidence.references(domains) if evidence and evidence.bindings else [])
+    status = {
         "applied": applied_count,
         "deferred": skipped_count,
         "output_path": str(stage1_output_written) if stage1_output_written else None,
@@ -2072,6 +2145,11 @@ def cmd_run_correction(args: argparse.Namespace) -> dict | None:
         # checked", and automation cannot tell a healthy run from a disarmed one.
         "boundary_check_active": boundary_check_active,
     }
+    from shared_evidence import current
+    evidence = current()
+    if evidence and evidence.bindings:
+        status["evidence_sources"] = evidence.references(domains)
+    return status
 
 
 def cmd_review_learned(args: argparse.Namespace) -> None:
@@ -2262,6 +2340,7 @@ def cmd_config(args: argparse.Namespace) -> None:
             'environment': config.environment.value,
             'database_path': str(config.database.path),
             'config_dir': str(config.paths.config_dir),
+            'intermediate_root': str(config.paths.intermediate_root) if config.paths.intermediate_root else None,
             'api_key_set': config.api.api_key is not None,
             'debug': config.debug,
             'features': {
@@ -2516,8 +2595,7 @@ def _roster_supplies(from_text: str, to_text: str) -> tuple[bool, str | None]:
     project too. An instruction that expensive must not rest on an assumption:
     configured-but-absent and configured-but-doesn't-carry-it are both common.
     """
-    roster_path = (os.getenv("TRANSCRIPT_FIXER_PEOPLE_ROSTER")
-                   or get_config().paths.people_roster_path)
+    roster_path = _people_roster_path()
     if not roster_path:
         return False, None
     rp = Path(roster_path).expanduser()
@@ -2525,7 +2603,7 @@ def _roster_supplies(from_text: str, to_text: str) -> tuple[bool, str | None]:
         return False, str(roster_path)
     try:
         from core.people_roster import load_people_roster
-        roster_corr, _ = load_people_roster(rp)
+        roster_corr, _ = _load_people_roster(rp)
         return roster_corr.get(from_text) == to_text, str(roster_path)
     except Exception:
         # Unreadable is not the same as absent — say so rather than asserting
@@ -2723,7 +2801,7 @@ def _name_lookup(term: str):
     service = _get_service()
     needle = term.lower()
 
-    corrections = service.repository.get_all_corrections(domain=None, active_only=False)
+    corrections = service.read_repository.get_all_corrections(domain=None, active_only=False)
     dictionary_active_to = any(
         c.is_active and c.to_text == term for c in corrections
     )
@@ -2740,13 +2818,13 @@ def _name_lookup(term: str):
 
     roster_entry = False
     variant_of: str | None = None
-    roster_path = os.getenv("TRANSCRIPT_FIXER_PEOPLE_ROSTER") or get_config().paths.people_roster_path
+    roster_path = _people_roster_path()
     if roster_path:
         roster_file = Path(roster_path).expanduser()
         if roster_file.exists():
             from core.people_roster import load_people_roster, load_roster_names
-            variants, _ = load_people_roster(roster_file)
-            names = load_roster_names(roster_file)
+            variants, _ = _load_people_roster(roster_file)
+            names = _load_roster_names(roster_file)
             entry = names.get(term)
             if entry is not None and entry["canonical"] == term:
                 roster_entry = True
@@ -2819,12 +2897,27 @@ def _emit_json(payload) -> None:
     print(json.dumps(payload, ensure_ascii=False))
 
 
+def _record_review_blocker(queue, item_id, code, message, operation="resolve"):
+    persisted = queue.record_blocker(item_id, code, message, operation)
+    if persisted:
+        return queue.workflow_state(item_id)
+    return {"state": "blocked", "code": code, "operation": operation,
+            "message": message, "diagnostics_persisted": False,
+            "evidence_sufficiency": "unknown"}
+
+
 def _queue_cmd_error(args: argparse.Namespace, kind: str, message: str, code: int = 1) -> None:
     """Uniform error channel for the review-queue commands: with --json the
     machine-readable {error, message} object goes to stdout (consumers parse
     stdout only); without it, plain text goes to stderr. Exits `code`."""
+    item_id = getattr(args, "resolve_review", None)
+    workflow = None
+    if item_id and kind not in {"missing_decision", "not_found"}:
+        queue = _get_review_queue()
+        workflow = _record_review_blocker(queue, item_id, kind, message)
     if getattr(args, "json_output", False):
-        _emit_json({"error": kind, "message": message})
+        _emit_json({"error": kind, "message": message,
+                    **({"workflow": workflow} if workflow else {})})
     else:
         print(f"Error: {message}", file=sys.stderr)
     sys.exit(code)
@@ -2913,8 +3006,10 @@ def cmd_reanchor_review(args: argparse.Namespace) -> None:
             if context_offset is not None:
                 kwargs["context_offset"] = context_offset
             results.append(queue.reanchor(item_id, **kwargs))
+            queue.clear_blocker(item_id)
         except ReviewQueueError as e:
-            failures.append({"id": item_id, "error": str(e)})
+            workflow = _record_review_blocker(queue, item_id, "reanchor_failed", str(e), "reanchor")
+            failures.append({"id": item_id, "error": str(e), "workflow": workflow})
 
     if getattr(args, "json_output", False):
         _emit_json({"reanchored": results, "failed": failures,
@@ -2973,7 +3068,8 @@ def cmd_list_review(args: argparse.Namespace) -> None:
     }
 
     if getattr(args, "json_output", False):
-        _emit_json({"items": [i.to_dict() for i in items], "stats": stats, "scope": scope})
+        _emit_json({"items": [{**i.to_dict(), "workflow": queue.workflow_state(i.id)} for i in items],
+                    "stats": stats, "scope": scope})
         return
 
     if not items:
@@ -2993,7 +3089,9 @@ def cmd_list_review(args: argparse.Namespace) -> None:
             if item.line_number:
                 anchor += f":{item.line_number}"
         suggestion = f" → {item.suggested_text!r}" if item.suggested_text else " → (no suggestion)"
-        print(f"#{item.id:<4} [{item.kind}/{item.domain}] {item.original_text!r}{suggestion}{anchor}")
+        workflow = queue.workflow_state(item.id)
+        state = workflow["state"] + (":" + workflow["category"] if "category" in workflow else "")
+        print(f"#{item.id:<4} [{item.kind}/{item.domain}] {item.original_text!r}{suggestion}{anchor} [{state}]")
     print()
     print("Resolve: --resolve-review ID --decision accepted|kept_original|overridden|skipped")
 
@@ -3005,9 +3103,10 @@ def cmd_show_review(args: argparse.Namespace) -> None:
     if item is None:
         _queue_cmd_error(args, "not_found", f"review item {args.show_review} not found")
     if getattr(args, "json_output", False):
-        _emit_json(item.to_dict())
+        _emit_json({**item.to_dict(), "workflow": queue.workflow_state(item.id)})
         return
     d = item.to_dict()
+    print(f"{'workflow':>16}: {json.dumps(queue.workflow_state(item.id), ensure_ascii=False)}")
     for key in ("id", "status", "kind", "domain", "source", "priority", "created_at",
                 "file_path", "line_number", "original_text", "suggested_text",
                 "evidence", "context_snippet"):
@@ -3151,18 +3250,22 @@ def cmd_resolve_review(args: argparse.Namespace) -> None:
             candidate_index=getattr(args, "review_candidate_index", None),
         )
     except ReAnchorNeeded as e:
+        workflow = _record_review_blocker(queue, args.resolve_review, "re_anchor_needed", str(e))
         if getattr(args, "json_output", False):
-            _emit_json({"error": "re_anchor_needed", "message": str(e)})
+            _emit_json({"error": "re_anchor_needed", "message": str(e),
+                        "workflow": workflow})
         else:
             print(f"🛑 Nothing applied — {e}", file=sys.stderr)
         sys.exit(2)
     except ReviewQueueError as e:
+        workflow = _record_review_blocker(queue, args.resolve_review, "review_queue_error", str(e))
         if getattr(args, "json_output", False):
-            _emit_json({"error": "review_queue_error", "message": str(e)})
+            _emit_json({"error": "review_queue_error", "message": str(e), "workflow": workflow})
         else:
             print(f"Error: {e}", file=sys.stderr)
         sys.exit(1)
 
+    queue.clear_blocker(args.resolve_review)
     if getattr(args, "json_output", False):
         _emit_json(result)
         return

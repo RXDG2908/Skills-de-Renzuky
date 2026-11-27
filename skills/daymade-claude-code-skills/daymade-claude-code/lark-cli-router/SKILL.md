@@ -34,7 +34,34 @@ Use its bounded candidate helper with explicit authorized profiles; do not start
 ingest, gap audit or ASR for a playback-link lookup. Preserve a supplied minute
 token or meeting ID and use the embedded guide's direct lookup instead.
 
+## Deleted documents and Wiki spaces
+
+When investigating a deletion notice, a missing Wiki space, or an empty recycle
+bin, read [deletion and recovery](references/deletion-and-recovery.md) before
+concluding that the source cannot be recovered. Keep CLI commands in the current
+embedded guides; whole-space recovery may require the authorized admin interface.
+
+## Preserve document layout
+
+When updating a document with manual formatting, changing table widths, or
+investigating full-width reading, read [document layout](references/document-layout.md)
+before planning a write. Keep command syntax in the selected embedded Doc guide.
+
+## External customer collaboration
+
+For Wiki pages shared with a customer or another external collaboration group,
+creating an external group, or granting a group access to an audience's parent
+page and its descendants, read
+[external collaboration](references/external-collaboration.md) before planning
+changes. It also covers inspecting and reusing a group the user created manually.
+Use the embedded IM, Wiki and Drive guides for the actual commands.
+
 ## Workflow
+
+For authorized bulk page-permission changes or interrupted permission updates,
+read [permission-batch recovery](references/permission-batch-recovery.md) after
+the selected version's Drive/Wiki guides. It preserves per-target progress and
+separates transient failures from authorization and target changes.
 
 ### 1. Confirm the runtime
 
@@ -46,6 +73,12 @@ Set `LARK_CLI_NO_PROXY=1` for every invocation in this environment. When stable
 machine-readable JSON is needed, also set
 `LARKSUITE_CLI_NO_UPDATE_NOTIFIER=1` and
 `LARKSUITE_CLI_NO_SKILLS_NOTIFIER=1` so notices do not pollute the result.
+
+Before the first target-resource read, follow [source account binding](references/source-account-binding.md).
+Reuse the source's authorized profile binding or match its URL tenant against
+the user's existing account registry; the active organization alone does not
+establish the right account. Keep the selected `--profile` and `--as` explicit
+through subsequent calls.
 
 ### 2. Select the embedded guide
 
@@ -130,13 +163,17 @@ a replacement.
    successes, explicit failures and missing/unknown results against the request
    total, counting each requested identity at most once; report anomalies
    separately, and report `partial` whenever any requested result is not verified.
-   For example, three requested items with one verified
-   result, one permission error and one missing item are `partial: 1/3 successful,
-   1 failed, 1 missing`, even with exit `0` and outer `ok == true`.
 8. After a write, follow the selected guide's domain-specific verification
    contract. If it defines none, perform the narrowest independent read that proves
    the requested state changed. A guide that explicitly forbids an opportunistic
    second query takes precedence. Report partial results or missing coverage.
+   - Do not guess response wrapper field names when scripting readbacks (for
+     example, `im +messages-mget` returns `data.messages`, not `data.items`):
+     inspect a live JSON sample or `lark-cli schema` before locking parser keys.
+   - Before writing to a Base/Bitable table, inspect `+field-list` so scripts
+     skip read-only `formula`/computed columns. After batch `+record-upsert`
+     writes, allow brief eventual consistency before a unified `+record-list`
+     readback rather than failing immediately on a single-row `+record-get`.
 
 On authentication or permission errors, load `lark-shared` and its embedded
 `lark-shared/references/lark-shared-identity-and-permissions.md`. Follow its
@@ -145,6 +182,20 @@ user/bot and missing-scope branch, and interpret the current CLI's auth status:
 ```bash
 lark-cli --profile "<authorized-profile>" auth status --json
 ```
+
+For a required, already-authorized login on an existing user profile, read
+[auth recovery](references/auth-recovery.md). Its nonblocking worker returns the
+authorization link immediately and saves completion without waiting for the
+user's reply; it binds the existing account and independently verifies auth.
+The selected domain guide's real target read remains required afterward.
+
+When completing an agent-initiated device flow, inspect the exit status and the
+granted and missing scopes as well as the success text. If a nonzero exit and
+success text coexist, do not restart the flow or declare success from the text
+alone. Read `auth status`, then perform the narrowest real read in the selected
+business domain with the explicit profile and `--as user`. Keep unrelated
+missing scopes visible as separate limitations; follow the domain guide to
+decide whether the required read actually works.
 
 Do not classify `needs_refresh` as unusable login. When the status says it will
 auto-refresh on the next user API call, an already-authorized ordinary read may

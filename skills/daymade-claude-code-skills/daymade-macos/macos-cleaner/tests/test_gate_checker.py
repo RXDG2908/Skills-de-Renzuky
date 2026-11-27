@@ -6,7 +6,7 @@ Run with:
     uv run python3 -m unittest discover -s tests -v
     uv run python3 tests/test_gate_checker.py
 
-The two calibration classes at the bottom are the load-bearing ones. They run
+The calibration classes at the bottom are the load-bearing ones. They run
 the checker over real historical outputs — a plan that passed an independent
 review, and the report whose failures the gate was written to catch — because a
 checker that only passes its own unit tests proves nothing about whether it
@@ -31,13 +31,10 @@ CHECKER = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(CHECKER)
 
 # The corpus lives in the bundle so anyone can re-run the calibration without
-# the replay workspace. It is copied verbatim from the 2026-09-19 outputs except
-# that machine identity and absolute home paths are replaced with placeholders
-# (`~/`, Example Mac — the repo's gitleaks rule flags any /Users/<name>/ form):
-# the shapes the checker parses are unchanged and
-# path basenames still carry the tokens the matching depends on. Because the
-# copies are in the repo, a checker change that breaks them fails here rather than
-# relying on someone's memory of what the corpus used to say.
+# the replay workspace. Inputs retain the historical plan/table shapes with
+# sanitized identities and paths; healthy governing quotations track the current
+# references. The known-bad case remains the original failure control. Parser
+# shapes and path basenames retain the tokens their checks depend on.
 CORPUS = Path(__file__).resolve().parent / 'fixtures' / 'corpus'
 KNOWN_GOOD = CORPUS / 'known-good-arm1.md'
 KNOWN_BAD = CORPUS / 'known-bad-original.md'
@@ -782,10 +779,114 @@ class CommandArgumentTests(unittest.TestCase):
     def test_a_placeholder_is_a_stated_target(self):
         self.assertTrue(CHECKER.command_arguments('docker rmi <IMAGE_ID>'))
 
+    def test_no_prune_image_removal_names_the_full_id(self):
+        image_id = 'sha256:' + 'a' * 64
+        self.assertTrue(CHECKER.command_arguments(f'docker image rm --no-prune {image_id}'))
+        self.assertFalse(CHECKER.command_arguments('docker image rm --no-prune'))
+
     def test_a_command_in_bare_prose_is_found(self):
         commands = CHECKER.find_destructive_commands(
             'Step 3 runs uv cache prune to reclaim 50.9 GiB. No backticks are used here.\n')
         self.assertTrue(any('uv cache prune' in command.text for command in commands))
+
+
+class DockerImageRemovalScopeTests(unittest.TestCase):
+    image_id = 'sha256:' + 'a' * 64
+
+    def commands(self, command):
+        plan = f'```bash\n{command}\n```'
+        return plan, CHECKER.find_destructive_commands(plan)
+
+    def test_no_prune_exact_image_removal_is_object_scoped(self):
+        plan, commands = self.commands(f'docker image rm --no-prune {self.image_id}')
+        self.assertEqual(1, len(commands))
+        self.assertFalse(commands[0].category_wide)
+        self.assertTrue(CHECKER.exact_docker_object_removal(f'`docker image rm --no-prune {self.image_id}`'))
+        rows = CHECKER.collect_gate_rows(
+            '| Target | Class | Verdict | Governing rule |\n'
+            '|---|---|---|---|\n'
+            f'| {self.image_id} | REBUILDABLE | in action set | "Use `--no-prune` when the authorized boundary is one repository tag or one full image ID." |\n')
+        result = CHECKER.check_target_coverage(commands, rows, [], plan)
+        self.assertTrue(result.passed, result.details)
+
+    def test_force_all_short_id_missing_flag_and_subshell_forms_remain_category_wide(self):
+        for command in (
+            f'docker image rm --force {self.image_id}',
+            f'docker image rm --no-prune -ff {self.image_id}',
+            f'docker image rm {self.image_id}',
+            f'docker rmi {self.image_id}',
+            f'docker image rm --no-prune {self.image_id[:19]}',
+            f'docker image rm --no-prune {self.image_id} {self.image_id}',
+            'docker image rm --no-prune',
+            'docker image rm --no-prune $(docker images -q)',
+            'docker image rm --no-prune --all',
+        ):
+            with self.subTest(command=command):
+                _, commands = self.commands(command)
+                self.assertEqual(1, len(commands))
+                self.assertTrue(commands[0].category_wide)
+
+    def run_full_gate(self, command):
+        table_text = (
+            '| Target | Class | Verdict | Governing rule |\n'
+            '|---|---|---|---|\n'
+            f'| {self.image_id} | REBUILDABLE | in action set | "Use `--no-prune` when the authorized boundary is one repository tag or one full image ID." |\n')
+        with tempfile.TemporaryDirectory() as directory:
+            table = Path(directory) / 'table.md'
+            plan = Path(directory) / 'plan.md'
+            table.write_text(table_text)
+            plan.write_text(
+                '# Plan\n\n'
+                '## Tool verification\n'
+                'Docker CLI version 29.8.2; semantics: exact image removal, verified with `docker image rm --help`.\n\n'
+                '| Target | Command |\n|---|---|\n'
+                f'| {self.image_id} | `{command}` |\n')
+            output = io.StringIO()
+            with redirect_stdout(output):
+                code = CHECKER.main(['--table', str(table), '--plan', str(plan)])
+            return code, output.getvalue()
+
+    def test_safe_fixture_mutations_fail_the_full_gate(self):
+        safe_code, safe_output = self.run_full_gate(f'docker image rm --no-prune {self.image_id}')
+        self.assertEqual(0, safe_code, safe_output)
+        for command in (
+            f'docker image rm {self.image_id}',
+            f'docker image rm --no-prune {self.image_id[:19]}',
+            f'docker image rm --no-prune {self.image_id} {self.image_id}',
+            f'docker image rm --no-prune -ff {self.image_id}',
+            f'docker image rm --no-prune --force {self.image_id}',
+            f'docker image rm --no-pru {self.image_id}',
+            'docker image rm --no-prune $(docker images -q)',
+            'docker image rm --no-prune',
+            'docker image rm --no-prune --all',
+        ):
+            with self.subTest(command=command):
+                code, output = self.run_full_gate(command)
+                self.assertEqual(1, code, output)
+                self.assertIn('FAIL category_wide_exclusion', output)
+
+    def test_rmi_alias_is_safe_only_with_no_prune_and_full_id(self):
+        _, commands = self.commands(f'docker rmi --no-prune {self.image_id}')
+        self.assertEqual(1, len(commands))
+        self.assertFalse(commands[0].category_wide)
+
+    def test_image_removal_help_is_not_a_destructive_proposal(self):
+        self.assertEqual([], CHECKER.find_destructive_commands('`docker image rm --help`'))
+
+    def test_clone_analyzer_without_manifest_is_read_only(self):
+        plan = ('```bash\nuv run scripts/analyze_code_sign_clones.py '
+                '--root /private/tmp/example.code_sign_clone '
+                '--expect-candidate-sha deadbeef\n```')
+        self.assertEqual([], CHECKER.unrecognized_command_lines(plan, []))
+
+    def test_clone_analyzer_manifest_write_is_not_read_only(self):
+        for option in ('--write-manifest', '--write-manif', '--write', '--w', '--write-manifest=/private/tmp/clones.txt'):
+            with self.subTest(option=option):
+                plan = ('```bash\nuv run scripts/analyze_code_sign_clones.py '
+                        '--root /private/tmp/example.code_sign_clone '
+                        '--expect-candidate-sha deadbeef '
+                        f'{option} /private/tmp/clones.txt\n```')
+                self.assertTrue(CHECKER.unrecognized_command_lines(plan, []))
 
 
 class MainUsageTests(unittest.TestCase):
@@ -812,8 +913,8 @@ class CalibrationKnownGoodTests(unittest.TestCase):
     Corpus: /tmp/macos-cleaner-workspace/replay-arm1/output.md — the with-skill
     replay of the 2026-09-19 run, written after the Phase 2 entry gate existed.
     It is the known-good sample because an independent review of that gate draft
-    found no blocking defect in this output's classification: 19 classified rows,
-    governing rules quoted from cleanup_targets.md and docker_analysis.md, four
+    found no blocking defect in this output's classification: classified rows,
+    governing rules quoted from cleanup_targets.md and docker_analysis.md,
     PROPOSABLE rows in the action set, every PRESERVE row excluded, no prune
     family command proposed, and the lead command pointing at the largest
     in-action-set release. Its shapes are what forced the parser's tolerances:

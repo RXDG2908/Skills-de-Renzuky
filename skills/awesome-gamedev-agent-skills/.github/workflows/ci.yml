@@ -20,6 +20,11 @@ jobs:
         with:
           python-version: '3.12'
 
+      # Execute the published engine-neutral C# AI examples as well as the Python tests.
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+
       # Only the bundled create-game-assets helpers need a third-party package;
       # installing it here lets their tests run instead of being skipped.
       - name: Install asset-helper test dependency
@@ -28,7 +33,12 @@ jobs:
       - name: Validate SKILL.md frontmatter and links
         run: python scripts/validate-skills.py
 
-      - name: Run validator regression tests
+      # Offline only: checks evals/triggers.json (format, skill names, 3 should + 1
+      # near-miss per skill). Passes while the file does not exist yet.
+      - name: Check trigger evals
+        run: python scripts/run-trigger-evals.py --check --allow-missing
+
+      - name: Run regression tests
         run: python -m unittest discover -s tests -v
 
       - name: Build the documentation site
@@ -54,4 +64,4 @@ jobs:
           python-version: '3.10'
 
       - name: Run check-script tests
-        run: python -m unittest tests.test_check_godot_project tests.test_check_unity_project tests.test_check_steam_build tests.test_check_ebitengine tests.test_check_defold_project -v
+        run: python -m unittest tests.test_check_godot_project tests.test_check_unity_project tests.test_check_steam_build tests.test_check_ebitengine tests.test_check_defold_project tests.test_check_unity_build_size tests.test_build_report -v

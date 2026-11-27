@@ -7,10 +7,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { compileWorkflow } from '../renderers/workflow/workflow-compiler.mjs';
+import { compileWorkflow } from '../archify/renderers/workflow/workflow-compiler.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const skillRoot = path.resolve(__dirname, '..');
+const skillRoot = path.resolve(__dirname, '..', 'archify');
 const cli = path.join(skillRoot, 'bin', 'archify.mjs');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'archify-workflow-compiler-'));
 
@@ -25,6 +25,9 @@ function clone(value) {
 function sha256(value) {
   return createHash('sha256').update(value).digest('hex');
 }
+
+// Receipt digests are frozen from pre-styling 7122e1da: they retain node bounds,
+// routes, ports, labels and canvas without pinning approved SVG presentation.
 
 function attribute(tag, name) {
   const value = tag.match(new RegExp(`\\b${name}="([^"]*)"`))?.[1];
@@ -116,6 +119,14 @@ function groupFrameRect(svg, index = 0) {
   return numericRect(attributes);
 }
 
+function laneFrameRect(svg, index = 0) {
+  const attributes = svg.match(new RegExp(
+    `<rect\\b(?=[^>]*data-composition-frame-kind="lane")(?=[^>]*data-composition-frame-id="lane-${index}")([^>]*)/>`,
+  ))?.[1];
+  assert.ok(attributes, `expected rendered lane frame ${index}`);
+  return numericRect(attributes);
+}
+
 function asciiGroupLabelTextRect(svg, label) {
   const escapedLabel = label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const attributes = svg.match(new RegExp(`<text\\b([^>]*)>${escapedLabel}</text>`))?.[1];
@@ -190,12 +201,14 @@ function adjacentWorkflow({
   nodeLabels = ['A', 'B'],
   viewBox,
   frames = false,
+  output,
 } = {}) {
   const workflow = {
     schema_version: 2,
     diagram_type: 'workflow',
     meta: {
       title: `Adjacent ranks ${fromCol} to ${toCol}`,
+      output: output ?? 'adjacent-workflow.html',
       legend: { mode: 'hidden' },
       ...(viewBox ? { viewBox } : {}),
     },
@@ -219,6 +232,49 @@ function adjacentWorkflow({
     }];
   }
   return workflow;
+}
+
+function stackedGroupWorkflow({
+  schemaVersion = 1,
+  offsets = [0, 90, 180],
+  includeWorkerLane = false,
+} = {}) {
+  return {
+    schema_version: schemaVersion,
+    diagram_type: 'workflow',
+    meta: {
+      title: 'Stacked cage',
+      output: 'stacked-cage.html',
+      legend: { mode: 'hidden' },
+      ...(schemaVersion === 1 ? { viewBox: [720, 640] } : {}),
+    },
+    lanes: [
+      { id: 'cage', label: 'One cage' },
+      ...(includeWorkerLane ? [{ id: 'worker', label: 'Worker' }] : []),
+    ],
+    groups: [{
+      id: 'group',
+      label: 'Cage',
+      lane: 'cage',
+      fromCol: 1,
+      toCol: 3,
+      variant: 'security',
+    }],
+    nodes: [
+      ...offsets.map((yOffset, index) => ({
+        id: String.fromCharCode('a'.charCodeAt(0) + index),
+        lane: 'cage',
+        col: 2,
+        type: 'security',
+        label: `Stage ${String.fromCharCode('A'.charCodeAt(0) + index)}`,
+        yOffset,
+      })),
+      ...(includeWorkerLane ? [{
+        id: 'worker', lane: 'worker', col: 2, type: 'backend', label: 'Worker',
+      }] : []),
+    ],
+    edges: [],
+  };
 }
 
 function assertReadableAdjacentResult(result, { label, widths = [92, 92] } = {}) {
@@ -258,13 +314,13 @@ function assertReadableAdjacentResult(result, { label, widths = [92, 92] } = {})
   }
 }
 
-test('fixed-v1 compiler preserves the official workflow baseline SVG byte-for-byte', () => {
+test('fixed-v1 preserves baseline geometry and content through presentation changes', () => {
   const workflow = readJson(path.join(__dirname, 'fixtures', 'v1-baseline', 'agent-tool-call.workflow.json'));
   const result = compileSuccessfully(workflow);
   assert.equal(result.receipt.contract, 'fixed-v1');
   assert.equal(
-    sha256(result.svg),
-    '4e493db1977889675ce7b04bf9ba60fb97cb50f01fc0fd9e8446861282c65645',
+    sha256(JSON.stringify(result.receipt)),
+    'fa7fe055050cbd43adbb2c56fd5bf6e69b9ae0e66808c4eb6528cb4fb94d8cac',
   );
 });
 
@@ -280,17 +336,34 @@ test('fixed-v1 compiler preserves the exact 700x400 compatibility geometry', () 
   assert.deepEqual(result.receipt.viewBox, [700, 400]);
   assert.deepEqual(svgViewBox(result.svg), [0, 0, 700, 400]);
   assert.equal(
-    sha256(result.svg),
-    '28b0167460d16c55ae6bf38bde41368248671a78b3a49133da05ed1efb4354af',
-    'the v1 compiler extraction must not move or reserialize legacy geometry',
+    sha256(JSON.stringify(result.receipt)),
+    '95fc3f75b7067ac01c807ba53eae5cb05e122f10c3002560b7a91a4446ea4f6e',
+    'presentation changes must retain the pre-styling geometry receipt',
   );
+});
+
+test('readable-v2 separates approval branches in the checked-in workflow example', () => {
+  const workflow = readJson(path.join(__dirname, '..', 'archify', 'examples', 'agent-tool-call.workflow.json'));
+  const result = compileSuccessfully(workflow);
+
+  assert.equal(result.receipt.contract, 'readable-v2');
+  // Showcase checks the complete routes for shared corridors and collisions.
+  // Keep these branches visually distinct without freezing automatic SVG bytes;
+  // the golden test separately verifies checked-in artifact freshness.
+  const denied = edgePoints(result.svg, 'approval-denied');
+  const approved = edgePoints(result.svg, 'approved-tool');
+  assert.notDeepEqual(denied[0], approved[0], 'approval outcomes need distinct exits');
+  assert.equal(result.receipt.edges.length, workflow.edges.length);
+  assert.equal(result.receipt.labels.find(({ edge }) => edge === 'approval-denied').label, 'denied');
 });
 
 test('fixed-v1 keeps valid phase and group spans independent of label measurement', () => {
   const workflow = {
     schema_version: 1,
     diagram_type: 'workflow',
-    meta: { title: 'Fixed v1 frame geometry', legend: { mode: 'hidden' } },
+    meta: {
+      title: 'Fixed v1 frame geometry', output: 'fixed-v1-frame.html', legend: { mode: 'hidden' },
+    },
     lanes: [{ id: 'main', label: 'Main' }],
     phases: [{ id: 'phase', label: 'P'.repeat(17), fromCol: 0, toCol: 0 }],
     groups: [{
@@ -303,8 +376,8 @@ test('fixed-v1 keeps valid phase and group spans independent of label measuremen
   const result = compileSuccessfully(workflow);
   assert.match(
     result.svg,
-    /<line x1="42" y1="35" x2="134" y2="35"/,
-    'v1 phase spans must retain the legacy fixed 46px padding',
+    /<path d="M 50 35 H 126"/,
+    'v1 phase hairlines retain the fixed span with the approved 8px end inset',
   );
   assert.match(
     result.svg,
@@ -313,11 +386,259 @@ test('fixed-v1 keeps valid phase and group spans independent of label measuremen
   );
 });
 
+test('issue #250: fixed-v1 keeps rejecting the original vertical stack unchanged', () => {
+  const result = compileWorkflow({ workflow: stackedGroupWorkflow() });
+
+  assert.equal(result.ok, false);
+  assert.equal(result.receipt.contract, 'fixed-v1');
+  assert.match(result.error, /collides with the title or boundary/);
+});
+
+test('workflow lane.height remains outside the public schema', () => {
+  const workflow = adjacentWorkflow();
+  workflow.lanes[0].height = 104;
+  const result = compileWorkflow({ workflow });
+
+  assert.equal(result.ok, false);
+  assert.match(result.error, /lanes\/0/);
+  assert.deepEqual(result.diagnostics[0].supportedFixes, []);
+});
+
+test('issue #250: implicit readable-v2 measures a stacked lane independently', () => {
+  const workflow = stackedGroupWorkflow({
+    schemaVersion: 2,
+    offsets: [-90, 0, 90],
+    includeWorkerLane: true,
+  });
+  workflow.lanes.push({ id: 'audit', label: 'Audit' });
+  workflow.nodes.push({ id: 'audit', lane: 'audit', col: 2, type: 'external', label: 'Audit' });
+
+  const result = compileSuccessfully(workflow);
+  assert.equal(result.receipt.contract, 'readable-v2');
+  assert.deepEqual([0, 1, 2].map((index) => laneFrameRect(result.svg, index).height), [276, 104, 104]);
+  assert.deepEqual(result.receipt.viewBox, [768, 700]);
+  const group = groupFrameRect(result.svg);
+  for (const id of ['a', 'b', 'c']) {
+    const node = nodeRect(result.svg, id);
+    assertRectInsideRect(node, group, `stacked node ${id}`);
+    assertRectInsideViewBox(node, svgViewBox(result.svg), `stacked node ${id}`);
+  }
+});
+
+test('route presets remain compiler-owned during independent lane measurement', () => {
+  const workflow = stackedGroupWorkflow({
+    schemaVersion: 2,
+    offsets: [-90, 0, 90],
+    includeWorkerLane: true,
+  });
+  workflow.edges = [{
+    id: 'ab', from: 'a', to: 'b', route: 'straight', fromSide: 'bottom', toSide: 'top',
+  }];
+
+  const result = compileSuccessfully(workflow);
+  assert.deepEqual([0, 1].map((index) => laneFrameRect(result.svg, index).height), [276, 104]);
+  assert.deepEqual(result.receipt.edges[0].points.map(([, y]) => y), [143, 181]);
+});
+
+test('explicit viewBox retains shared-height readable-v2 geometry', () => {
+  const workflow = stackedGroupWorkflow({
+    schemaVersion: 2,
+    offsets: [-90, 0, 90],
+    includeWorkerLane: true,
+  });
+  workflow.lanes.push({ id: 'audit', label: 'Audit' });
+  workflow.nodes.push({ id: 'audit', lane: 'audit', col: 2, type: 'external', label: 'Audit' });
+  workflow.meta.viewBox = [768, 1032];
+
+  const result = compileSuccessfully(workflow);
+  assert.deepEqual([0, 1, 2].map((index) => laneFrameRect(result.svg, index).height), [276, 270, 270]);
+  const svgRoot = result.svg.match(/<svg\b[^>]*>/)?.[0];
+  assert.equal(attributeOrUndefined(svgRoot, 'data-reader-fit'), undefined);
+});
+
+test('absolute route pins retain shared-height readable-v2 geometry', () => {
+  const workflow = stackedGroupWorkflow({
+    schemaVersion: 2,
+    offsets: [-90, 0, 90],
+    includeWorkerLane: true,
+  });
+  workflow.lanes.push({ id: 'audit', label: 'Audit' });
+  workflow.nodes.push({ id: 'audit', lane: 'audit', col: 2, type: 'external', label: 'Audit' });
+  workflow.edges = [{
+    id: 'pinned',
+    from: 'worker',
+    to: 'audit',
+    fromSide: 'right',
+    toSide: 'right',
+    via: [[700, 498], [700, 788]],
+  }];
+
+  const result = compileSuccessfully(workflow);
+  assert.deepEqual([0, 1, 2].map((index) => laneFrameRect(result.svg, index).height), [276, 270, 270]);
+});
+
+test('an automatic readable-v2 vertical stack opts into width-first reader fitting', () => {
+  const result = compileSuccessfully(stackedGroupWorkflow({
+    schemaVersion: 2,
+    offsets: [-90, 0, 90],
+  }));
+  const svgRoot = result.svg.match(/<svg\b[^>]*>/)?.[0];
+  assert.ok(svgRoot, 'expected an SVG root');
+  assert.equal(attribute(svgRoot, 'data-reader-fit'), 'width-first');
+});
+
+test('a readable-v2 node without an authored width grows to fit its label', () => {
+  const workflow = adjacentWorkflow({ widths: [undefined, undefined], nodeLabels: ['Start', 'TOOL_RESULT 策略'] });
+  const before = JSON.stringify(workflow);
+  const result = compileSuccessfully(workflow);
+  const width = Number(result.svg.match(/data-node-id="b"[\s\S]*?<rect[^>]*width="([\d.]+)"/)[1]);
+  assert.equal(JSON.stringify(workflow), before, 'the authored document is not rewritten');
+  assert.equal(width, 104);
+});
+
+test('automatic widths are recomputed after editing the same workflow object', () => {
+  const document = adjacentWorkflow({ widths: [undefined, undefined], nodeLabels: ['Start', 'a'.repeat(29)] });
+  document.nodes[1].col = 5;
+  const expanded = compileSuccessfully(document);
+  assert.equal(expanded.receipt.nodes.find(({ id }) => id === 'b').width, 192);
+  document.nodes[1].label = 'A';
+  document.meta.viewBox = [768, 420];
+  const reused = compileSuccessfully(document);
+  const fresh = compileSuccessfully(clone(document));
+  assert.equal(reused.receipt.nodes.find(({ id }) => id === 'b').width, 92);
+  assert.equal(reused.svg, fresh.svg);
+  assert.deepEqual(reused.receipt, fresh.receipt);
+});
+
+test('switching an edited document to fixed-v1 does not reuse automatic widths', () => {
+  const document = adjacentWorkflow({ widths: [undefined, undefined], nodeLabels: ['Start', 'a'.repeat(29)] });
+  document.nodes[1].col = 5;
+  compileSuccessfully(document);
+  document.nodes[1].label = 'A';
+  document.schema_version = 1;
+  const reused = compileSuccessfully(document);
+  const fresh = compileSuccessfully(clone(document));
+  assert.equal(reused.receipt.nodes.find(({ id }) => id === 'b').width, 92);
+  assert.equal(reused.svg, fresh.svg);
+});
+
+test('authored canvases and standard workflows preserve bounded sublabel fonts', () => {
+  for (const qualityProfile of ['standard', 'showcase']) {
+    const document = adjacentWorkflow({ widths: [92, 92], viewBox: [10000, 420] });
+    document.nodes[0].sublabel = 'x';
+    const result = compileSuccessfully(document, qualityProfile);
+    assert.match(result.svg, /data-detail="context"[^>]*font-size="8"[^>]*>x<\/text>/);
+  }
+  const document = adjacentWorkflow({ widths: [132, 200] });
+  document.nodes[1].col = 5;
+  document.nodes[0].sublabel = 'chain / debate / synthesis 调度';
+  for (const col of [0, 2, 3, 4]) document.nodes.push({ id: `wide-${col}`, lane: 'main', col, type: 'backend', label: `Step ${col}`, width: 200 });
+  compileSuccessfully(document, 'standard');
+});
+
+test('readable-v2 sublabels must fit at the size that stays readable on the final canvas', () => {
+  const workflow = adjacentWorkflow({ widths: [132, 200] });
+  workflow.nodes[1].col = 5;
+  workflow.nodes[0].sublabel = 'chain / debate / synthesis 调度';
+  for (const col of [0, 2, 3, 4]) {
+    workflow.nodes.push({ id: `wide-${col}`, lane: 'main', col, type: 'backend', label: `Step ${col}`, width: 200 });
+  }
+  const result = compileWorkflow({ workflow, qualityProfile: 'showcase' });
+  assert.equal(result.ok, false, 'expected a readable-size failure on a canvas wider than the reader');
+  assert.match(JSON.stringify(result.diagnostics), /minimum that stays readable on this \d+px canvas/);
+});
+
+test('automatic showcase rejects a sublabel floor above the fixed row font budget', () => {
+  const workflow = adjacentWorkflow({ fromCol: 0, widths: [400, 400] });
+  workflow.nodes[0].sublabel = 'x';
+  workflow.nodes[1].col = 5;
+  for (const col of [2, 3, 4]) workflow.nodes.push({ id: `wide-${col}`, lane: 'main', col, type: 'backend', label: `Step ${col}`, width: 400 });
+  const result = compileWorkflow({ workflow, qualityProfile: 'showcase' });
+  assert.equal(result.ok, false);
+  assert.match(JSON.stringify(result.diagnostics), /above the supported 8px text row/);
+  const diagnostic = result.diagnostics.find(({ code }) => code === 'workflow/sublabel-readability');
+  assert.equal(diagnostic.subject.path, '/nodes/0/sublabel');
+  assert.ok(diagnostic.evidence.requiredFontPx > diagnostic.evidence.maximumSlotFontPx);
+  assert.equal(diagnostic.evidence.maximumSlotFontPx, 8);
+  assert.ok(diagnostic.supportedFixes.some(fix => /compact column spacing/.test(fix)));
+  compileSuccessfully(workflow, 'standard');
+});
+
+test('an automatic readable-v2 canvas too tall for the desktop page reads at page width', () => {
+  const workflow = adjacentWorkflow();
+  workflow.lanes = Array.from({ length: 6 }, (_, index) => ({ id: `lane-${index}`, label: `Lane ${index}` }));
+  workflow.nodes = workflow.lanes.map((lane, index) => ({ id: `n${index}`, lane: lane.id, col: 1, type: 'backend', label: `Step ${index}` }));
+  workflow.edges = workflow.nodes.slice(1).map((node, index) => ({ id: `e${index}`, from: workflow.nodes[index].id, to: node.id }));
+  const result = compileSuccessfully(workflow);
+  const svgRoot = result.svg.match(/<svg\b[^>]*>/)?.[0];
+  const [, , width, height] = attribute(svgRoot, 'viewBox').split(' ').map(Number);
+  assert.ok(width / height < 1.55, `${width}x${height} must be below the wide ratio`);
+  assert.equal(attribute(svgRoot, 'data-reader-fit'), 'width-first');
+});
+
+test('stack reader fitting stays off for authored canvases, fixed-v1, and workflows without a vertical stack', () => {
+  const authoredCanvas = stackedGroupWorkflow({ schemaVersion: 2, offsets: [-90, 0, 90] });
+  authoredCanvas.meta.viewBox = [768, 452];
+  const tallWithoutStack = adjacentWorkflow();
+  tallWithoutStack.nodes.forEach((node) => { node.height = 130; });
+
+  const cases = [
+    ['authored readable-v2 canvas', authoredCanvas],
+    ['fixed-v1 workflow', stackedGroupWorkflow({ offsets: [0] })],
+    ['baseline readable-v2 lane', adjacentWorkflow()],
+    ['tall readable-v2 lane without a vertical stack', tallWithoutStack],
+  ];
+  for (const [description, workflow] of cases) {
+    const result = compileSuccessfully(workflow);
+    if (workflow === tallWithoutStack) assert.ok(laneFrameRect(result.svg, 0).height > 104);
+    const svgRoot = result.svg.match(/<svg\b[^>]*>/)?.[0];
+    assert.ok(svgRoot, `${description}: expected an SVG root`);
+    assert.equal(
+      attributeOrUndefined(svgRoot, 'data-reader-fit'),
+      undefined,
+      `${description}: must retain the established Viewer contract`,
+    );
+  }
+});
+
+test('independent lane measurement keeps a negative-offset member clear of its group label', () => {
+  const workflow = stackedGroupWorkflow({ schemaVersion: 2, offsets: [-90, 0, 90] });
+  workflow.groups[0].fromCol = 2;
+  workflow.groups[0].toCol = 2;
+
+  const result = compileSuccessfully(workflow);
+  assert.equal(
+    rectsOverlap(nodeRect(result.svg, 'a'), asciiGroupLabelTextRect(result.svg, 'Cage')),
+    false,
+  );
+  for (const id of ['a', 'b', 'c']) {
+    assertRectInsideRect(nodeRect(result.svg, id), groupFrameRect(result.svg), `stacked node ${id}`);
+  }
+});
+
+test('structural identity errors remain primary over derivative group containment', () => {
+  const workflow = stackedGroupWorkflow({ schemaVersion: 2, offsets: [-90, 0, 90] });
+  workflow.groups.push({
+    ...workflow.groups[0],
+    label: 'Duplicate identity',
+  });
+
+  const result = compileWorkflow({ workflow });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /Group ids must be unique/);
+  assert.equal(
+    result.diagnostics.some(({ code }) => code === 'workflow/group-containment'),
+    false,
+  );
+});
+
 test('fixed-v1 reports one causal column-capacity diagnostic for issue #126', () => {
   const workflow = {
     schema_version: 1,
     diagram_type: 'workflow',
-    meta: { title: 'Issue 126 causal diagnostic', legend: { mode: 'hidden' } },
+    meta: {
+      title: 'Issue 126 causal diagnostic', output: 'issue-126-causal.html', legend: { mode: 'hidden' },
+    },
     lanes: [{ id: 'main', label: 'Main' }],
     nodes: [
       { id: 'a', lane: 'main', col: 1, type: 'backend', label: 'A' },
@@ -365,6 +686,7 @@ test('fixed-v1 verifies the real coordinate migration before advertising it', ()
     diagram_type: 'workflow',
     meta: {
       title: 'Pinned issue 126 migration',
+      output: 'pinned-issue-126.html',
       viewBox: [720, 400],
       legend: { mode: 'hidden' },
     },
@@ -451,7 +773,9 @@ test('readable-v2 treats the phase header mask as a routing obstacle', () => {
   const document = {
     schema_version: 2,
     diagram_type: 'workflow',
-    meta: { title: 'Phase route obstacle', legend: { mode: 'hidden' } },
+    meta: {
+      title: 'Phase route obstacle', output: 'phase-route-obstacle.html', legend: { mode: 'hidden' },
+    },
     lanes: [{ id: 'top', label: 'Top' }, { id: 'bottom', label: 'Bottom' }],
     nodes: [
       { id: 'a', lane: 'top', col: 0, type: 'backend', label: 'A' },
@@ -490,7 +814,9 @@ test('readable-v2 never routes through a single-rank group label', () => {
   const document = {
     schema_version: 2,
     diagram_type: 'workflow',
-    meta: { title: 'Group label route obstacle', legend: { mode: 'hidden' } },
+    meta: {
+      title: 'Group label route obstacle', output: 'group-label-obstacle.html', legend: { mode: 'hidden' },
+    },
     lanes: [{ id: 'top', label: 'Top' }, { id: 'bottom', label: 'Bottom' }],
     groups: [{ id: 'g', label: groupLabel, lane: 'top', fromCol: 2, toCol: 2 }],
     nodes: [
@@ -555,7 +881,9 @@ test('readable-v2 shifts top-side routes beyond lane header text deterministical
   const makeDocument = (topLaneLabel) => ({
     schema_version: 2,
     diagram_type: 'workflow',
-    meta: { title: 'Lane header route obstacle', legend: { mode: 'hidden' } },
+    meta: {
+      title: 'Lane header route obstacle', output: 'lane-header-obstacle.html', legend: { mode: 'hidden' },
+    },
     lanes: [
       { id: 'top', label: topLaneLabel },
       { id: 'bottom', label: 'Bottom' },
@@ -594,12 +922,26 @@ test('readable-v2 shifts top-side routes beyond lane header text deterministical
   );
 });
 
-test('explicit viewBox width is containment capacity and never stretches readable-v2 geometry', () => {
+test('an authored historical workflow canvas retains its valid rank plan', () => {
+  const document = readJson(path.join(__dirname, 'fixtures/workflow-viewport/order-overflow.workflow.json'));
+  document.meta.viewBox = [860, 786];
+  const before = JSON.stringify(document);
+  const result = compileSuccessfully(document, 'showcase');
+  assert.deepEqual(result.receipt.viewBox, [860, 786]);
+  assert.deepEqual(result.receipt.requiredViewBox, [860, 786]);
+  assert.equal(JSON.stringify(document), before);
+  assert.doesNotMatch(result.svg.match(/<svg[^>]*>/)[0], /data-reader-fit=/);
+});
+
+test('explicit viewBox width is containment capacity and never stretches its historical readable-v2 geometry', () => {
   for (const qualityProfile of ['standard', 'showcase']) {
     for (let fromCol = 0; fromCol < 5; fromCol += 1) {
+      // Compare authored capacities against the same historical rank plan.
+      // Unpinned drafts may reserve larger optional routing corridors.
       const intrinsic = compileSuccessfully(adjacentWorkflow({
         fromCol,
         label: 'liga',
+        viewBox: [1600, 420],
       }), qualityProfile);
       const expectedGeometry = {
         columns: intrinsic.receipt.columns,
@@ -627,11 +969,11 @@ test('explicit viewBox width is containment capacity and never stretches readabl
   }
 });
 
-test('capacity-only viewBox failures preserve the intrinsic routes, labels, and requirement', () => {
+test('capacity-only viewBox failures preserve historical routes, labels, and requirement', () => {
   const document = {
     schema_version: 2,
     diagram_type: 'workflow',
-    meta: { title: 'capacity', legend: { mode: 'hidden' } },
+    meta: { title: 'capacity', output: 'capacity.html', legend: { mode: 'hidden' } },
     lanes: [{ id: 'top', label: 'Top' }, { id: 'bottom', label: 'Bottom' }],
     nodes: [
       { id: 'n0', lane: 'top', col: 0, type: 'backend', label: 'N0' },
@@ -649,10 +991,13 @@ test('capacity-only viewBox failures preserve the intrinsic routes, labels, and 
       },
     ],
   };
-  const intrinsic = compileSuccessfully(clone(document), 'showcase');
+  const referenceDocument = clone(document);
+  referenceDocument.meta.viewBox = [1600, 1000];
+  const intrinsic = compileSuccessfully(referenceDocument, 'showcase');
+  assert.deepEqual(intrinsic.receipt.requiredViewBox, [768, 404]);
 
   const insufficientDocument = clone(document);
-  insufficientDocument.meta.viewBox = [900, 1000];
+  insufficientDocument.meta.viewBox = [700, 1000];
   const insufficient = compileWorkflow({
     workflow: insufficientDocument,
     qualityProfile: 'showcase',
@@ -662,7 +1007,7 @@ test('capacity-only viewBox failures preserve the intrinsic routes, labels, and 
   assert.equal(insufficient.diagnostics.length, 1, JSON.stringify(insufficient.diagnostics, null, 2));
   const [capacity] = insufficient.diagnostics;
   assert.equal(capacity.code, 'workflow/viewbox-capacity');
-  assert.deepEqual(capacity.evidence.actualViewBox, [900, 1000]);
+  assert.deepEqual(capacity.evidence.actualViewBox, [700, 1000]);
   assert.deepEqual(capacity.evidence.requiredViewBox, intrinsic.receipt.requiredViewBox);
 
   const sufficientDocument = clone(document);
@@ -719,6 +1064,7 @@ test('explicit viewBox height capacity names the authored tall node without nami
       diagram_type: 'workflow',
       meta: {
         title: 'Tall node height capacity',
+        output: 'tall-node-capacity.html',
         legend: { mode: 'hidden' },
         viewBox: [1200, 280],
       },
@@ -837,7 +1183,9 @@ test('readable-v2 contains a long single-rank group label in its frame and intri
   const workflow = {
     schema_version: 2,
     diagram_type: 'workflow',
-    meta: { title: 'Single-rank group capacity', legend: { mode: 'hidden' } },
+    meta: {
+      title: 'Single-rank group capacity', output: 'single-rank-group.html', legend: { mode: 'hidden' },
+    },
     lanes: [{ id: 'main', label: 'Main' }],
     groups: [{
       id: 'long-group',
@@ -871,7 +1219,9 @@ test('readable-v2 group frames contain custom-width member rectangles on every s
   const workflow = {
     schema_version: 2,
     diagram_type: 'workflow',
-    meta: { title: 'Wide group member', legend: { mode: 'hidden' } },
+    meta: {
+      title: 'Wide group member', output: 'wide-group-member.html', legend: { mode: 'hidden' },
+    },
     lanes: [{ id: 'main', label: 'Main' }],
     groups: [{ id: 'group', label: 'G', lane: 'main', fromCol: 2, toCol: 2 }],
     nodes: [{
@@ -898,7 +1248,7 @@ test('readable-v2 group frames contain tagged and tall members away from the lab
     const workflow = {
       schema_version: 2,
       diagram_type: 'workflow',
-      meta: { title: description, legend: { mode: 'hidden' } },
+      meta: { title: description, output: 'group-member.html', legend: { mode: 'hidden' } },
       lanes: [{ id: 'main', label: 'Main' }],
       groups: [{ id: 'group', label: 'G', lane: 'main', fromCol: 0, toCol: 1 }],
       nodes: [{
@@ -927,7 +1277,9 @@ test('readable-v2 keeps a first-rank group label mask clear of its lane header m
   const workflow = {
     schema_version: 2,
     diagram_type: 'workflow',
-    meta: { title: 'First-rank group labels', legend: { mode: 'hidden' } },
+    meta: {
+      title: 'First-rank group labels', output: 'first-rank-labels.html', legend: { mode: 'hidden' },
+    },
     lanes: [{ id: 'main', label: 'Main' }],
     groups: [{ id: 'group', label: 'G', lane: 'main', fromCol: 0, toCol: 0 }],
     nodes: [{ id: 'member', lane: 'main', col: 0, type: 'backend', label: 'Member' }],
@@ -972,13 +1324,17 @@ test('readable-v2 measures multi-row legends into intrinsic and explicit viewBox
   const sufficient = compileSuccessfully(sufficientDocument, 'showcase');
   assert.deepEqual(sufficient.receipt.viewBox, intrinsic.receipt.requiredViewBox);
 
+  const referenceDocument = clone(workflow);
+  referenceDocument.meta.viewBox = [1600, 1000];
+  const reference = compileSuccessfully(referenceDocument, 'showcase');
+  assert.deepEqual(reference.receipt.requiredViewBox, [768, 302]);
   const expectedGeometry = {
-    requiredViewBox: intrinsic.receipt.requiredViewBox,
-    columns: intrinsic.receipt.columns,
-    nodes: intrinsic.receipt.nodes,
-    edges: intrinsic.receipt.edges,
-    labels: intrinsic.receipt.labels,
-    legend: legendGeometry(intrinsic.svg),
+    requiredViewBox: reference.receipt.requiredViewBox,
+    columns: reference.receipt.columns,
+    nodes: reference.receipt.nodes,
+    edges: reference.receipt.edges,
+    labels: reference.receipt.labels,
+    legend: legendGeometry(reference.svg),
   };
   for (const width of [900, 1400]) {
     const explicitDocument = clone(workflow);
@@ -1074,7 +1430,9 @@ test('readable-v2 SVG and receipt bytes are deterministic across repeated and re
   const workflow = {
     schema_version: 2,
     diagram_type: 'workflow',
-    meta: { title: 'Deterministic workflow', legend: { mode: 'hidden' } },
+    meta: {
+      title: 'Deterministic workflow', output: 'deterministic-workflow.html', legend: { mode: 'hidden' },
+    },
     lanes: [{ id: 'main', label: 'Main' }],
     nodes: [
       { id: 'a', lane: 'main', col: 0, type: 'frontend', label: 'A' },
@@ -1108,6 +1466,7 @@ test('CLI validate workflow --layout-json prints the stable compiler receipt', (
     fromCol: 3,
     label: 'liga',
     viewBox: [1080, 420],
+    output: 'layout-json.html',
   })));
 
   const result = spawnSync(process.execPath, [
@@ -1134,7 +1493,11 @@ test('CLI validate workflow --layout-json returns only the causal compiler failu
   fs.writeFileSync(input, JSON.stringify({
     schema_version: 1,
     diagram_type: 'workflow',
-    meta: { title: 'Issue 126 failure receipt', legend: { mode: 'hidden' } },
+    meta: {
+      title: 'Issue 126 failure receipt',
+      output: 'layout-json-failure.html',
+      legend: { mode: 'hidden' },
+    },
     lanes: [{ id: 'main', label: 'Main' }],
     nodes: [
       { id: 'a', lane: 'main', col: 1, type: 'backend', label: 'A' },
@@ -1158,6 +1521,13 @@ test('CLI validate workflow --layout-json returns only the causal compiler failu
   assert.equal(receipt.contract, 'fixed-v1');
   assert.equal(receipt.diagnostics.length, 1, JSON.stringify(receipt.diagnostics, null, 2));
   assert.equal(receipt.diagnostics[0].code, 'workflow/column-capacity');
+});
+
+test('a dense automatic first draft routes between columns without crossings', () => {
+  // A generated first draft: five lanes, 150px nodes and no authored routes.
+  const workflow = readJson(path.join(__dirname, 'fixtures', 'workflow-dense-automatic.json'));
+  const result = compileWorkflow({ workflow, qualityProfile: 'showcase' });
+  assert.equal(result.ok, true, JSON.stringify(result.diagnostics, null, 2));
 });
 
 process.on('exit', () => fs.rmSync(tmp, { recursive: true, force: true }));

@@ -37,6 +37,9 @@ jobs:
       - name: Marketplace manifest resolves
         run: python3 scripts/ci/check_marketplace.py
 
+      - name: Optional marketplace description contract
+        run: python3 -m unittest discover -s scripts/ci -p test_check_marketplace.py -v
+
       - name: Shared conversation core matches bundled readers
         run: python3 daymade-claude-code/sync_core.py check
 
@@ -57,6 +60,9 @@ jobs:
       # Skills ship scripts users execute directly, usually mid-incident.
       - name: Shell scripts parse
         run: scripts/ci/check_shell_syntax.sh
+
+      - name: Repository PII dispatch preserves publication budget
+        run: python3 -m unittest discover -s scripts/ci -p test_pii_hook_dispatch.py -v
 
       # A second, buried "## [Unreleased]" heading let six commits (2026-06-13 to
       # 2026-09-16) append entries to the wrong section for three months (#603)
@@ -81,26 +87,90 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Install validator dependency
-        run: python3 -m pip install --quiet pyyaml
+      - name: Install validator dependencies
+        run: python3 -m pip install --quiet pyyaml markdown-it-py
+
+      - name: Deleted-target Markdown link regressions
+        run: python3 -m unittest discover -s scripts/ci -p test_deleted_markdown_links.py
+
+      - name: Reject stale links to deleted targets in the final tree
+        if: github.event_name == 'pull_request' || github.event_name == 'push'
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          case "$EVENT_NAME" in
+            pull_request) baseline="$PR_BASE_SHA" ;;
+            push) baseline="$PUSH_BEFORE" ;;
+            *) exit 2 ;;
+          esac
+          candidate="$(git rev-parse HEAD)"
+          python3 scripts/ci/check_deleted_markdown_links.py \
+            --base "$baseline" --candidate "$candidate"
+
+      - name: Declare manual-run deleted-target scan coverage
+        if: github.event_name == 'workflow_dispatch'
+        run: echo '::notice::Deleted-target scan unrun because this event supplies no baseline. Regression tests still run; use the documented exact-commit command for a selected comparison.'
+
+      - name: Select skill-validation scope
+        id: skill_scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          skills_search=true
+          skill_creator=true
+          baseline=""
+          case "$EVENT_NAME" in
+            pull_request) baseline="$PR_BASE_SHA" ;;
+            push) baseline="$PUSH_BEFORE" ;;
+          esac
+          if [ -n "$baseline" ] && [ "$baseline" != "0000000000000000000000000000000000000000" ] \
+            && changed="$(git diff --no-renames --name-only "$baseline" HEAD 2>/dev/null)"; then
+            skills_search=false
+            skill_creator=false
+            while IFS= read -r path; do
+              [ -z "$path" ] && continue
+              case "$path" in
+                daymade-skill/skills-search/*|scripts/*|.github/*) skills_search=true ;;
+              esac
+              case "$path" in
+                daymade-skill/skill-creator/*|scripts/*|.github/*|references/bounded-io.md|tests/test_bounded_io.py) skill_creator=true ;;
+              esac
+            done <<< "$changed"
+          fi
+          echo "skills_search=${skills_search}" >> "$GITHUB_OUTPUT"
+          echo "skill_creator=${skill_creator}" >> "$GITHUB_OUTPUT"
+          echo "skill-validation scope: skills_search=${skills_search} skill_creator=${skill_creator}"
 
       - name: Configured local Skill repository search
+        if: ${{ steps.skill_scope.outcome != 'success' || steps.skill_scope.outputs.skills_search != 'false' }}
         run: python3 -m unittest discover -s daymade-skill/skills-search/tests -v
 
       - name: Source ownership and initialization contract
+        if: ${{ steps.skill_scope.outcome != 'success' || steps.skill_scope.outputs.skill_creator != 'false' }}
         run: python3 -m unittest discover -s daymade-skill/skill-creator/tests -p test_source_contract.py
 
       - name: Fixed skill-creator command entry
+        if: ${{ steps.skill_scope.outcome != 'success' || steps.skill_scope.outputs.skill_creator != 'false' }}
         run: |
+          python3 scripts/sync_bounded_io.py --check
+          python3 -m unittest discover -s tests -p test_bounded_io.py
           python3 -m unittest discover -s daymade-skill/skill-creator/tests -p test_creator_entry.py
           python3 -m unittest discover -s daymade-skill/skill-creator/tests -p test_capture_command.py
 
       - name: Immutable review rebind and persisted receipt compatibility
+        if: ${{ steps.skill_scope.outcome != 'success' || steps.skill_scope.outputs.skill_creator != 'false' }}
         run: |
           python3 -m unittest discover -s daymade-skill/skill-creator/tests -p test_release_rebind.py
           python3 -m unittest discover -s daymade-skill/skill-creator/tests -p test_persisted_receipt_roundtrip.py
 
       - name: Selected inputs and cumulative disk budget
+        if: ${{ steps.skill_scope.outcome != 'success' || steps.skill_scope.outputs.skill_creator != 'false' }}
         working-directory: daymade-skill/skill-creator
         run: python3 -m unittest tests.test_materialize
 
@@ -123,17 +193,39 @@ jobs:
       - name: Reject stale or reused marketplace versions
         env:
           EVENT_NAME: ${{ github.event_name }}
-          BASE_REF: ${{ github.base_ref }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          EVENT_SHA: ${{ github.sha }}
           PUSH_BEFORE: ${{ github.event.before }}
         run: |
           set -euo pipefail
+          candidate="$(git rev-parse HEAD)"
           case "${EVENT_NAME}" in
             pull_request)
-              target="${BASE_REF:-${DEFAULT_BRANCH:-main}}"
-              git fetch --no-tags origin \
-                "+refs/heads/${target}:refs/remotes/origin/${target}"
-              base="refs/remotes/origin/${target}"
+              for name in PR_BASE_SHA PR_HEAD_SHA EVENT_SHA; do
+                value="${!name:-}"
+                if [[ ! "$value" =~ ^[0-9a-f]{40}$ || "$value" == 0000000000000000000000000000000000000000 ]]; then
+                  echo "FAIL: PR event has no usable ${name}" >&2
+                  exit 1
+                fi
+              done
+              if [[ "$candidate" != "$EVENT_SHA" ]]; then
+                echo "FAIL: PR event SHA does not match checkout HEAD" >&2
+                exit 1
+              fi
+              read -r tested_merge tested_base tested_head extra \
+                <<<"$(git rev-list --parents -n 1 "$candidate")"
+              if [[ -z "$tested_base" || "$tested_head" != "$PR_HEAD_SHA" || -n "$extra" ]]; then
+                echo "FAIL: PR event head or shape does not match the two-parent test merge" >&2
+                exit 1
+              fi
+              if ! git merge-base --is-ancestor "$PR_BASE_SHA" "$tested_base"; then
+                echo "FAIL: PR event base ancestry is unconfirmed for the tested merge base" >&2
+                exit 1
+              fi
+              # The payload base can lag GitHub's test merge. Judge its frozen
+              # first parent; live main may have advanced again since checkout.
+              base="$tested_base"
               ;;
             push)
               case "${PUSH_BEFORE}" in
@@ -168,7 +260,7 @@ jobs:
             echo "FAIL: trusted base has no version-progression checker" >&2
             exit 1
           fi
-          python3 "${trusted_checker}" --repo . --base "${base}" --candidate HEAD
+          python3 "${trusted_checker}" --repo . --base "${base}" --candidate "${candidate}"
 
   tests:
     name: Registered test suites (Linux)
@@ -205,26 +297,33 @@ jobs:
       # slow-but-alive response can evade per-request timeouts. Exercise the
       # fixture-only deadline contract before using this one-shot hosted VM.
       - name: Install registered-suite runtime tools
+        if: ${{ steps.scope.outcome != 'success' || steps.scope.outputs.need_apt_self_test != 'false' || steps.scope.outputs.need_ripgrep != 'false' || steps.scope.outputs.need_zsh != 'false' || steps.scope.outputs.need_ffmpeg != 'false' }}
+        env:
+          NEED_RIPGREP: ${{ steps.scope.outputs.need_ripgrep }}
+          NEED_ZSH: ${{ steps.scope.outputs.need_zsh }}
+          NEED_FFMPEG: ${{ steps.scope.outputs.need_ffmpeg }}
         run: |
           scripts/ci/apt_install_bounded.sh --self-test
           packages=()
-          if ! command -v rg >/dev/null 2>&1; then
+          if [ "${NEED_RIPGREP:-true}" != "false" ] && ! command -v rg >/dev/null 2>&1; then
             packages+=(ripgrep)
           fi
-          if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1; then
+          if ! command -v ssh >/dev/null 2>&1; then
+            packages+=(openssh-client)
+          fi
+          if [ "${NEED_FFMPEG:-true}" != "false" ] && { ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1; }; then
             packages+=(ffmpeg)
           fi
-          if [ ! -x /bin/zsh ]; then
+          if [ "${NEED_ZSH:-true}" != "false" ] && [ ! -x /bin/zsh ]; then
             packages+=(zsh)
           fi
           if [ "${#packages[@]}" -gt 0 ]; then
             scripts/ci/apt_install_bounded.sh "${packages[@]}"
           fi
-          rg --version
-          ffmpeg -version
-          ffprobe -version
-          test -x /bin/zsh
-          /bin/zsh --version
+          if [ "${NEED_RIPGREP:-true}" != "false" ]; then rg --version; fi
+          ssh -V
+          if [ "${NEED_FFMPEG:-true}" != "false" ]; then ffmpeg -version && ffprobe -version; fi
+          if [ "${NEED_ZSH:-true}" != "false" ]; then test -x /bin/zsh && /bin/zsh --version; fi
 
       # Suites shell out to git; without an identity, commit-creating fixtures fail with an
       # error that looks like a product bug.
@@ -289,16 +388,49 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Check whether scanner self-calibration is needed
+        id: calibrate_scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          calibrate=true
+          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$PR_NUMBER" ] \
+            && changed="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files" --jq '.[].filename' 2>/dev/null)"; then
+            calibrate=false
+            while IFS= read -r path; do
+              [ -z "$path" ] && continue
+              case "$path" in
+                daymade-skill/skill-creator/*|.gitleaks.toml|.github/workflows/ci.yml) calibrate=true ;;
+              esac
+            done <<< "$changed"
+          fi
+          echo "calibrate=${calibrate}" >> "$GITHUB_OUTPUT"
+          echo "scanner self-calibration scope: calibrate=${calibrate}"
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: '0.12.17'
+          enable-cache: true
+          cache-dependency-glob: daymade-skill/skill-creator/uv.lock
+
       # Pinned to the same version .pre-commit-config.yaml uses, so local and CI agree.
       # A pinned binary rather than a third-party action: one less thing in the supply
       # chain of a public repository, and the version cannot move underneath us.
       - name: Install gitleaks
         env:
           GITLEAKS_VERSION: 8.30.0
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          curl -sSfL -o /tmp/gitleaks.tar.gz \
-            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          gh release download "v${GITLEAKS_VERSION}" --repo gitleaks/gitleaks \
+            --pattern "gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" --output /tmp/gitleaks.tar.gz
           tar -xzf /tmp/gitleaks.tar.gz -C /tmp gitleaks
           sudo install -m 0755 /tmp/gitleaks /usr/local/bin/gitleaks
           gitleaks version
@@ -343,3 +475,12 @@ jobs:
 
       - name: Scan working tree
         run: gitleaks detect --no-git --config .gitleaks.toml --redact --verbose
+
+      - name: Calibrate code detection and packaging gates
+        if: ${{ steps.calibrate_scope.outcome != 'success' || steps.calibrate_scope.outputs.calibrate != 'false' }}
+        working-directory: daymade-skill/skill-creator
+        run: uv run --frozen python -m pytest tests/test_code_scan.py tests/test_security_scan.py tests/test_package_skill.py -q
+
+      - name: Check registered Skill code and repository scripts
+        working-directory: daymade-skill/skill-creator
+        run: uv run --frozen python -m scripts.code_scan "${{ github.workspace }}" --marketplace

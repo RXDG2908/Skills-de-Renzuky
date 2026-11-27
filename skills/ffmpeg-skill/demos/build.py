@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Build the before/after demo gallery: synthetic footage in, previews out.
+"""Build the before/after demo gallery: committed footage in, previews out.
 
-Everything here is generated from nothing -- ffmpeg's own synthetic sources (testsrc2,
-mandelbrot, life, aevalsrc) make the footage, and every "after" file is produced by running
+The pictures come from demos/footage/ (clips AI-generated with Google Veo, and a few shot on a
+phone); the sound is synthetic (aevalsrc), so every pause and level a demo measures is a fact of
+the build. A few demos need a synthetic picture (HDR10, a panorama, cells: testsrc2, life). reframe_talk reads demos/footage/ai_talk.mp4,
+and filler_en and pauses_en demos/footage/ai_talk_en.mp4: AI-generated clips (no real person), and every "after" file is produced by running
 this repo's own scripts, so a demo that renders is also a smoke test of the tool behind it.
 
     python3 demos/build.py                 # build every demo
@@ -21,6 +23,7 @@ second run of --only is fast. Python 3.9 standard library only.
 import argparse
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -102,6 +105,8 @@ class Ctx:
     """One demo's working area. Records every skill-script invocation it makes, so the gallery
     page can print the exact command that produced the picture instead of a retyped one."""
 
+    dry = False  # _DryCtx: nothing runs, so nothing is measured
+
     def __init__(self, name, verbose=True):
         self.name = name
         self.verbose = verbose
@@ -122,23 +127,77 @@ class Ctx:
     def note(self, text):
         self.notes.append(text)
 
+    def expect(self, path, what):
+        """A file the last command must have written; the docs recorder (_DryCtx) runs nothing, so
+        there it is a no-op and the commands after it are still recorded."""
+        if not Path(path).exists():
+            raise BuildError("%s did not write %s" % (what, path))
+
+
+# A demo whose second command takes a value the first one measured. The gallery page is written
+# by replaying the builders with nothing run (_DryCtx), so it can only print these values; a real
+# build uses what was measured and stops when that differs from them, so the command under the
+# picture is the one that made it (#467 A243, A244). Measured from the synthetic fixtures with
+# FFmpeg 6.1.1: the letterbox fixture pads a 1280x400 picture at y=160, and the shots fixture
+# cuts at 2 s and 4 s.
+CROPDETECT_GALLERY_RECT = {"x": 0, "y": 160, "width": 1280, "height": 400}
+SCENES_GALLERY_SEGMENTS = "0.00-2.00,2.00-4.00"
+
+
+def measured(raw, gallery, what, pick, constant):
+    """The value a real build measured, checked against the one the gallery prints. `raw` is the
+    first command's stdout (`pick` takes the value out of its JSON) or, with `pick` None, the
+    value itself. Nothing measured, or a value other than the gallery's, is a BuildError."""
+    value = raw
+    if pick is not None:
+        try:
+            value = pick(json.loads(raw or ""))
+        except (ValueError, AttributeError):
+            value = None
+        value = {k: value.get(k) for k in gallery} if isinstance(value, dict) else None
+    if not value:
+        raise BuildError("%s: nothing was measured, so there is no value to run the next command with" % what)
+    if value != gallery:
+        raise BuildError("%s: the build measured %s, the gallery prints %s; set %s in demos/build.py "
+                         "to the measured value and run demos/build.py --docs" % (what, value, gallery, constant))
+    return value
+
 
 def _short(arg) -> str:
     """Render an argument for the docs: absolute paths under demos/out become relative."""
     text = str(arg)
     for base, prefix in ((OUT, "demos/out"), (ROOT, "")):
         try:
-            rel = Path(text).resolve().relative_to(base)
+            # both sides resolved: a temp DEMO_OUT is a short (8.3) name on Windows and under a
+            # /var symlink on macOS, while the argument resolves to the long, real path
+            rel = Path(text).resolve().relative_to(Path(base).resolve())
         except (ValueError, OSError):
             continue
         text = (prefix + "/" + str(rel).replace("\\", "/")).lstrip("/")
         break
-    return "'%s'" % text if " " in text and not text.startswith("'") else text
+    # shlex.quote, not a test for a space: an unquoted '#' colour made the rest of a pasted line
+    # a comment (two gallery commands), and '|', ';' or '(' would do worse
+    return text if text.startswith("'") else shlex.quote(text)
 
 
 # --------------------------------------------------------------------------- fixtures
+def picture(clip, width, height, rate):
+    """A committed clip from demos/footage as a silent picture of exactly this size and rate, long
+    enough for any fixture (looped to 10 s). The fixtures add their own synthetic sound, so every
+    pause, tone and level a demo measures stays a fact of the build rather than of the footage."""
+    path = FIX / ("_pic_%s_%dx%d_%d.mp4" % (clip, width, height, rate))
+    if not path.exists() or path.stat().st_size == 0:
+        ffmpeg("-stream_loop", "-1", "-i", str(ROOT / "demos" / "footage" / (clip + ".mp4")), "-t", "10", "-an",
+               "-vf", "scale=%d:%d:force_original_aspect_ratio=increase,crop=%d:%d,fps=%d,setsar=1"
+               % (width, height, width, height, rate),
+               "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p", str(path))
+    return str(path)
+
+
 def build_fixtures(force=False):
-    """Synthetic source material. Nothing here is downloaded and nothing is committed."""
+    """Source material: pictures from demos/footage (AI-generated and phone clips) with synthetic
+    sound, and synthetic pictures where a demo needs one (HDR10, a panorama, cells). Nothing here
+    is downloaded."""
     FIX.mkdir(parents=True, exist_ok=True)
     made = []
 
@@ -152,7 +211,7 @@ def build_fixtures(force=False):
     # 1. The main clip: a moving test pattern with speech-like audio (pauses included).
     path = need("motion.mp4")
     if path:
-        ffmpeg("-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30",
+        ffmpeg("-i", picture("veo_basketball", 1280, 720, 30),
                "-f", "lavfi", "-i", "aevalsrc='%s':s=48000" % SPEECH,
                "-t", "8", "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
                "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", str(path))
@@ -161,7 +220,7 @@ def build_fixtures(force=False):
     #    actually visible frame to frame (a static pattern hides both).
     path = need("mandel.mp4")
     if path:
-        ffmpeg("-f", "lavfi", "-i", "mandelbrot=size=1280x720:rate=30:maxiter=200",
+        ffmpeg("-i", picture("veo_sea", 1280, 720, 30),
                "-f", "lavfi", "-i", "aevalsrc='%s':s=48000" % MUSIC,
                "-t", "6", "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
                "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", str(path))
@@ -181,7 +240,7 @@ def build_fixtures(force=False):
     #     about six em at the default size and an ordinary sentence needs four lines.
     path = need("vertical.mp4")
     if path:
-        ffmpeg("-f", "lavfi", "-i", "testsrc2=size=1080x1920:rate=30",
+        ffmpeg("-i", picture("veo_talk_en", 1080, 1920, 30),
                "-f", "lavfi", "-i", "aevalsrc='%s':s=48000" % SPEECH,
                "-t", "6", "-c:v", "libx264", "-preset", "veryfast", "-crf", "26",
                "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k", str(path))
@@ -192,7 +251,7 @@ def build_fixtures(force=False):
     if path:
         click = "0.8*sin(2*PI*880*t)*lt(mod(t\\,0.5)\\,0.04)"
         ffmpeg("-f", "lavfi", "-i", "aevalsrc='%s':s=48000" % click,
-               "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30",
+               "-i", picture("veo_hands", 640, 360, 30),
                "-t", "10", "-c:v", "libx264", "-preset", "veryfast", "-crf", "26",
                "-pix_fmt", "yuv420p", "-c:a", "aac", str(path))
 
@@ -206,7 +265,7 @@ def build_fixtures(force=False):
     path = need("surround.mp4")
     if path:
         tones = ["0.5*sin(2*PI*%d*t)" % f for f in (220, 330, 440, 60, 550, 660)]
-        ffmpeg("-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30",
+        ffmpeg("-i", picture("veo_hall", 1280, 720, 30),
                "-f", "lavfi", "-i", "aevalsrc='%s':s=48000:c=5.1" % "|".join(tones),
                "-t", "6", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
                "-pix_fmt", "yuv420p", "-c:a", "aac", "-ac", "6", str(path))
@@ -220,15 +279,15 @@ def build_fixtures(force=False):
                "-x265-params", "colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:log-level=error",
                "-tag:v", "hvc1", "-c:a", "aac", str(path))
 
-    # 7. A semi-transparent logo for the overlay demo.
+    # 7. The project's own mark, for the overlay demo.
     path = need("logo.png")
     if path:
-        ffmpeg("-f", "lavfi", "-i", "color=c=0xff5533@0.85:s=240x90,format=rgba",
+        ffmpeg("-i", str(ROOT / "brand" / "app-icon-dark.png"), "-vf", "scale=120:120,format=rgba",
                "-frames:v", "1", str(path))
 
     # 8. Caption cues, one file per script, in caption.py's plain-text cue format.
     cues = {
-        "cues_en.txt": ["0:00-0:02 Shot on nothing but FFmpeg",
+        "cues_en.txt": ["0:00-0:02 Edited by asking, with FFmpeg",
                         "0:02-0:04 Captions burned in with libass",
                         "0:04-0:06 No cloud. No API keys.",
                         "0:06-0:08 Just python3 and ffmpeg."],
@@ -289,8 +348,8 @@ def build_fixtures(force=False):
             "output": str(OUT / "render_pip_after.mp4"),
             "frame": {"aspect": "9:16", "width": 540, "fit": "blur"},
             "clips": [{"src": str(FIX / "motion.mp4"), "in": 0, "out": 4}],
-            "overlays": [{"video": str(FIX / "green.mp4"), "chromakey": "0x00b140",
-                          "chromakey_similarity": 0.18, "chromakey_blend": 0.05,
+            "overlays": [{"video": str(FIX / "green.mp4"), "chromakey": "0x50b64f",
+                          "chromakey_similarity": 0.1, "chromakey_blend": 0.05,
                           "position": "bottom", "scale": 540}],
         }
         path.write_text(json.dumps(project, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -299,7 +358,7 @@ def build_fixtures(force=False):
     #     cropdetect.py has something to measure and crop.py something to remove.
     path = need("letterbox.mp4")
     if path:
-        ffmpeg("-f", "lavfi", "-i", "mandelbrot=size=1280x400:rate=25:maxiter=150", "-t", "4",
+        ffmpeg("-i", picture("veo_basketball", 1280, 400, 25), "-t", "4",
                "-vf", "pad=1280:720:0:160:black", "-c:v", "libx264", "-preset", "veryfast",
                "-crf", "22", "-pix_fmt", "yuv420p", str(path))
 
@@ -324,7 +383,7 @@ def build_fixtures(force=False):
     #     with no camera, and the motion vidstab (stabilize.py) is built to cancel.
     path = need("shaky.mp4")
     if path:
-        ffmpeg("-f", "lavfi", "-i", "mandelbrot=size=1400x800:rate=25:maxiter=150", "-t", "4",
+        ffmpeg("-i", picture("veo_hall", 1400, 800, 25), "-t", "4",
                "-vf", "crop=1280:720:x='60+26*sin(2*PI*3.1*t)+12*sin(2*PI*6.7*t)':"
                       "y='40+18*cos(2*PI*2.3*t)+9*sin(2*PI*5.3*t)'",
                "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p",
@@ -334,7 +393,7 @@ def build_fixtures(force=False):
     #     corrects (the black corner wedges are part of the problem, not the fixture's).
     path = need("tilted.mp4")
     if path:
-        ffmpeg("-f", "lavfi", "-i", "mandelbrot=size=1280x720:rate=25:maxiter=150", "-t", "4",
+        ffmpeg("-i", picture("veo_sea", 1280, 720, 25), "-t", "4",
                "-vf", "rotate=5*PI/180:fillcolor=black", "-c:v", "libx264", "-preset", "veryfast",
                "-crf", "22", "-pix_fmt", "yuv420p", str(path))
 
@@ -349,9 +408,7 @@ def build_fixtures(force=False):
     # 16. A green-screen clip: a moving subject on chroma green, to be keyed onto a background.
     path = need("green.mp4")
     if path:
-        ffmpeg("-f", "lavfi", "-i", "color=c=0x00b140:s=960x540:rate=25",
-               "-f", "lavfi", "-i", "mandelbrot=size=300x300:rate=25:maxiter=150", "-t", "4",
-               "-filter_complex", "[0:v][1:v]overlay=x='330+230*sin(2*PI*0.35*t)':y=120",
+        ffmpeg("-i", picture("veo_greenscreen", 960, 540, 25), "-t", "4",
                "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p",
                str(path))
 
@@ -470,24 +527,29 @@ def make_compare(before, after, dest, font, labels=("BEFORE", "AFTER")):
 
 def make_wave_compare(before, after, dest, font, labels=("BEFORE", "AFTER")):
     """For audio-only work there is nothing to see in the video, so the comparison is the two
-    waveforms (showwavespic) side by side, held for 3 s."""
+    waveforms side by side, held for 3 s: thin bars on the page's dark ground, the source in grey
+    and the result in the brand green running to blue, each with a soft glow and its label."""
     pics = []
-    for idx, src in enumerate((before, after)):
+    bars = (CELL_W - 2) // 3   # a 2 px bar and a 1 px gap
+    for idx, (src, c0, c1) in enumerate(((before, "0x6B7280", "0x9CA3AF"), (after, "0x17D16A", "0x38BDF8"))):
         pic = OUT / ("%s_wave%d.png" % (dest.stem, idx))
-        ffmpeg("-i", str(src), "-filter_complex",
-               "[0:a]aformat=channel_layouts=stereo,showwavespic=s=%dx%d:colors=0x39ff88|0x33aaff"
-               % (CELL_W, CELL_H), "-frames:v", "1", str(pic))
+        ffmpeg("-i", str(src),
+               "-f", "lavfi", "-i", "gradients=s=%dx%d:c0=%s:c1=%s:x0=0:y0=%d:x1=%d:y1=%d:n=2:speed=0.00001:d=1"
+               % (CELL_W, CELL_H, c0, c1, CELL_H // 2, CELL_W - 1, CELL_H // 2),
+               "-f", "lavfi", "-i", "color=c=0x0B0C0F:s=%dx%d:d=1" % (CELL_W, CELL_H),
+               "-filter_complex",
+               "[0:a]aformat=channel_layouts=mono,showwavespic=s=%dx%d:split_channels=0:scale=sqrt:draw=full:colors=white,"
+               "scale=%d:%d:flags=neighbor,drawgrid=w=3:h=%d:t=1:c=black,pad=%d:%d:1:%d:black,format=rgb24,format=gray[m];"
+               "[1:v]format=rgb24[gr];[gr][m]alphamerge,split[w1][w2];[w2]gblur=sigma=7[g];[2:v][g]overlay[bg];"
+               "[bg][w1]overlay,drawbox=x=0:y=%d:w=%d:h=1:c=white@0.08:t=fill,"
+               "drawtext=fontfile='%s':text='%s':fontsize=11:fontcolor=white@0.75:x=12:y=11"
+               % (bars, CELL_H - 70, bars * 3, CELL_H - 70, CELL_H * 2, CELL_W, CELL_H, 38,
+                  CELL_H // 2 + 3, CELL_W, esc(font), labels[idx]),
+               "-frames:v", "1", str(pic))
         pics.append(pic)
-    chain = ";".join([
-        "[0:v]pad=%d:%d:0:0:color=0x101014,drawtext=fontfile='%s':text='%s':fontsize=18:"
-        "fontcolor=white:borderw=2:bordercolor=black@0.8:x=(w-text_w)/2:y=6[v0]"
-        % (CELL_W, CELL_H, esc(font), labels[0]),
-        "[1:v]pad=%d:%d:0:0:color=0x101014,drawtext=fontfile='%s':text='%s':fontsize=18:"
-        "fontcolor=white:borderw=2:bordercolor=black@0.8:x=(w-text_w)/2:y=6[v1]"
-        % (CELL_W, CELL_H, esc(font), labels[1]),
-        "[v0][v1]hstack=inputs=2,format=yuv420p[out]"])
     ffmpeg("-loop", "1", "-t", "3", "-i", str(pics[0]), "-loop", "1", "-t", "3", "-i", str(pics[1]),
-           "-filter_complex", chain, "-map", "[out]", "-r", "10", "-c:v", "libx264",
+           "-filter_complex", "[0:v][1:v]hstack=inputs=2,drawbox=x=%d:y=0:w=1:h=%d:c=0x1F2229:t=fill,format=yuv420p[out]"
+           % (CELL_W, CELL_H), "-map", "[out]", "-r", "10", "-c:v", "libx264",
            "-preset", "veryfast", "-crf", "24", str(dest))
     return dest
 
@@ -663,6 +725,47 @@ def demo_reframe_crop(ctx):
     return before, after
 
 
+FOOTAGE = ROOT / "demos" / "footage"   # the only non-synthetic sources: two AI-generated clips, used by three demos (see demos/footage/README.md)
+
+
+def demo_reframe_talk(ctx):
+    """A talking-head clip made vertical: --crop-x keeps the speaker, who sits left of centre."""
+    before = FOOTAGE / "ai_talk.mp4"
+    after = ctx.path("after.mp4")
+    ctx.script("fit.py", before, "--aspect", "9:16", "--fit", "crop", "--crop-x", "0.27", "--width", "540",
+               "--preset", "veryfast", "-o", after)
+    return before, after
+
+
+def demo_filler_en(ctx):
+    """English speech with two hesitations ("er" at 1.1 s, "um" at 4.4 s). The word timings are
+    the --words file faster-whisper wrote for this clip, primed with the filler list as
+    silence.py --filler --transcribe primes it (demos/footage/ai_talk_en.words.json), so the demo
+    builds without a speech engine."""
+    before = ctx.path("talk.mp4")
+    ffmpeg("-i", FOOTAGE / "ai_talk_en.mp4", "-t", "6", "-c:v", "libx264", "-preset", "veryfast", "-c:a", "aac", str(before))
+    after = ctx.path("after.mp4")
+    ctx.script("silence.py", before, "--filler", "--words", FOOTAGE / "ai_talk_en.words.json", "--margin", "0",
+               "--preset", "veryfast", "-o", after)
+    ctx.note("removed er (1.14-1.34 s) and um (4.44-4.78 s); %.2f s in, %.2f s out" % (duration(before), duration(after)))
+    return before, after
+
+
+def demo_pauses_en(ctx):
+    """The same English speech: three sentences with a pause of 1.5 s or more after each. The
+    pauses after a sentence end are told from the others by the punctuation in the word timings
+    (demos/footage/ai_talk_en.words.json), and keep a longer tail than a pause inside a sentence."""
+    before = ctx.path("talk.mp4")
+    ffmpeg("-i", FOOTAGE / "ai_talk_en.mp4", "-t", "10", "-c:v", "libx264", "-preset", "veryfast", "-c:a", "aac", str(before))
+    after = ctx.path("after.mp4")
+    ctx.script("silence.py", before, "--words", FOOTAGE / "ai_talk_en.words.json", "--threshold", "-30",
+               "--min-silence", "0.2", "--sentence-min-silence", "0.3",
+               "--margin-lead", "0.1", "--margin-tail", "0.15", "--sentence-margin-tail", "0.3",
+               "--preset", "veryfast", "-o", after)
+    ctx.note("pauses tightened; %.2f s in, %.2f s out" % (duration(before), duration(after)))
+    return before, after
+
+
 def demo_reframe_pad(ctx):
     before = FIX / "mandel.mp4"
     after = ctx.path("after.mp4")
@@ -674,8 +777,12 @@ def demo_reframe_pad(ctx):
 def demo_speed_up(ctx):
     before = FIX / "motion.mp4"
     after = ctx.path("after.mp4")
-    ctx.script("fit.py", before, "--duration", "4", "--method", "speed", "--preset", "veryfast",
-               "-o", after)
+    raw = ctx.script("fit.py", before, "--duration", "4", "--method", "speed", "--preset", "veryfast",
+                     "--json", "-o", after, capture=True)
+    if not ctx.dry:
+        warnings = json.loads(raw).get("diagnostics", {}).get("warnings", [])
+        if not any(w["code"] == "large_speed_change" for w in warnings):
+            raise BuildError("fit.py did not report the 2x retime as large_speed_change")
     return before, after
 
 
@@ -716,9 +823,10 @@ def demo_silence_removal(ctx):
 
 
 def demo_loudness(ctx):
-    """The input is deliberately quiet, so the two waveforms differ by more than rounding."""
+    """A real voice (the AI-generated talk), made deliberately quiet, so the two waveforms differ by
+    more than rounding."""
     before = ctx.path("before.mp4")
-    ffmpeg("-i", str(FIX / "motion.mp4"), "-af", "volume=-14dB", "-c:v", "copy", "-c:a", "aac",
+    ffmpeg("-i", str(ROOT / "demos" / "footage" / "veo_talk_en.mp4"), "-af", "volume=-10dB", "-c:v", "copy", "-c:a", "aac",
            str(before))
     after = ctx.path("after.mp4")
     ctx.script("loudness.py", before, "-I", "-14", "--tp", "-1", "-o", after)
@@ -737,6 +845,30 @@ def demo_bgm_ducking(ctx):
     after = ctx.path("after.mp4")
     ctx.script("audio.py", before, "--music", FIX / "music.m4a", "--duck", "--duck-amount", "12",
                "--music-volume", "0.6", "--fade-out", "1.5", "-o", after)
+    return before, after
+
+
+def demo_tempo_exact_length(ctx):
+    """The music bed 1.25x faster at the same pitch, resampled to 44.1 kHz and ended on an exact
+    sample count (4 s at that rate); the output is PCM so the count is the file's own."""
+    before = FIX / "music.m4a"
+    after = ctx.path("after.wav")
+    ctx.script("audio.py", before, "--tempo", "1.25", "--sample-rate", "44100", "--length-samples", "176400",
+               "-o", after)
+    return before, after
+
+
+def demo_matroska_audio_cut(ctx):
+    before = FIX / "music.m4a"
+    after = ctx.path("after.mka")
+    raw = ctx.script("cut.py", before, "--start", "1", "--end", "4", "--accurate",
+                     "-o", after, "--json", capture=True)
+    if not ctx.dry:
+        report = json.loads(raw)
+        audio = report["probe"]["audio"]
+        if not report["verified"] or report["probe"]["video"] or audio["codec"] != "flac":
+            raise BuildError("the Matroska cut did not verify as FLAC audio")
+        ctx.note("verified FLAC audio in Matroska")
     return before, after
 
 
@@ -766,8 +898,7 @@ def demo_template_tiktok(ctx):
     after = ctx.path("after.mp4")
     ctx.script("render.py", before, "--template", "tiktok", "--cues", FIX / "cues_en.txt",
                "--fast", "-o", after)
-    if not after.exists():
-        raise BuildError("render.py --template tiktok did not write %s" % after)
+    ctx.expect(after, "render.py --template tiktok")
     ctx.note("1080x1920, captions clear of TikTok's description bar, check.py --platform tiktok passes")
     return before, after
 
@@ -776,14 +907,12 @@ def demo_render_project(ctx):
     before = FIX / "motion.mp4"
     after = ctx.path("after.mp4")
     ctx.script("render.py", FIX / "project.json", "--fast")
-    if not after.exists():
-        raise BuildError("render.py did not write %s" % after)
+    ctx.expect(after, "render.py")
     # 2.1: the same project as an editor timeline (nothing rendered), so every demo build runs
     # --export-timeline end to end and the gallery shows the command next to the render
     timeline = ctx.path("timeline.otio")
     ctx.script("render.py", FIX / "project.json", "--export-timeline", timeline)
-    if not timeline.exists():
-        raise BuildError("render.py --export-timeline did not write %s" % timeline)
+    ctx.expect(timeline, "render.py --export-timeline")
     ctx.note("the same project also opens in an editor: --export-timeline writes .otio / .fcpxml / .edl")
     return before, after
 
@@ -793,9 +922,8 @@ def demo_render_pip(ctx):
     before = FIX / "motion.mp4"
     after = ctx.path("after.mp4")
     ctx.script("render.py", FIX / "project_pip.json", "--fast")
-    if not after.exists():
-        raise BuildError("render.py did not write %s" % after)
-    ctx.note('overlays[]: {"video": "green.mp4", "chromakey": "0x00b140", "position": "bottom", "scale": 540}')
+    ctx.expect(after, "render.py")
+    ctx.note('overlays[]: {"video": "green.mp4", "chromakey": "0x50b64f", "position": "bottom", "scale": 540}')
     return before, after
 
 
@@ -824,11 +952,42 @@ def demo_cut_accurate(ctx):
                      "--json", "-o", before, capture=True)
     ctx.script("cut.py", src, "--start", "2.05", "--duration", "3", "--accurate",
                "--preset", "veryfast", "-o", after)
+    ctx.script("look.py", src, "--at", "2.05", "--compare", after, "--compare-at", "0",
+               "-o", ctx.path("start.png"))
     if out:
         found = json.loads(out)
         ctx.note("copy: keyframe_snapped=%s, %.2f s of extra material; accurate: 2.05 s exactly"
                  % (found.get("keyframe_snapped"), found.get("duration_delta_seconds", 0.0)))
     return before, after
+
+
+def demo_cut_remove(ctx):
+    """--remove names what to drop and keeps the rest: 2-4 s of the clip are gone."""
+    src = FIX / "mandel.mp4"
+    after = ctx.path("after.mp4")
+    out = ctx.script("cut.py", src, "--remove", "2-4", "--accurate", "--preset", "veryfast", "--json", "-o", after,
+                     capture=True)
+    if out:
+        ctx.note("kept %.2f s; 2-4 s of the source removed" % (json.loads(out).get("output_duration") or 0.0))
+    return src, after
+
+
+def demo_cut_smart(ctx):
+    """--smart: a frame-exact cut that re-encodes only the partial GOPs at its two ends. The source
+    is re-encoded here with a keyframe every second, so the cut has whole GOPs in the middle to copy."""
+    src = ctx.path("gop30.mp4")
+    ffmpeg("-i", str(FIX / "motion.mp4"), "-c:v", "libx264", "-preset", "veryfast", "-g", "30", "-bf", "2",
+           "-pix_fmt", "yuv420p", "-c:a", "aac", str(src))
+    after = ctx.path("after.mp4")
+    out = ctx.script("cut.py", src, "--start", "1.3", "--end", "6.6", "--smart", "--json", "-o", after, capture=True)
+    ctx.expect(after, "cut.py --smart")
+    if out:
+        doc = json.loads(out)
+        if doc.get("mode") != "smart" or not doc.get("verified"):
+            raise BuildError("cut.py --smart did not make a verified smart cut: %s" % (doc.get("smart") or {}).get("reason"))
+        sm = doc["smart"]
+        ctx.note("%d frames re-encoded, %d copied" % (sm["reencoded_frames"], sm["copied_frames"]))
+    return src, after
 
 
 def demo_cut_edit_list(ctx):
@@ -865,10 +1024,12 @@ def demo_cropdetect_crop(ctx):
     before = FIX / "letterbox.mp4"
     after = ctx.path("after.mp4")
     out = ctx.script("cropdetect.py", before, "--seconds", "4", "--json", capture=True)
-    rect = {"x": 0, "y": 160, "width": 1280, "height": 400}
-    if out:
-        found = json.loads(out)
-        rect = {k: found.get(k, rect[k]) for k in rect}
+    rect = dict(CROPDETECT_GALLERY_RECT)
+    if not ctx.dry:
+        # the rectangle is the measured one: the build read `x`/`y`/... off the document's top
+        # level, where they are not (they are under `crop`), and cropped the fallback (#467 A244)
+        rect = measured(out, CROPDETECT_GALLERY_RECT, "cropdetect.py's rectangle",
+                        lambda doc: doc.get("crop"), "CROPDETECT_GALLERY_RECT")
         ctx.note("detected x=%(x)s y=%(y)s %(width)sx%(height)s" % rect)
     ctx.script("crop.py", before, "--x", rect["x"], "--y", rect["y"], "--width", rect["width"],
                "--height", rect["height"], "--preset", "veryfast", "-o", after)
@@ -903,6 +1064,20 @@ def demo_loop_times(ctx):
                "--preset", "veryfast", "-o", before)
     ctx.script("loop.py", before, "--times", "4", "--preset", "veryfast", "-o", after)
     ctx.note("%.1f s in, %.1f s out" % (duration(before), duration(after)))
+    return before, after
+
+
+def demo_loop_crossfade(ctx):
+    """The same 1.5 s clip looped four times, plain against --crossfade: the plain loop jumps at
+    every seam, the crossfaded one fades the clip's last 0.4 s into its first."""
+    clip = ctx.path("clip.mp4")
+    before = ctx.path("before.mp4")
+    after = ctx.path("after.mp4")
+    ctx.script("cut.py", FIX / "life.mp4", "--start", "0", "--duration", "1.5", "--accurate",
+               "--preset", "veryfast", "-o", clip)
+    ctx.script("loop.py", clip, "--times", "4", "--preset", "veryfast", "-o", before)
+    ctx.script("loop.py", clip, "--times", "4", "--crossfade", "0.4", "--preset", "veryfast", "-o", after)
+    ctx.note("%.1f s plain, %.1f s with the fade (each repeat is 0.4 s shorter)" % (duration(before), duration(after)))
     return before, after
 
 
@@ -1013,9 +1188,45 @@ def demo_greenscreen(ctx):
     ctx.script("background.py", "--duration", "4", "--width", "960", "--height", "540",
                "--gradient", "0xff6a00:0x0057ff", "--angle", "45", "--fps", "25",
                "--preset", "veryfast", "-o", plate)
-    ctx.script("overlay.py", plate, "--video", before, "--chromakey", "0x00b140",
-               "--chromakey-similarity", "0.18", "--chromakey-blend", "0.05",
+    ctx.script("overlay.py", plate, "--video", before, "--chromakey", "0x50b64f",
+               "--chromakey-similarity", "0.1", "--chromakey-blend", "0.05",
                "--position", "center", "--scale", "960", "--preset", "veryfast", "-o", after)
+    return before, after
+
+
+def _require_verified(doc, what):
+    """Fail the build when a tool's --json result says verified: false (the run itself exited 0).
+    The docs recorder (_DryCtx) runs nothing and returns "", so there it checks nothing and the
+    builder goes on recording the commands that follow."""
+    if not doc:
+        return
+    result = json.loads(doc)
+    if not result.get("verified"):
+        raise BuildError("%s did not verify: %s" % (what, [s for s in result.get("verification") or []
+                                                           if not s.get("ok")]))
+
+
+def demo_alpha_layer(ctx):
+    """The alpha path: background.py --transparent makes an empty canvas, graphics.py --keep-alpha
+    renders a lower third on it as a layer with its own alpha (QuickTime Animation: an RLE line that
+    stays small for a mostly transparent picture), and overlay.py puts that layer over the footage."""
+    before = FIX / "motion.mp4"
+    canvas = ctx.path("canvas.mov")
+    layer = ctx.path("layer.mov")
+    after = ctx.path("after.mp4")
+    # a run whose alpha step failed exits 0 (verified: false), so each verdict is read and a layer
+    # that did not verify fails the build, as demo_color_legalize does
+    doc = ctx.script("background.py", "--transparent", "--alpha-codec", "qtrle", "--duration", "6", "--width", "1280",
+                     "--height", "720", "--fps", "30", "-o", canvas, "--json", capture=True)
+    ctx.expect(canvas, "background.py --transparent")
+    _require_verified(doc, "background.py --transparent")
+    doc = ctx.script("graphics.py", canvas, "--template", "lower-third", "--name", "Ada Lovelace",
+                     "--title", "Analytical Engine", "--start", "0.5", "--end", "5.5", "--keep-alpha",
+                     "--alpha-codec", "qtrle", "-o", layer, "--json", capture=True)
+    ctx.expect(layer, "graphics.py --keep-alpha")
+    _require_verified(doc, "graphics.py --keep-alpha")
+    ctx.script("overlay.py", before, "--video", layer, "--position", "0,0", "--margin", "0",
+               "--preset", "veryfast", "-o", after)
     return before, after
 
 
@@ -1044,6 +1255,38 @@ def demo_color_correct(ctx):
     ctx.script("color.py", before, "--correct", "--exposure", "0.25", "--contrast", "1.25",
                "--saturation", "1.3", "--temperature", "7000", "--gamma", "1.1",
                "--preset", "veryfast", "-o", after)
+    return before, after
+
+
+def _waveform_over_picture(src, dst):
+    """The picture (top) over its luma waveform with the digital-scale graticule (bottom): the
+    16/235 legal limits are where the graticule lines sit, so a level past them is visible."""
+    ffmpeg("-i", str(src), "-filter_complex",
+           "[0:v]split[p][w];[p]scale=1280:360,setsar=1[top];"
+           "[w]waveform=graticule=green:flags=numbers:scale=digital:filter=lowpass,scale=1280:360,setsar=1[bot];"
+           "[top][bot]vstack,format=yuv420p", "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", str(dst))
+
+
+def demo_color_legalize(ctx):
+    # a grade that runs hot: luma stretched past 235 and below 16, chroma past 240
+    hot = ctx.path("hot.mp4")
+    ffmpeg("-i", str(FIX / "motion.mp4"), "-t", "4", "-an", "-vf",
+           "lutyuv=y='(val-16)*1.18+4':u='128+(val-128)*1.3':v='128+(val-128)*1.3'",
+           "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-pix_fmt", "yuv420p", str(hot))
+    legal = ctx.path("legal.mp4")
+    # --quality 8: at the default 18, x264's error around the clamped chroma of this saturated
+    # pattern left 1.4 % of one frame out of range, past the 1 % the legal_levels step allows. A
+    # run whose own check failed exits 0 (verified: false), so the demo reads the verdict and fails
+    # the build rather than publish a preview of a file that did not verify.
+    doc = ctx.script("color.py", hot, "--correct", "--legalize", "bt709", "--quality", "8", "--preset", "veryfast",
+                     "-o", legal, "--json", capture=True)
+    ctx.expect(legal, "color.py --legalize")
+    if not json.loads(doc).get("verified"):
+        raise BuildError("color.py --legalize did not verify: %s" % [s for s in json.loads(doc).get("verification") or []
+                                                                     if s.get("step") == "legal_levels"])
+    before, after = ctx.path("before.mp4"), ctx.path("after.mp4")
+    _waveform_over_picture(hot, before)
+    _waveform_over_picture(legal, after)
     return before, after
 
 
@@ -1188,6 +1431,21 @@ def demo_captions_multitrack(ctx):
     return before, after
 
 
+def demo_cut_waveform(ctx):
+    source = ctx.path("source.wav")
+    edited = ctx.path("trimmed.wav")
+    ffmpeg("-f", "lavfi", "-i",
+           r"aevalsrc=0.8*sin(2*PI*230*t)*if(lt(t\,2)\,0.2\,1):s=48000:d=4", str(source))
+    ctx.script("cut.py", source, "--start", "2", "--accurate", "-o", edited)
+    for name, track, time in (("before", source, "2"), ("after", edited, "0")):
+        still = ctx.path(name + ".png")
+        ctx.script("waveform.py", track, "--at", time, "--window", "2", "--width", "960",
+                   "--height", "288", "-o", still)
+        ffmpeg("-loop", "1", "-t", "3", "-i", str(still), "-vf", "format=yuv420p", "-r", "10",
+               "-c:v", "libx264", "-preset", "veryfast", "-crf", "24", str(ctx.path(name + ".mp4")))
+    return ctx.path("before.mp4"), ctx.path("after.mp4")
+
+
 def demo_audiogram(ctx):
     """The same track as the waveform demo, this time over a still plate with the episode title
     and burnt-in captions -- one render.py --template audiogram call. The picture is generated by
@@ -1266,12 +1524,15 @@ def demo_scenes_highlights(ctx):
     edl = ctx.path("picks.txt")
     after = ctx.path("after.mp4")
     ctx.script("scenes.py", before, "--highlights", "2", "--min-scene", "1", "--edl", edl)
-    segments = "0.00-1.50,4.00-5.50"
-    if edl.exists():
-        picked = [line.strip() for line in edl.read_text(encoding="utf-8").split() if line.strip()]
-        if picked:
-            segments = ",".join(picked)
-            ctx.note("%d highlight ranges: %s" % (len(picked), segments))
+    segments = SCENES_GALLERY_SEGMENTS
+    if not ctx.dry:
+        # the cut list is the one scenes.py wrote: the gallery printed a placeholder list while
+        # the build cut the measured one (#467 A243), and a missing EDL fell back to it silently
+        picked = [line.strip() for line in edl.read_text(encoding="utf-8").split()
+                  if line.strip()] if edl.exists() else []
+        segments = measured(",".join(picked), SCENES_GALLERY_SEGMENTS, "scenes.py --edl's ranges",
+                            None, "SCENES_GALLERY_SEGMENTS")
+        ctx.note("%d highlight ranges: %s" % (len(picked), segments))
     ctx.script("cut.py", before, "--segments", segments, "--accurate", "--preset", "veryfast",
                "-o", after)
     return before, after
@@ -1401,16 +1662,37 @@ def demo_filler_korean(ctx):
     return before, after
 
 
+def make_offcentre_motion(path):
+    ffmpeg("-f", "lavfi", "-i", "color=c=0x101014:s=960x540", "-f", "lavfi",
+           "-i", "color=c=0xff5533:s=90x90", "-filter_complex",
+           "[0:v][1:v]overlay=x='740+40*sin(2*PI*0.4*t)':y=225", "-t", "4",
+           "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p",
+           str(path))
+
+
+def demo_fit_crop_check(ctx):
+    source = ctx.path("offcentre.mp4")
+    make_offcentre_motion(source)
+    before, after = ctx.path("centre.mp4"), ctx.path("after.mp4")
+    options = ("--aspect", "9:16", "--fit", "crop", "--preset", "veryfast", "--json")
+    centre = ctx.script("fit.py", source, *options, "-o", before, capture=True)
+    right = ctx.script("fit.py", source, *options, "--crop-x", "1", "-o", after, capture=True)
+    if not ctx.dry:
+        result = json.loads(centre)
+        warnings = result.get("diagnostics", {}).get("warnings", [])
+        if not any(w["code"] == "crop_content_off_centre" for w in warnings):
+            raise BuildError("fit.py did not warn about motion outside the centre crop")
+        if json.loads(right).get("crop_check", {}).get("verdict") != "ok":
+            raise BuildError("the right-anchored crop did not keep the moving block")
+    return before, after
+
+
 def demo_motion_centre(ctx):
     """cropdetect.py --motion-centre reports where the motion sits per second; it never picks a
     reframe. Left is a naive centre crop, which clips the moving subject sitting off to one
     side; right is a crop.py window placed on the measured centroid instead."""
     before = ctx.path("offcentre.mp4")
-    ffmpeg("-f", "lavfi", "-i", "color=c=0x101014:s=960x540", "-f", "lavfi",
-           "-i", "color=c=0xff5533:s=90x90", "-filter_complex",
-           "[0:v][1:v]overlay=x='740+40*sin(2*PI*0.4*t)':y=225", "-t", "4",
-           "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p",
-           str(before))
+    make_offcentre_motion(before)
     out = ctx.script("cropdetect.py", before, "--motion-centre", "--json", capture=True)
     # Matches this fixture's own measured centroid (deterministic -- verified across reruns) so
     # _DryCtx's doc-generation pass (which never actually runs cropdetect.py) records the same
@@ -1509,11 +1791,23 @@ _ROWS = [
     ("reframe_crop", PICTURE, "16:9 to 9:16 by cropping",
      "The vertical frame is cut out of the centre of the wide one -- full height, sides lost.",
      demo_reframe_crop, "video", None),
+    ("fit_crop_check", PICTURE, "Check a vertical crop for lost motion",
+     "The centre crop reports crop_content_off_centre and suggests a shift right. The crop with --crop-x 1 keeps the moving block and reports crop_check.verdict: ok.",
+     demo_fit_crop_check, "video", None, ("CENTRE CROP", "RIGHT-ANCHORED CROP")),
+    ("reframe_talk", PICTURE, "A talking head made vertical (AI-generated footage)",
+     "The 9:16 frame is placed on the speaker with --crop-x 0.27 instead of the centre, where it would cut her face in half. The source is AI-generated footage, not a real person.",
+     demo_reframe_talk, "video", None),
+    ("filler_en", AUDIO, "Filler words cut from real speech (AI-generated footage)",
+     "\"Hey, er, hello there. Well, um, good morning.\" Right is silence.py --filler: the er and the um are gone and the sentence plays straight through. The source is AI-generated footage, not a real person.",
+     demo_filler_en, "video", None, ("BEFORE", "--FILLER")),
+    ("pauses_en", AUDIO, "Pauses tightened, more room left after a sentence (AI-generated footage)",
+     "\"Hey, er, hello there. Well, um, good morning. Hope you're having a good day.\" Right is silence.py with --sentence-min-silence and --sentence-margin-tail: the 1.5 s pauses after each sentence shrink to 0.4 s (0.3 s kept after the sentence, 0.1 s before the next), a pause inside a sentence would keep 0.15 s. The source is AI-generated footage, not a real person.",
+     demo_pauses_en, "video", None, ("BEFORE", "TIGHTENED")),
     ("reframe_pad", PICTURE, "16:9 to 9:16 by padding",
      "Nothing is lost: the wide frame is kept whole and the gap above and below is filled with a blurred copy.",
      demo_reframe_pad, "video", None),
     ("speed_up", PICTURE, "Speed change to hit a duration",
-     "An 8 s clip retimed to land exactly on 4 s; audio is pitch-corrected rather than chipmunked.",
+     "An 8 s clip retimed to 4 s with pitch-corrected audio. The JSON result reports large_speed_change with a factor of 2.",
      demo_speed_up, "video", None),
     ("reverse", PICTURE, "Reverse",
      "The life pattern runs backwards -- cells un-die; the audio is reversed with it.",
@@ -1533,11 +1827,15 @@ _ROWS = [
      "Two showwavespic plots: the quiet input on the left, the same programme brought up to broadcast level on the right without clipping.",
      demo_loudness, "wave", None),
     ("downmix_51", AUDIO, "5.1 to stereo downmix",
-     "Six discrete tones folded into two channels at the standard coefficients -- the centre and LFE are still audible.",
+     "Six discrete tones folded into two channels with the ITU-R BS.775 weights -- the centre and surrounds are still audible, the LFE is dropped, and nothing clips.",
      demo_downmix_51, "wave", None),
     ("bgm_ducking", AUDIO, "Music bed with ducking",
      "The bed drops by 12 dB whenever the speech-like track is active and comes back up in the pauses.",
      demo_bgm_ducking, "wave", None),
+    ("tempo_exact_length", AUDIO, "Faster at the same pitch, to an exact length",
+     "The bed plays 1.25x faster without its pitch moving, resampled to 44.1 kHz, and is cut at sample 176400 (4 s): "
+     "the right-hand plot holds more of the bed's pulses in half the time. The result's length_samples step counts the written samples.",
+     demo_tempo_exact_length, "wave", None),
 
     ("export_reels", DELIVERY, "Reels export, then checked",
      "One command produces the 1080x1920 deliverable; check.py then reports the spec row by row and exits non-zero on a FAIL.",
@@ -1564,6 +1862,12 @@ _ROWS = [
     ("cut_accurate", PICTURE, "Lossless cut vs. accurate cut",
      "Both sides asked for the same 2.05 s start. The stream copy could only snap to the nearest keyframe, so its first frame is from earlier in the clip; --accurate re-encodes and starts on the frame that was asked for.",
      demo_cut_accurate, "video", None, ("LOSSLESS", "--ACCURATE")),
+    ("cut_remove", PICTURE, "Cut out a range, keep the rest",
+     "cut.py --remove 2-4 drops two seconds from the middle and joins what is left: the 'after' side jumps from 2 s to 4 s of the source and finishes two seconds early.",
+     demo_cut_remove, "video", None, ("SOURCE", "--REMOVE 2-4")),
+    ("cut_smart", PICTURE, "Frame-exact cut, re-encoding only the ends",
+     "cut.py --smart cuts 1.3-6.6 s frame-exactly but re-encodes only 1.3-2 s and 6-6.6 s, matched to the source's H.264 parameters; the whole GOPs between are the source's own packets, checked against it before the file is written. The build fails unless the result is a verified smart cut.",
+     demo_cut_smart, "video", None, ("SOURCE", "--SMART 1.3-6.6")),
     ("cut_edit_list", PICTURE, "Lossless cut that starts where asked",
      "Both sides are stream copies of the same 2.05 s request. The default shifts the copy's timestamps to zero, so the keyframe's pre-roll plays first (start_snapped: true); --edit-list keeps the MP4 edit list that hides it, so the picture starts at 2.05 s (start_snapped: false, stored_preroll_seconds says how much is hidden). A player that ignores edit lists shows the pre-roll.",
      demo_cut_edit_list, "video", None, ("DEFAULT COPY", "--EDIT-LIST")),
@@ -1583,8 +1887,11 @@ _ROWS = [
      "The clip stops dead at 2 s for a beat and a half while the title card sits over it, then carries on -- everything after the freeze is pushed later, nothing is lost.",
      demo_freeze_hold, "video", "latin"),
     ("loop_times", PICTURE, "Loop a short clip",
-     "A 1.5 s clip repeated four times back to back. The seam is not smoothed: a clip that does not already loop cleanly shows its cut, which is a judgement about the material, not a flag.",
+     "A 1.5 s clip repeated four times back to back. The seam is not smoothed: a clip that does not already loop cleanly shows its cut (--crossfade, below, fades it).",
      demo_loop_times, "video", None),
+    ("loop_crossfade", PICTURE, "A seamless loop",
+     "The same clip looped four times, plain (left) and with loop.py --crossfade 0.4 (right): the plain loop jumps back at every seam, the crossfaded one fades the clip's last 0.4 s into its first, so each repeat runs on into the next.",
+     demo_loop_crossfade, "video", None),
     ("insert_still", PICTURE, "A still card dropped into the timeline",
      "insert.py turns one PNG into a 2 s clip with a slow zoom and pan, and join.py cross-fades it in between the two shots.",
      demo_insert_still, "video", None),
@@ -1618,6 +1925,9 @@ _ROWS = [
     ("greenscreen", PICTURE, "Green screen onto a generated background",
      "background.py draws the gradient plate from nothing (there is no input file), then overlay.py keys the chroma green out of the subject and composites it on top.",
      demo_greenscreen, "video", None),
+    ("alpha_layer", PICTURE, "A graphic rendered as its own alpha layer",
+     "background.py --transparent makes an empty canvas, graphics.py --keep-alpha draws a lower third on it and writes it with its alpha (QuickTime Animation here; ProRes 4444 by default), checked frame by frame, and overlay.py lays that one layer over the footage. The layer can go to an editor as it is: nothing but the graphic was ever in its picture.",
+     demo_alpha_layer, "video", None),
     ("overlay_place", PICTURE, "Pieces of one layer at their own times",
      "overlay.py --place lays two ranges of the fractal clip on the test pattern: its first 1.5 s at 0.5 s, its 4-5.5 s at 3.5 s. Between them the layer is hidden and the main picture is untouched -- one pass, no full-length mostly-transparent layer to render first.",
      demo_overlay_place, "video", None),
@@ -1627,6 +1937,9 @@ _ROWS = [
     ("color_correct", PICTURE, "Primary colour correction",
      "Typed values, not a look: exposure +0.25, contrast 1.25, saturation 1.3, white balance to 7000 K, gamma 1.1 -- each one a number the caller chose.",
      demo_color_correct, "video", None),
+    ("color_legalize", PICTURE, "Broadcast legal levels",
+     "A grade that runs hot, before and after color.py --legalize bt709: each half shows the picture over its luma waveform, whose green graticule marks the digital scale. The clamp acts before encoding, on the 4:2:0 picture the encoder receives (16-235 luma, 16-240 chroma); the encoder's error at the clamped edges can put a few decoded samples back out. The run then measures the encoded file (check.py --levels counts the same way), which passes with up to 1 % of a frame's luma or chroma samples out of range, and the build fails unless that check passes; --quality 8 keeps this pattern inside the allowance.",
+     demo_color_legalize, "video", None),
     ("grid_2x2", PICTURE, "2x2 comparison grid",
      "Four clips of different content in one frame, each letterboxed into its cell rather than stretched, with the source name burnt into the corner and only input 0's audio carried through.",
      demo_grid_2x2, "video", "latin"),
@@ -1643,6 +1956,9 @@ _ROWS = [
     ("waveform_render", AUDIO, "Audio rendered as a waveform video",
      "An audio-only file has nothing to show; showwaves draws the amplitude as it plays, and the rendered clip carries the same audio it is drawing.",
      demo_waveform_render, "video", None, ("AUDIO ONLY", "WAVEFORM")),
+    ("cut_waveform", AUDIO, "Inspect a cut on the source and edited waveforms",
+     "The source tone gets louder at 2 s. After trimming away the quiet opening, the same cut is at 0 s on the edited audio. Each waveform PNG marks the cut on its own timeline.",
+     demo_cut_waveform, "video", None, ("SOURCE", "TRIMMED")),
     ("audiogram", AUDIO, "Audio episode as a shareable audiogram",
      "The same track as the waveform demo, this time over a still plate with the episode title and burnt-in captions -- one waveform.py --image call (or render.py --template audiogram). The picture is generated by background.py: nothing was downloaded and no cover art was invented.",
      demo_audiogram, "video", "latin", ("AUDIO ONLY", "AUDIOGRAM")),
@@ -1664,6 +1980,9 @@ _ROWS = [
     ("scenes_shots", PROJECTS, "Shots labelled static / pan / motion",
      "scenes.py --shots measures an optical-flow proxy per detected shot and reports a label for each -- a measurement, not an edit. The strip shows the three shots in the fixture with the labels actually returned.",
      demo_scenes_shots, "video", None),
+    ("matroska_audio_cut", AUDIO, "An accurate cut to Matroska audio",
+     "The left waveform shows the source. The right shows the selected three seconds, verified as FLAC audio in a .mka file.",
+     demo_matroska_audio_cut, "wave", None, ("SOURCE", "MATROSKA AUDIO")),
     ("silence_speech_aware", AUDIO, "Speech-aware silence removal keeps the breaths",
      "A 0.25 s breath sits inside a sentence and a 1 s pause sits between sentences. Left uses a --min-silence low enough to catch the breath too, so plain detection cuts both; right is --speech-aware at the ordinary --min-silence -- its finer 0.12 s floor still measures the breath, but the breath is shorter than --min-silence so it is kept, and only the real sentence-boundary pause is cut.",
      demo_silence_speech_aware, "wave", None, ("--MIN-SILENCE 0.2 (cuts the breath)", "--SPEECH-AWARE (breath kept)")),
@@ -1699,8 +2018,23 @@ INSPECTION = [
     ("check.py --content", "python3 scripts/check.py final.mp4 --platform youtube --content",
      "adds content rows to the platform check: black frames, frozen frames, the share of "
      "silence, and short dropouts (digital silence for 20 ms to 1 s with sound on both sides, "
-     "the mark of lost audio at a join). The dropouts row lists the first five gaps' times "
-     "and lengths; a row that does not pass names a fix."),
+     "the mark of lost audio at a join), single-frame flashes (one frame unlike both of its "
+     "neighbours) and a first frame of one flat colour. The dropouts and flashes rows list the "
+     "first five times; a row that does not pass names a fix."),
+    ("check.py --levels", "python3 scripts/check.py spot.mxf --platform broadcast --levels ebu-r103",
+     "counts the luma and chroma samples outside the legal range in every frame (bt709 16-235 / "
+     "16-240, or EBU R 103's -1..103 % luma) and adds a legal levels row with the worst frame's time "
+     "and min/max Y/U/V; the JSON has the shares per window. color.py --legalize clamps after the "
+     "4:2:0 conversion and measures the file it wrote the same way -- a change no preview would show, "
+     "which is why it is a number here and not a GIF."),
+    ("check.py --expect-changed", "python3 scripts/check.py new.mp4 --platform custom --compare old.mp4 --expect-changed 12-18",
+     "after a small re-render, says whether anything changed outside the span the edit was meant "
+     "to touch: both pictures are subtracted frame by frame on a 32x18 grid, and a change_scope row "
+     "FAILs with the time and place of a change nobody declared, WARNs when the declared span did "
+     "not change, and FAILs when the two files could not be compared. A 200x60 box on a 1080p "
+     "frame leaves the whole-frame SSIM above 0.99; this row finds it. --expect-audio-changed 12-18 "
+     "does the same for the sound: 0.1 s windows of the difference of the two decoded tracks, an "
+     "audio_change_scope row, and an untouched AAC re-encode at 64 kbps or more is not a change."),
     ("report.py", "python3 scripts/report.py --before raw.mov --after final.mp4 -o report.html",
      "a single self-contained HTML page: before/after contact sheets, loudness, the platform "
      "check table and the exact commands. It is a file to open, not a picture to embed here."),
@@ -1710,9 +2044,14 @@ INSPECTION = [
 # --------------------------------------------------------------------------- docs
 DOC_HEADER = """# Demo gallery
 
-Every clip on this page was generated from nothing: ffmpeg's own synthetic sources make the
-footage, and each "after" is produced by running one of this repo's scripts on it. Rebuild the
-whole page's material with:
+For a complete edit of spoken footage, follow the
+[subtitled Reels walkthrough](../examples/reels-walkthrough.md).
+
+The pictures on this page come from `demos/footage/`: clips AI-generated with Google Veo (the people
+and places in them do not exist) and a few shot on a phone. The sound is synthetic, so every pause
+and level a demo measures is a fact of the build; a few demos (HDR10, a panorama, a frame sequence)
+use a synthetic picture too. `reframe_talk`, `filler_en` and `pauses_en` use AI-generated speech. Each "after" is produced by running one of this
+repo's scripts on its source. Rebuild the whole page's material with:
 
 ```bash
 python3 demos/build.py            # or: npm run demo
@@ -1768,15 +2107,23 @@ def write_docs(path=ROOT / "docs" / "demos.md"):
 class _DryCtx(Ctx):
     """Records what a builder would run without running any of it."""
 
+    dry = True
+
     def script(self, tool, *args, capture=False):
         self.commands.append(" ".join(["python3", "scripts/" + tool] + [_short(a) for a in args]))
         return ""
+
+    def expect(self, path, what):
+        pass  # nothing ran, so nothing was written: keep recording the commands that follow
 
 
 def _commands_for(name):
     """Replay a demo's builder against a recorder, so the docs print the exact command the
     build runs rather than a hand-copied approximation of it."""
     ctx = _DryCtx(name, verbose=False)
+    # a builder that writes a side file (an SRT, a cue list) before its command needs the folder:
+    # without it the replay stopped there and the page printed "..." for the commands
+    OUT.mkdir(parents=True, exist_ok=True)
     global ffmpeg, duration
     real_ffmpeg, real_duration = ffmpeg, duration
     ffmpeg, duration = (lambda *a: None), (lambda p: 0.0)

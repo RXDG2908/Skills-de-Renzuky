@@ -4,18 +4,26 @@
     python3 tests/test_analysis.py       # this group alone
     python3 tests/test_all.py            # every group
 """
+import collections
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
+import types
 import unittest
+import unittest.mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _fixtures import MediaFixtures, OUT, SCRIPTS, TONES, _is_faststart, _no_fontconfig, png_size, script, sh  # noqa: E402
+from _fixtures import MediaFixtures, OUT, SCRIPTS, TONES, _is_faststart, _no_fontconfig, png_size, sar_clip, script, sh, tiny_clip  # noqa: E402
+from _fixtures import make_tones_take, legal_range_clip  # noqa: E402
 from _common import default_font_file, font_for_script, probe  # noqa: E402
+import importlib  # noqa: E402
+content_probe = importlib.import_module("_common.probe")  # the module: `_common.probe` is also a function
+import check as check_module  # noqa: E402
 
 
 class AnalysisTests(MediaFixtures):
@@ -36,9 +44,79 @@ class AnalysisTests(MediaFixtures):
         compact = script("probe.py", self.src, "--compact").stdout
         self.assertIn("1280x720", compact)
 
+    def test_probe_reports_the_start_timecode(self):
+        """probe's `timecode` (nle-bridge's source timecode): the first well-formed `timecode` tag
+        from the video stream, a tmcd data stream, then the container; `drop_frame` is the `;`."""
+        cases = [("tc.mov", "25", "01:00:00:00", False), ("tc.mp4", "25", "01:00:00:00", False),
+                 ("tc_df.mov", "30000/1001", "01:00:00;00", True)]
+        for name, rate, tc, drop in cases:
+            out = OUT / name
+            sh("ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc=d=1:s=160x90:r={rate}", "-timecode", tc, out)
+            data = json.loads(script("probe.py", out, "--json").stdout)
+            self.assertEqual(data["timecode"]["value"], tc, name)
+            self.assertIs(data["timecode"]["drop_frame"], drop, name)
+            self.assertRegex(data["timecode"]["source"], r"^(stream:\d+|format)$", name)
+        data = json.loads(script("probe.py", self.src, "--json").stdout)
+        self.assertEqual(data["timecode"], {"value": None, "drop_frame": None, "source": None})
+        pick = content_probe.start_timecode
+        tmcd = {"index": 2, "codec_type": "data", "codec_tag_string": "tmcd", "tags": {"timecode": "10:00:00:00"}}
+        self.assertEqual(pick([tmcd], {"tags": {"timecode": "00:00:00:00"}}, {"index": 0}),
+                         {"value": "10:00:00:00", "drop_frame": False, "source": "stream:2"})
+        self.assertEqual(pick([], {"tags": {"TIMECODE": "01:00:00.00"}}, {"index": 0, "tags": {"timecode": "not a tc"}}),
+                         {"value": "01:00:00.00", "drop_frame": True, "source": "format"}, "a malformed tag is skipped")
+        self.assertEqual(pick([], {"tags": {"timecode": "02:00:00:00"}}, {"index": 0, "tags": {"timecode": "01:99:99:00"}})["source"],
+                         "format", "minutes and seconds above 59 are not a timecode")
+        # #427 review: a frames field the picture's rate cannot reach is skipped, and a tmcd
+        # track's valid tag is used instead of reading the file as having no timecode
+        v25 = {"index": 0, "r_frame_rate": "25/1", "tags": {"timecode": "01:00:00:29"}}
+        tmcd1 = {"index": 2, "codec_type": "data", "codec_tag_string": "tmcd", "tags": {"timecode": "01:00:00:00"}}
+        self.assertEqual(pick([tmcd1], {}, v25)["value"], "01:00:00:00")
+        self.assertIsNone(pick([], {}, v25)["value"])
+        self.assertEqual(pick([], {}, dict(v25, r_frame_rate="30000/1001"))["value"], "01:00:00:29")
+        # the rate probe()'s fps uses: avg_frame_rate first (25 here, though r_frame_rate says 50)
+        self.assertEqual(pick([tmcd1], {}, dict(v25, avg_frame_rate="25/1", r_frame_rate="50/1"))["value"], "01:00:00:00")
+
     def test_probe_accepts_common_flags(self):
         out = script("probe.py", self.src, "--json", "--field", "duration").stdout.strip()
         self.assertClose(float(out), 12.0, 0.1)
+
+    def test_probe_field_prints_json_not_python(self):
+        """Audit A123 (class: a value printed for a caller is Python's repr): --field printed
+        True, None and {'codec': ...}, which no caller can parse, with or without --json."""
+        self.assertEqual(script("probe.py", self.src, "--field", "video.hdr").stdout.strip(), "false")
+        audio = json.loads(script("probe.py", self.src, "--field", "audio").stdout)
+        self.assertIsInstance(audio, dict)
+        self.assertEqual(script("probe.py", self.src, "--field", "video.codec").stdout.strip(), "h264")
+        self.assertEqual(script("probe.py", self.src, "--field", "nothing.here").stdout.strip(), "")
+        for field, value in (("video.codec", "h264"), ("nothing.here", None), ("video.hdr", False)):
+            with self.subTest(field=field):
+                self.assertEqual(json.loads(script("probe.py", self.src, "--json", "--field", field).stdout), value)
+
+    def test_json_brief_alone_prints_the_json_document(self):
+        """Review of #521: --json-brief implies --json (apply_common set STATE.json), but the tools
+        that branch on args.json read only --json, so `probe --json-brief --field video.codec`
+        printed a bare h264 and a missing field an empty line. The sweep of that class: check
+        printed its text table, report a document and then a bare path, verify its Markdown
+        report and no document, cropdetect and silence --list a bare document with no status.
+        apply_common now sets args.json to the effective mode."""
+        for field, value in (("video.codec", "h264"), ("nothing.here", None)):
+            with self.subTest(field=field):
+                out = script("probe.py", self.src, "--json-brief", "--field", field).stdout
+                self.assertEqual(json.loads(out), value, repr(out))
+        # check fails the unnormalised tone (loudness, true peak): its failure document is the test
+        runs = {"check": (("check.py", self.src, "--platform", "youtube"), "failed"),
+                "cropdetect": (("cropdetect.py", self.src, "--samples", "2"), "completed"),
+                "silence --list": (("silence.py", self.src, "--list"), "completed"),
+                "report": (("report.py", "--after", self.src, "--no-sheets", "-o", OUT / "json_brief_report.html"), "completed"),
+                "verify": (("verify.py", self.src, "--quick"), "completed")}
+        for label, (argv, status) in runs.items():
+            with self.subTest(tool=label):
+                out = script(*argv, "--json-brief", expect_fail=status == "failed").stdout
+                try:
+                    doc = json.loads(out)
+                except ValueError:
+                    self.fail(f"{label} --json-brief printed no JSON document: {out[:200]!r}")
+                self.assertEqual(doc.get("status"), status, out[:300])
 
     def test_probe_missing_file_fails(self):
         proc = script("probe.py", OUT / "nope.mp4", expect_fail=True)
@@ -56,6 +134,23 @@ class AnalysisTests(MediaFixtures):
         self.assertEqual(result["crop"]["width"], 640)
         self.assertLess(result["crop"]["height"], 480)
         self.assertGreater(result["crop"]["y"], 0)
+
+    def test_cropdetect_limit_1_is_the_top_of_its_range(self):
+        """Audit A164: FFmpeg's cropdetect reads a limit of 1 or more as a pixel code, so --limit 1,
+        the top of the documented 0..1 range, was code 1 (nearly nothing black) while 0.999 is
+        nearly everything. It is now written as the top code of the source's bit depth."""
+        bars = OUT / "cropdetect_limit_bars.mp4"
+        sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi",
+           "-i", "color=c=gray:s=100x50:d=1:r=10,pad=160:90:30:20:black", "-pix_fmt", "yuv420p", bars)
+
+        def run(*extra):
+            return json.loads(script("cropdetect.py", bars, "--samples", "1", *extra, "--json").stdout)
+        default = run()["crop"]
+        self.assertIsNotNone(default, "the fixture has bars to find at the default limit")
+        # 0.999 counts nearly every pixel as black, so cropdetect reports nothing; code 1 counted
+        # almost none and reported a frame-sized crop
+        self.assertEqual(run("--limit", "1")["crop"], run("--limit", "0.999")["crop"])
+        self.assertNotEqual(run("--limit", "1")["crop"], run("--limit", "0")["crop"])
 
     def test_cropdetect_reports_the_displayed_frame_of_a_rotated_source(self):
         """cropdetect runs after ffmpeg applies rotation. The stored 1280x720 phone file is
@@ -168,6 +263,20 @@ class AnalysisTests(MediaFixtures):
         self.assertAlmostEqual(data["offset_seconds"], 0.0, delta=5e-4)
         self.assertEqual(data["meaning"], "second starts together with the reference")
 
+    def test_a_late_sound_is_measured_and_placed_on_its_files_clock(self):
+        """#409: decode_pcm_mono did not pad a sound that starts after its file's start, so a take
+        whose clock starts 1.0 s into the reference and whose sound starts 0.3 s after its picture
+        measured +1.3 s (sample 0 taken for the file's 0), and --replace-audio placed the sound that
+        far off. The offset is between the files' clocks, and the written sound keeps it."""
+        ref = make_tones_take(OUT / "sync_clock_ref.mp4", dur=8)
+        take = make_tones_take(OUT / "sync_clock_take.mp4", start=1.0, audio_late=0.3, dur=7)
+        data = json.loads(script("sync.py", ref, take, "--json").stdout)
+        self.assertAlmostEqual(data["offset_seconds"], 1.0, delta=0.01, msg=data)
+        out = OUT / "sync_clock_replaced.mp4"
+        script("sync.py", ref, take, "--replace-audio", "-o", out)
+        again = json.loads(script("sync.py", ref, out, "--json").stdout)
+        self.assertAlmostEqual(again["offset_seconds"], 0.0, delta=0.01, msg=again)
+
     def test_sync_replace_audio_stream_copy_writes_faststart_mp4(self):
         """Same shape as #275/#277: --replace-audio stream-copies the reference's video with
         -c:v copy while only the audio is rebuilt, and must write -movflags +faststart on the
@@ -177,21 +286,62 @@ class AnalysisTests(MediaFixtures):
         self.assertEqual(probe(str(out))["video"]["codec"], "h264", "video stream copied")
         self.assertTrue(_is_faststart(out), "sync.py --replace-audio must write +faststart")
 
-    def test_sync_trim_second_stream_copy_writes_faststart_mp4(self):
-        """Same shape as #275/#277, the other stream-copy spot in sync.py: --trim-second's
-        head-trim path (`-c copy`) when the second file has video and started earlier."""
-        early_video = OUT / "early_video.mp4"
-        sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
-           "-f", "lavfi", "-i", "color=c=black:s=1280x720:r=30:d=1.5",
-           "-f", "lavfi", "-i", "aevalsrc=0:s=48000:d=1.5",
-           "-i", self.src, "-filter_complex",
-           "[0:v][2:v]concat=n=2:v=1:a=0[v];[1:a][2:a]concat=n=2:v=0:a=1[a]",
-           "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-preset", "veryfast", "-c:a", "aac",
-           str(early_video))
+    def test_sync_trim_second_of_a_video_lands_on_the_reference_and_is_faststart(self):
+        """--trim-second stream-copied a second camera that started earlier: the copy began at the
+        keyframe before the trim point and -avoid_negative_ts make_zero showed the frames from it,
+        so a 1 s GOP came out 0.2 s early (a 5 s GOP: nothing trimmed) and was reported as synced.
+        A picture is re-encoded from the frame itself; the written file re-measures at 0, and the
+        MP4 is still faststart (#275/#277)."""
+        ref = make_tones_take(OUT / "sync_trim_ref.mp4", start=1.2, dur=6)
+        take = make_tones_take(OUT / "sync_trim_take_tmp.mp4", start=0.0, dur=7.2)
+        early_video = OUT / "sync_trim_take_g30.mp4"
+        sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", take, "-c:v", "libx264", "-preset", "veryfast",
+           "-g", "30", "-keyint_min", "30", "-sc_threshold", "0", "-c:a", "copy", early_video)
         out = OUT / "sync_trim_second_faststart.mp4"
-        script("sync.py", self.src, early_video, "--trim-second", "-o", out)
-        self.assertEqual(probe(str(out))["video"]["codec"], "h264", "video stream copied")
-        self.assertTrue(_is_faststart(out), "sync.py --trim-second's stream-copy branch must write +faststart")
+        data = json.loads(script("sync.py", ref, early_video, "--trim-second", "-o", out, "--json").stdout)
+        self.assertAlmostEqual(data["offset_seconds"], -1.2, delta=0.01, msg=data)
+        self.assertEqual(probe(str(out))["video"]["codec"], "h264")
+        self.assertTrue(_is_faststart(out), "sync.py --trim-second must write +faststart")
+        again = json.loads(script("sync.py", ref, out, "--json").stdout)
+        self.assertAlmostEqual(again["offset_seconds"], 0.0, delta=0.01, msg=again)
+        self.assertLess(abs(probe(str(out))["duration"] - 6.0), 0.05, "1.2 s of head trimmed off 7.2 s")
+
+    def test_sync_trim_second_seeks_early_and_drops_the_margin_on_the_output_side(self):
+        """--trim-second re-encoded the picture from an input -ss straight to the trim point. The
+        MP4 demuxer seeks over raw decode times, so on a B-frame HEVC camera a seek just before a
+        keyframe (its dts 0.1 s before its pts) can land on that keyframe and lose the frames
+        before it (cut.py's --accurate did, -ss 9.9 began at 10.0). It now seeks SEEK_MARGIN
+        early and drops the margin on the output side, as cut.py does: every frame from the trim
+        point is there, the sound still lands on the reference, and the start timecode is the
+        first kept frame's."""
+        from _common.decision import SEEK_MARGIN
+        ref = make_tones_take(OUT / "sync_seek_ref.mp4", start=3.92, dur=3)
+        take = make_tones_take(OUT / "sync_seek_take_tmp.mp4", start=0.0, dur=7)
+        cam = OUT / "sync_seek_cam.mov"
+        sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=7",
+           "-i", take, "-map", "0:v", "-map", "1:a", "-c:v", "libx265", "-preset", "ultrafast",
+           "-x265-params", "bframes=4:b-pyramid=1:keyint=60:min-keyint=60:scenecut=0:log-level=error",
+           "-tag:v", "hvc1", "-c:a", "copy", "-timecode", "10:00:00:00", cam)
+        out = OUT / "sync_seek_synced.mov"
+        data = json.loads(script("sync.py", ref, cam, "--trim-second", "-o", out, "--overwrite", "--json").stdout)
+        head = -data["offset_seconds"]
+        self.assertAlmostEqual(head, 3.92, delta=0.01, msg=data)
+        cmd = shlex.split(data["commands"][-1])
+        i = cmd.index("-i")
+        self.assertEqual(cmd[i - 2:i], ["-ss", f"{head - SEEK_MARGIN:.6f}"], cmd)
+        self.assertEqual(cmd[i + 2:i + 4], ["-ss", f"{SEEK_MARGIN:.6f}"], "the margin is dropped on the output side")
+        frames = sh("ffprobe", "-v", "error", "-count_frames", "-select_streams", "v:0", "-show_entries",
+                    "stream=nb_read_frames", "-of", "csv=p=0", out).stdout.strip()
+        # frames 118 (3.933 s) .. 209 (6.967 s): every frame from the trim point to the end.
+        # FFmpeg 8's ffprobe prints the stream's section twice in csv ("92\n\n92"): the first
+        # value is the stream's
+        self.assertEqual(int(frames.split()[0]), 210 - 118, frames)
+        got = probe(str(out))
+        self.assertLess(abs((got["video"]["start_time"] or 0.0) - (got["audio"]["start_time"] or 0.0)), 0.03, got)
+        again = json.loads(script("sync.py", ref, out, "--json").stdout)
+        self.assertAlmostEqual(again["offset_seconds"], 0.0, delta=0.01, msg=again)
+        tc = sh("ffprobe", "-v", "error", "-show_entries", "stream_tags=timecode", "-of", "csv=p=0", out).stdout.split()
+        self.assertEqual(sorted(set(tc)), ["10:00:03:28"])
 
     def test_sync_negative_offset_trim_second(self):
         early = OUT / "early.wav"
@@ -303,13 +453,656 @@ class AnalysisTests(MediaFixtures):
                "-f", "lavfi", "-i", tone + ",volume=enable='gte(t,2)':volume=0", "-t", "6",
                "-pix_fmt", "yuv420p", "-c:v", "libx264", "-c:a", "aac", mixed)
         r = self._rows(normal, "--content")
-        self.assertEqual([r[k]["status"] for k in ("black", "frozen", "silence", "dropouts")], ["PASS"] * 4, r)
+        self.assertEqual([r[k]["status"] for k in ("black", "frozen", "silence", "dropouts", "first frame", "flashes")],
+                         ["PASS"] * 6, r)
         self.assertEqual(self._rows(black, "--content")["black"]["status"], "FAIL")
         self.assertEqual(self._rows(frozen, "--content")["frozen"]["status"], "FAIL")
         self.assertEqual(self._rows(part, "--content")["frozen"]["status"], "WARN")
         self.assertEqual(self._rows(silent, "--content")["silence"]["status"], "FAIL")
         r = self._rows(mixed, "--content")
         self.assertEqual((r["black"]["status"], r["silence"]["status"]), ("WARN", "WARN"), r)
+
+    def test_check_content_flashes_and_first_frame_rows(self):
+        """2.23: one frame unlike both neighbours (which match each other) is a flashes WARN with its
+        time; a hard cut, a cut away and back after several frames, and moving footage are not. A
+        first frame of one flat colour (a black lead-in) is a first-frame WARN. Fast motion, where every
+        frame jumps as far as a flash does, is not a flash because its frames never return. Neither row FAILs:
+        a strobe or a fade from black can be the edit."""
+        tone = "sine=frequency=440:sample_rate=48000"
+        moving = "testsrc2=size=160x90:rate=10"
+        flash = self._content_clip("content_flash.mp4", moving + ",drawbox=t=fill:color=white:enable='eq(n,15)'", tone)
+        away = self._content_clip("content_cut_away.mp4", moving + ",drawbox=t=fill:color=red:enable='between(n,15,18)'", tone)
+        cut = self._content_clip("content_hard_cut.mp4", moving + ",drawbox=t=fill:color=navy:enable='gte(n,30)'", tone)
+        lead = self._content_clip("content_black_lead.mp4", moving + ",drawbox=t=fill:color=black:enable='lt(n,3)'", tone)
+        # every frame jumps as far as a flash does, but never comes back: the neighbour rule keeps it out
+        whip = self._content_clip("content_whip.mp4", moving + ",scroll=horizontal=0.13", tone)
+        r = self._rows(flash, "--content")
+        self.assertEqual(r["flashes"]["status"], "WARN", r["flashes"])
+        self.assertTrue(r["flashes"]["value"].startswith("1: 1.50s"), r["flashes"])
+        self.assertIn("join", r["flashes"]["fix"])
+        self.assertEqual((r["flashes"]["kind"], r["first frame"]["kind"]), ("judgement", "judgement"))
+        for clip in (away, cut, lead, whip):
+            self.assertEqual(self._rows(clip, "--content")["flashes"]["status"], "PASS", clip)
+        # a timestamp gap right after the flash: the rawvideo muxer's constant-rate padding repeated
+        # records there, which hid this flash and reported two false ones 9 frames later
+        gap = OUT / "content_flash_gap.mkv"
+        if not gap.exists():
+            sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+               moving + ":duration=6,drawbox=t=fill:color=white:enable='eq(n,20)',setpts='if(gt(N,20),PTS+1/TB,PTS)'",
+               "-fps_mode", "passthrough", "-c:v", "libx264", "-pix_fmt", "yuv420p", gap)
+        r = self._rows(gap, "--content")
+        self.assertTrue(r["flashes"]["value"].startswith("1: "), r["flashes"])
+        self.assertEqual(content_probe.detect_flashes(str(gap)), [20])
+        # the gap comes before this flash: its row time is its own presentation time (4.0 s), not 30 / 10 fps
+        late = OUT / "content_flash_after_gap.mkv"
+        if not late.exists():
+            sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+               moving + ":duration=6,drawbox=t=fill:color=white:enable='eq(n,30)',setpts='if(gt(N,20),PTS+1/TB,PTS)'",
+               "-fps_mode", "passthrough", "-c:v", "libx264", "-pix_fmt", "yuv420p", late)
+        self.assertEqual(self._rows(late, "--content")["flashes"]["value"], "1: 4.00s")
+        r = self._rows(lead, "--content")
+        self.assertEqual(r["first frame"]["status"], "WARN", r["first frame"])
+        self.assertEqual(self._rows(cut, "--content")["first frame"]["status"], "PASS")
+        self.assertNotIn("flashes", self._rows(flash))  # opt-in: the default row set is unchanged
+
+    def test_check_flash_times_on_the_look_timeline(self):
+        """The flashes row's times: a flash frame's own presentation time from the container start
+        when it is known, else index / rate plus the video's lead marked "~", else `frame N`."""
+        meta = {"start_time": 0.5}
+        pts = [0.5 + i / 10 for i in range(20)] + [4.0 + i / 10 for i in range(20)]  # a 1.5 s gap after frame 19
+        self.assertEqual(check_module.flash_times([5, 25], {"fps": 10.0}, meta, pts), "0.50s, 4.00s")
+        self.assertEqual(check_module.flash_times([15], {"fps": 30.0, "start_time": 0.7}, meta), "~0.70s")
+        self.assertEqual(check_module.flash_times([15, 16], {"fps": None}, meta), "frame 15, frame 16")
+        self.assertTrue(check_module.flash_times(list(range(7)), {"fps": 10.0}, meta, pts).endswith(" ..."))
+
+    def test_check_flash_pass_failure_is_unmeasured(self):
+        """A flash pass that fails is None (a WARN 'could not measure' row in check.py), never []
+        (which would read as PASS)."""
+        from unittest import mock
+        failed = subprocess.CompletedProcess([], 1, b"", b"Error while decoding stream")
+        clip = self._content_clip("content_normal.mp4", "testsrc2=size=160x90:rate=10", "sine=frequency=440:sample_rate=48000")
+        with mock.patch.object(content_probe, "run_analysis", lambda *a, **k: failed):
+            self.assertIsNone(content_probe.detect_flashes(str(clip)))
+
+    def test_presentation_times_refuse_a_packet_without_pts(self):
+        """One unreadable pts makes the whole list [] (the flashes row falls back to its "~" time)
+        rather than skipping that packet and shifting every later time onto the wrong frame."""
+        from unittest import mock
+        def fake(stdout):
+            return lambda *a, **k: subprocess.CompletedProcess([], 0, stdout, "")
+        with mock.patch.object(content_probe, "run", fake("0.2\n0.0\n0.1\n")):
+            self.assertEqual(content_probe.presentation_times("in.mp4", 0.0), [0.0, 0.1, 0.2])
+        with mock.patch.object(content_probe, "run", fake("0.0\nN/A\n0.2\n")):
+            self.assertEqual(content_probe.presentation_times("in.mp4", 0.0), [])
+
+    def test_content_passes_skip_cover_art(self):
+        """Every --content decode selects V:0 (attached pictures excluded, as probe does), so cover
+        art ahead of the playable video is never what the black, frozen, flash or first-frame rows
+        measure."""
+        from unittest import mock
+        seen = []
+        def fake(cmd, *a, **k):
+            seen.append(cmd)
+            return subprocess.CompletedProcess(cmd, 1, b"", b"")
+        with mock.patch.object(content_probe, "run_analysis", fake), \
+                mock.patch.object(content_probe, "die", side_effect=RuntimeError):
+            with self.assertRaises(RuntimeError):
+                content_probe.detect_content("in.mp4", 3.0, audio=False)
+            content_probe.detect_flashes("in.mp4")
+            content_probe.first_frame_stats("in.mp4")
+        self.assertEqual(len(seen), 3, seen)
+        for cmd in seen:
+            joined = " ".join(map(str, cmd))
+            self.assertIn("0:V:0", joined, cmd)
+            self.assertNotIn("0:v:0", joined, cmd)
+    def test_check_expect_identity_ties_the_check_to_one_write(self):
+        """2.24: a writing tool reports output_identity; check.py --expect-identity FAILs on any other
+        file at that path (here: the same path rewritten by a second run), and reports input_identity."""
+        src = self._content_clip("identity_src.mp4", "testsrc2=size=160x90:rate=10", "sine=frequency=440:sample_rate=48000", 2)
+        out = OUT / "identity_out.mp4"
+        first = json.loads(subprocess.run([sys.executable, str(SCRIPTS / "cut.py"), str(src), "--end", "1", "-o", str(out),
+                                           "--overwrite", "--json"], stdout=subprocess.PIPE, text=True).stdout)
+        ident = first["output_identity"]
+        self.assertEqual(ident["size"], out.stat().st_size)
+        expect = f"{ident['size']}:{ident['mtime_ns']}"
+        self.assertEqual(self._rows(out, "--no-loudness", "--expect-identity", expect)["identity"]["status"], "PASS")
+        subprocess.run([sys.executable, str(SCRIPTS / "cut.py"), str(src), "--end", "1.5", "-o", str(out), "--overwrite"],
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+        proc = subprocess.run([sys.executable, str(SCRIPTS / "check.py"), str(out), "--platform", "custom", "--no-loudness",
+                               "--expect-identity", expect, "--json"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        doc = json.loads(proc.stdout)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertEqual({r["check"]: r["status"] for r in doc["checks"]}["identity"], "FAIL")
+        self.assertEqual(doc["input_identity"]["size"], out.stat().st_size)
+        # a file replaced while it was being measured fails, even when the second read matches
+        import contextlib, io
+        from unittest import mock
+        first = {"size": 1, "mtime_ns": 1}
+        now = {"size": out.stat().st_size, "mtime_ns": out.stat().st_mtime_ns}
+        argv = ["check.py", str(out), "--platform", "custom", "--no-loudness", "--expect-identity",
+                f"{now['size']}:{now['mtime_ns']}", "--json"]
+        buf = io.StringIO()
+        with mock.patch.object(check_module, "file_identity", side_effect=[first, now]), \
+                mock.patch.object(sys, "argv", argv), contextlib.redirect_stdout(buf), \
+                contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                check_module.main()
+        row = {r["check"]: r for r in json.loads(buf.getvalue())["checks"]}["identity"]
+        self.assertEqual((row["status"], row["reason"]), ("FAIL", "the file changed while it was being checked"), row)
+        # without --expect-identity there is no identity row, but the change is still a note
+        buf = io.StringIO()
+        with mock.patch.object(check_module, "file_identity", side_effect=[first, now]), \
+                mock.patch.object(sys, "argv", argv[:4] + ["--json"]), contextlib.redirect_stdout(buf), \
+                contextlib.redirect_stderr(io.StringIO()):
+            try:
+                check_module.main()
+            except SystemExit:
+                pass
+        doc = json.loads(buf.getvalue())
+        self.assertNotIn("identity", {r["check"] for r in doc["checks"]})
+        self.assertTrue(any("changed while it was being checked" in n for n in doc.get("notes", [])), doc.get("notes"))
+        # a dry run reads the file that exists, so the identity row is there under --dry-run too
+        self.assertEqual(self._rows(out, "--no-loudness", "--expect-identity", expect, "--dry-run")["identity"]["status"], "FAIL")
+
+    def test_check_compare_measures_against_a_reference(self):
+        """2.24: --compare REF: identical frames PASS as identical, a heavily compressed copy WARNs
+        under a mean SSIM of 0.98 with its worst frame, another frame size is not compared."""
+        ref = self._content_clip("compare_ref.mp4", "testsrc2=size=160x90:rate=10", "sine=frequency=440:sample_rate=48000", 3)
+        poor, small = OUT / "compare_poor.mp4", OUT / "compare_small.mp4"
+        sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", ref, "-c:v", "libx264", "-crf", "45", "-c:a", "copy", poor)
+        sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", ref, "-vf", "scale=80:46", "-c:v", "libx264", "-c:a", "copy", small)
+        same = self._rows(ref, "--no-loudness", "--compare", ref)["similarity"]
+        self.assertEqual(same["status"], "PASS")
+        self.assertIn("identical", same["value"])
+        low = self._rows(poor, "--no-loudness", "--compare", ref)["similarity"]
+        self.assertEqual(low["status"], "WARN", low)
+        self.assertIn("worst", low["value"])
+        self.assertIn("not compared", self._rows(small, "--no-loudness", "--compare", ref)["similarity"]["value"])
+
+    def _levels(self, path, *extra):
+        proc = subprocess.run([sys.executable, str(SCRIPTS / "check.py"), str(path), "--platform", "custom",
+                               "--no-loudness", "--json", *extra], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        doc = json.loads(proc.stdout)
+        return doc, {r["check"]: r for r in doc["checks"]}
+
+    def test_check_levels_counts_out_of_range_samples_exactly(self):
+        """--levels: on a lossless clip with known shares (frames 0-4 patterned, 5-9 legal grey), the
+        luma and chroma shares per clip, per window and in the worst frame are the counted ones, for
+        bt709 and for ebu-r103's wider limits; min/max are the codes written."""
+        clip = OUT / "levels8.mkv"
+        known = legal_range_clip(clip)
+        n, c = known["samples"]
+        y709 = sum(known["y"].values()) / n * 100
+        u709 = sum(known["u"].values()) / c * 100
+        y103 = (known["y"][10] + known["y"][250]) / n * 100
+        doc, rows = self._levels(clip, "--levels", "bt709", "--levels-window", "0.5")
+        lv = doc["levels"]
+        self.assertEqual((lv["standard"], lv["bit_depth"], lv["legal"]), ("bt709", 8, {"y": [16, 235], "c": [16, 240]}))
+        self.assertEqual(lv["frames"], 10)
+        self.assertAlmostEqual(lv["out_of_range_pct"]["y"], y709 / 2, places=2)
+        self.assertAlmostEqual(lv["out_of_range_pct"]["u"], u709 / 2, places=2)
+        self.assertAlmostEqual(lv["out_of_range_pct"]["v"], 0.0, places=6)
+        self.assertAlmostEqual(lv["out_of_range_pct"]["chroma"], u709 / 4, places=2)
+        self.assertAlmostEqual(lv["worst_frame"]["y_pct"], y709, places=2)
+        self.assertAlmostEqual(lv["worst_frame"]["time"], 0.0, places=3)
+        self.assertEqual((lv["min"], lv["max"]), ({"y": 10, "u": 10, "v": 128}, {"y": 250, "u": 128, "v": 128}))
+        self.assertAlmostEqual(lv["brng_pct"], y709 / 2, places=2, msg="every out-of-range Cb sample sits on an out-of-range luma row")
+        first, second = lv["windows"]
+        self.assertEqual((first["start"], first["end"], first["frames"], second["frames"]), (0.0, 0.5, 5, 5))
+        self.assertAlmostEqual(first["out_of_range_pct"]["y"], y709, places=2)
+        self.assertEqual(second["out_of_range_pct"], {"y": 0.0, "u": 0.0, "v": 0.0, "chroma": 0.0})
+        self.assertEqual(rows["legal levels"]["status"], "FAIL")
+        self.assertEqual(rows["legal levels"]["kind"], "format")
+        self.assertIn("--legalize bt709", rows["legal levels"]["fix"])
+        doc, rows = self._levels(clip, "--levels", "ebu-r103", "--levels-window", "0")
+        lv = doc["levels"]
+        self.assertEqual(lv["legal"], {"y": [14, 241], "c": [5, 251]})
+        self.assertAlmostEqual(lv["out_of_range_pct"]["y"], y103 / 2, places=2)
+        self.assertEqual(lv["out_of_range_pct"]["chroma"], 0.0)
+        self.assertEqual(lv["windows"], [])
+        # the tolerance is per frame: 15 % of luma out passes a 20 % allowance, not a 10 % one
+        self.assertEqual(self._levels(clip, "--levels", "ebu-r103", "--levels-tolerance", "20")[1]["legal levels"]["status"], "PASS")
+        self.assertEqual(self._levels(clip, "--levels", "ebu-r103", "--levels-tolerance", "10")[1]["legal levels"]["status"], "FAIL")
+
+    def test_check_levels_scales_the_limits_with_the_bit_depth(self):
+        """--levels on a 10-bit clip: the same pattern at 4x the codes gives the same shares against
+        64-940 / 64-960 (bt709) and 56-966 / 20-1004 (ebu-r103)."""
+        clip = OUT / "levels10.mkv"
+        known = legal_range_clip(clip, depth=10)
+        n, _ = known["samples"]
+        doc, _rows = self._levels(clip, "--levels", "bt709")
+        self.assertEqual((doc["levels"]["bit_depth"], doc["levels"]["legal"]), (10, {"y": [64, 940], "c": [64, 960]}))
+        self.assertAlmostEqual(doc["levels"]["out_of_range_pct"]["y"], sum(known["y"].values()) / n * 50, places=2)
+        self.assertEqual((doc["levels"]["min"]["y"], doc["levels"]["max"]["y"]), (40, 1000))
+        doc, _rows = self._levels(clip, "--levels", "ebu-r103")
+        self.assertEqual(doc["levels"]["legal"], {"y": [56, 966], "c": [20, 1004]})
+        self.assertAlmostEqual(doc["levels"]["out_of_range_pct"]["y"], (known["y"][10] + known["y"][250]) / n * 50, places=2)
+
+    def test_check_levels_reads_the_depth_of_the_planes_not_of_the_name(self):
+        """#432 review: nv12 is 8-bit 4:2:0 (the 12 in its name is bits per pixel). Its limits and mask
+        are the 8-bit ones, so the same pattern counts the same shares as the planar 8-bit file; read
+        as 12-bit, every legal sample would have been counted out of range."""
+        planar = OUT / "levels8_for_nv12.mkv"
+        known = legal_range_clip(planar)
+        nv12 = OUT / "levels_nv12.nut"
+        sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", planar, "-c:v", "rawvideo", "-pix_fmt", "nv12", nv12)
+        self.assertEqual(probe(str(nv12))["video"]["pix_fmt"], "nv12")
+        self.assertEqual(content_probe.component_depth("nv12"), 8)
+        self.assertEqual(content_probe.component_depth("p010le"), 10)
+        doc, _rows = self._levels(nv12, "--levels", "bt709")
+        n, _ = known["samples"]
+        self.assertEqual((doc["levels"]["bit_depth"], doc["levels"]["legal"]), (8, {"y": [16, 235], "c": [16, 240]}))
+        self.assertAlmostEqual(doc["levels"]["out_of_range_pct"]["y"], sum(known["y"].values()) / n * 50, places=2)
+
+    def test_check_levels_is_not_measured_when_the_decode_fails_part_way(self):
+        """#432 review: a measurement whose ffmpeg run exits non-zero, or whose two passes counted
+        different frames, is None (the row says could not measure) -- never a share of the frames
+        read before the failure."""
+        import subprocess as sp
+        from unittest import mock
+        clip = OUT / "levels8_fail.mkv"
+        legal_range_clip(clip)
+        real = content_probe.run_analysis
+
+        def failing(cmd, **kw):
+            proc = real(cmd, **kw)
+            return sp.CompletedProcess(proc.args, 1, proc.stdout, proc.stderr) if "lutyuv" in " ".join(map(str, cmd)) else proc
+
+        with mock.patch.object(content_probe, "run_analysis", failing):
+            self.assertIsNone(content_probe.measure_signal_range(str(clip), "bt709", bit_depth=8))
+
+        def short(cmd, **kw):
+            proc = real(cmd, **kw)
+            if "lutyuv" not in " ".join(map(str, cmd)):
+                return proc
+            out = proc.stdout.split("frame:")
+            return sp.CompletedProcess(proc.args, 0, "frame:".join(out[:-1]), proc.stderr)
+
+        with mock.patch.object(content_probe, "run_analysis", short):
+            self.assertIsNone(content_probe.measure_signal_range(str(clip), "bt709", bit_depth=8))
+        self.assertIsNotNone(content_probe.measure_signal_range(str(clip), "bt709", bit_depth=8))
+
+    def test_check_levels_is_opt_in_and_skips_a_picture_with_no_luma(self):
+        """Without --levels the row set and the document are unchanged; a legal clip PASSes at 0 %;
+        an RGB picture is not measured (WARN); a bad window or tolerance is refused before decoding."""
+        legal = OUT / "levels_legal.mp4"
+        sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=gray:s=64x64:r=10:d=1",
+           "-c:v", "libx264", "-pix_fmt", "yuv420p", legal)
+        doc, rows = self._levels(legal)
+        self.assertNotIn("legal levels", rows)
+        self.assertNotIn("levels", doc)
+        doc, rows = self._levels(legal, "--levels", "bt709")
+        self.assertEqual(rows["legal levels"]["status"], "PASS")
+        self.assertEqual(doc["levels"]["out_of_range_pct"], {"y": 0.0, "u": 0.0, "v": 0.0, "chroma": 0.0})
+        rgb = OUT / "levels_rgb.mkv"
+        sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=white:s=64x64:r=10:d=1",
+           "-pix_fmt", "gbrp", "-c:v", "ffv1", rgb)
+        doc, rows = self._levels(rgb, "--levels", "bt709")
+        self.assertEqual(rows["legal levels"]["status"], "WARN")
+        self.assertIn("not measured", rows["legal levels"]["value"])
+        self.assertNotIn("levels", doc)
+        for bad in (("--levels-window", "-1"), ("--levels-tolerance", "101")):
+            proc = subprocess.run([sys.executable, str(SCRIPTS / "check.py"), str(legal), "--levels", "bt709", *bad, "--json"],
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            self.assertEqual(proc.returncode, 1, bad)
+            self.assertEqual(json.loads(proc.stdout)["error"]["kind"], "input", bad)
+
+    def test_check_compare_times_the_worst_frame_and_counts_frames(self):
+        """2.24: --compare names the worst frame by its presentation time (one damaged frame at
+        2.5 s), counts frames from the packets when the container states no nb_frames (an .mkv two
+        frames short of the reference), prints that note in plain text too, and keeps the row under
+        --dry-run when both files exist."""
+        ref = self._content_clip("compare_ref.mp4", "testsrc2=size=160x90:rate=10", "sine=frequency=440:sample_rate=48000", 3)
+        hit = OUT / "compare_one_bad_frame.mkv"
+        sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", ref, "-t", "2.8",
+           "-vf", "drawbox=t=fill:color=white:enable='eq(n,25)'", "-c:v", "libx264", "-crf", "12", "-an", hit)
+        row = self._rows(hit, "--no-loudness", "--compare", ref)["similarity"]
+        self.assertIn("at 2.50s", row["value"], row)
+        proc = subprocess.run([sys.executable, str(SCRIPTS / "check.py"), str(hit), "--platform", "custom", "--no-loudness",
+                               "--compare", str(ref)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.assertIn("note: --compare: 28 frames against the reference's 30", proc.stdout + proc.stderr)
+        self.assertIn("similarity", self._rows(hit, "--no-loudness", "--compare", ref, "--dry-run"))
+
+    def test_check_expect_changed_fails_on_a_change_outside_the_declaration(self):
+        """#439: --compare --expect-changed SPAN[@X,Y,W,H]|none. A box drawn from 3 s to 5 s on
+        0.7 % of the frame (which the whole-frame SSIM row passes) is found with its time and
+        place; declared it PASSes, undeclared it FAILs, a declared span with no change WARNs, and
+        a comparison that cannot be made is a FAIL, never a pass."""
+        x264 = ["-c:v", "libx264", "-crf", "18", "-pix_fmt", "yuv420p", "-an"]
+        src = "testsrc2=size=640x360:rate=10"
+        old, new, small, short, other = (OUT / n for n in ("scope_old.mp4", "scope_new.mp4", "scope_small.mp4",
+                                                           "scope_short.mp4", "scope_444.mp4"))
+        box = "drawbox=x=520:y=300:w=80:h=40:color=red:t=fill:enable='between(t,3,5)'"
+        lavfi = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i"]
+        sh(*lavfi, src, "-t", "6", *x264, old)
+        sh(*lavfi, src + "," + box, "-t", "6", *x264, new)
+        sh(*lavfi, "testsrc2=size=320x180:rate=10", "-t", "6", *x264, small)
+        sh(*lavfi, src, "-t", "5", *x264, short)
+        sh(*lavfi, src, "-t", "6", "-c:v", "libx264", "-crf", "18", "-pix_fmt", "yuv444p", "-an", other)
+
+        def check(path, *extra):
+            proc = subprocess.run([sys.executable, str(SCRIPTS / "check.py"), str(path), "--platform", "custom", "--no-loudness",
+                                   "--json", "--compare", str(old), *extra], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            doc = json.loads(proc.stdout)
+            return proc.returncode, doc, {r["check"]: r for r in doc.get("checks", [])}.get("change_scope")
+
+        # the edit is invisible to the existing row, which is why the new one exists
+        self.assertEqual(self._rows(new, "--no-loudness", "--compare", old)["similarity"]["status"], "PASS")
+        code, doc, row = check(new, "--expect-changed", "3-5")
+        self.assertEqual((code, row["status"]), (0, "PASS"), row)
+        # the end is inclusive (between(t,3,5) draws on the frame at 5.0 s) and widened to the frame
+        self.assertIn("changed 3.00-5.10 inside the declared span", row["value"])
+        seen = doc["change_scope"]["observed"]
+        self.assertEqual([(o["start"], o["end"], o["frames"]) for o in seen], [(3.0, 5.1, 21)])
+        x, y, w, h = seen[0]["rect"]
+        self.assertTrue(x <= 520 and y <= 300 and x + w >= 600 and y + h >= 340 and w <= 120 and h <= 80, seen)
+        self.assertEqual(doc["change_scope"]["undeclared"], [])
+        self.assertLessEqual(doc["change_scope"]["quiet_peak"], doc["change_scope"]["floor"])
+
+        code, doc, row = check(new, "--expect-changed", "0.5-1")
+        self.assertEqual((code, row["status"], doc["error"]["kind"]), (1, "FAIL", "verification"), row)
+        self.assertIn("changed 3.00-5.10 (21 frames, around x", row["value"])
+        self.assertIn("declared 0.50-1.00 but nothing changed there", row["value"])
+        self.assertIn("look.py --compare", row["fix"])
+        self.assertTrue(row["fix"].endswith("--at 3"), row["fix"])
+        self.assertEqual(len(doc["change_scope"]["declared_unchanged"]), 1)
+
+        self.assertEqual(check(new, "--expect-changed", "none")[2]["status"], "FAIL")
+        self.assertEqual(check(old, "--expect-changed", "none")[2]["status"], "PASS")
+        self.assertEqual(check(new, "--expect-changed", "3-5@500,280,140,80")[2]["status"], "PASS")
+        elsewhere = check(new, "--expect-changed", "3-5@0,0,100,100")[2]
+        self.assertEqual(elsewhere["status"], "FAIL", elsewhere)
+        # two spans, one of them the edit: the other is only a warning
+        code, doc, row = check(new, "--expect-changed", "3-5", "--expect-changed", "0-1")
+        self.assertEqual((code, row["status"]), (0, "WARN"), row)
+        self.assertIn("declared 0.00-1.00 but nothing changed there", row["value"])
+        # --change-floor is the floor the pass uses and the document reports: at 254 only a tile
+        # at full difference still counts (whether this edit has one depends on the FFmpeg build's
+        # colour conversion: none on 6.1, some on later ones, so the status is not asserted)
+        code, doc, row = check(new, "--expect-changed", "none", "--change-floor", "254")
+        self.assertEqual(doc["change_scope"]["floor"], 254)
+        self.assertTrue(all(o["peak"] == 255 for o in doc["change_scope"]["observed"]), doc["change_scope"]["observed"])
+        self.assertEqual(row["status"], "FAIL" if doc["change_scope"]["observed"] else "PASS")
+        self.assertIn("floor 254", row["value"])
+
+        for path, why in ((small, "320x180 against 640x360"), (short, "50 frames against the reference's 60")):
+            code, doc, row = check(path, "--expect-changed", "none")
+            self.assertEqual((code, row["status"]), (1, "FAIL"), row)
+            self.assertIn("not compared: " + why, row["value"])
+            self.assertNotIn("change_scope", doc)
+        code, doc, row = check(other, "--expect-changed", "none")
+        self.assertNotEqual(row["status"], "PASS", row)
+        self.assertTrue(any("not encoded alike (pix_fmt yuv444p against yuv420p)" in n for n in doc["notes"]), doc.get("notes"))
+
+        # the pass itself failing is a FAIL too
+        check_mod = check_module
+        rows = []
+        with unittest.mock.patch.object(check_mod, "change_tiles", return_value=None):
+            args = types.SimpleNamespace(input=str(new), compare=str(old), change_floor=24)
+            meta = check_mod.probe(str(new))
+            out = check_mod.change_scope_row(args, [], meta, meta["video"], lambda *a, **k: rows.append(a))
+        self.assertIsNone(out)
+        self.assertEqual(rows[0][:2], ("change_scope", "FAIL"))
+        self.assertIn("the comparison pass failed", rows[0][2])
+        # no readable frame times: nothing can be placed or reported at a time, so it is not
+        # compared, for a span and for `none` alike
+        for declared in ([{"start": 3.0, "end": 5.0, "rect": None}], []):
+            rows = []
+            with unittest.mock.patch.object(check_mod, "presentation_times", return_value=[]):
+                meta = check_mod.probe(str(new))
+                args = types.SimpleNamespace(input=str(new), compare=str(old), change_floor=24)
+                out = check_mod.change_scope_row(args, declared, meta, meta["video"], lambda *a, **k: rows.append(a))
+            self.assertIsNone(out)
+            self.assertEqual(rows[0][:2], ("change_scope", "FAIL"), rows)
+            self.assertIn("not compared: the frame times could not be read", rows[0][2])
+
+        # a rectangle is in displayed pixels: 180x180 stored at SAR 16:9 is a 320x180 picture, and a
+        # box at stored x 120-170 is shown at x 213-302, past the stored width
+        wide_old, wide_new = OUT / "scope_sar_old.mp4", OUT / "scope_sar_new.mp4"
+        sar = "testsrc2=size=180x180:rate=10"
+        sh(*lavfi, sar, "-t", "2", "-vf", "setsar=16/9", *x264, wide_old)
+        sh(*lavfi, sar, "-t", "2", "-vf", "drawbox=x=120:y=60:w=50:h=60:color=red:t=fill,setsar=16/9", *x264, wide_new)
+
+        def wide(*extra):
+            proc = subprocess.run([sys.executable, str(SCRIPTS / "check.py"), str(wide_new), "--platform", "custom", "--no-loudness",
+                                   "--json", "--compare", str(wide_old), *extra], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            doc = json.loads(proc.stdout)
+            return doc, {r["check"]: r for r in doc.get("checks", [])}.get("change_scope")
+
+        doc, row = wide("--expect-changed", "0-2@200,50,115,80")
+        self.assertEqual(row["status"], "PASS", row)
+        x, y, w, h = doc["change_scope"]["observed"][0]["rect"]
+        self.assertTrue(200 <= x <= 213 and x + w >= 302 and x + w <= 320, doc["change_scope"]["observed"])
+        self.assertEqual(wide("--expect-changed", "0-2@0,0,180,180")[1]["status"], "FAIL", "the stored-pixel rectangle misses it")
+        self.assertIn("does not fit inside the 320x180 picture", wide("--expect-changed", "0-2@300,0,40,40")[0]["error"]["message"])
+        # the same displayed size stored another way (320x180 square against 180x180 at 16:9) is
+        # compared, both squared, and the difference in storage is said: not a "not compared" that
+        # prints two equal sizes
+        flat = OUT / "scope_sar_flat.mp4"
+        sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", wide_old, "-vf", "scale=320:180,setsar=1", *x264, flat)
+        proc = subprocess.run([sys.executable, str(SCRIPTS / "check.py"), str(flat), "--platform", "custom", "--no-loudness", "--json",
+                               "--compare", str(wide_old), "--expect-changed", "none"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        doc = json.loads(proc.stdout)
+        row = {r["check"]: r for r in doc["checks"]}["change_scope"]
+        self.assertNotIn("not compared", row["value"], row)
+        self.assertIn("change_scope", doc)
+        self.assertTrue(any("stored size 320x180 against 180x180" in n for n in doc["notes"]), doc["notes"])
+
+        for bad, say in ((["--expect-changed", "3-5", "--expect-changed", "none"], "cannot be combined"),
+                         (["--expect-changed", "5-3"], "ends at or after its start"),
+                         (["--expect-changed", "nan-3"], "--expect-changed"),
+                         (["--expect-changed", "3"], "START-END"),
+                         (["--expect-changed", "3-5@1,2,3"], "X,Y,W,H"),
+                         (["--expect-changed", "3-5@0,0,0,10"], "X,Y,W,H"),
+                         (["--expect-changed", "3-5@700,0,10,10"], "does not fit inside the 640x360 picture"),
+                         (["--expect-changed", "3-5@600,300,80,40"], "does not fit inside the 640x360 picture"),
+                         (["--expect-changed", "none", "--change-floor", "0"], "outside 1..254")):
+            code, doc, row = check(new, *bad)
+            self.assertEqual((code, doc["error"]["kind"]), (1, "input"), (bad, doc))
+            self.assertIn(say, doc["error"]["message"], bad)
+        proc = subprocess.run([sys.executable, str(SCRIPTS / "check.py"), str(new), "--platform", "custom", "--no-loudness",
+                               "--json", "--expect-changed", "3-5"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.assertIn("needs --compare", json.loads(proc.stdout)["error"]["message"])
+        # a dry run measures nothing, as --compare does for a file an earlier stage would write
+        code, doc, row = check(OUT / "scope_not_written_yet.mp4", "--expect-changed", "none", "--dry-run")
+        self.assertEqual((code, row), (0, None), doc)
+
+    def test_check_expect_audio_changed_finds_the_edited_windows_and_not_a_re_encode(self):
+        """#442 phase 2: --compare --expect-audio-changed SPAN|none. A gain change in 2-3 s and a
+        word-length segment replaced at 2.0-2.5 s are found at their own times (the windows are
+        0.1 s); an untouched copy re-encoded with AAC is not a change; a comparison that cannot
+        be made is a FAIL, never a pass."""
+        lavfi = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i"]
+        aac = lambda rate: ["-ac", "2", "-c:a", "aac", "-b:a", rate]
+        # pink noise is the hardest source for a codec: AAC keeps little of its waveform
+        noise = "anoisesrc=d=6:c=pink:r=48000:a=0.3:seed=%d"
+        tone = "sine=f=440:d=6:sample_rate=48000"
+        names = ("aud_tone", "aud_tone_gain", "aud_noise", "aud_noise_word", "aud_noise_copy", "aud_short", "aud_silent_video")
+        tone_old, tone_gain, noise_old, noise_word, noise_copy, short, mute = (OUT / (n + ".m4a") for n in names)
+        sh(*lavfi, tone, *aac("128k"), tone_old)
+        sh(*lavfi, tone, "-af", "volume=enable='between(t,2,3)':volume=6dB", *aac("128k"), tone_gain)
+        sh(*lavfi, noise % 1, *aac("128k"), noise_old)
+        sh(*lavfi, noise % 1, "-f", "lavfi", "-i", noise % 2, "-filter_complex",
+           "[0]asplit[x][y];[x]atrim=0:2,asetpts=PTS-STARTPTS[a];[1]atrim=2:2.5,asetpts=PTS-STARTPTS[b];[y]atrim=2.5:6,asetpts=PTS-STARTPTS[c];[a][b][c]concat=n=3:v=0:a=1",
+           *aac("128k"), noise_word)
+        sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", noise_old, "-c:a", "aac", "-b:a", "64k", noise_copy)
+        sh(*lavfi, tone, "-t", "4", *aac("128k"), short)
+        sh(*lavfi, "testsrc2=size=160x90:rate=10", "-t", "6", "-c:v", "libx264", "-an", OUT / "aud_mute.mp4")
+
+        def check(path, ref, *extra):
+            proc = subprocess.run([sys.executable, str(SCRIPTS / "check.py"), str(path), "--platform", "custom", "--no-loudness",
+                                   "--json", "--compare", str(ref), *extra], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            doc = json.loads(proc.stdout)
+            return proc.returncode, doc, {r["check"]: r for r in doc.get("checks", [])}.get("audio_change_scope")
+
+        code, doc, row = check(tone_gain, tone_old, "--expect-audio-changed", "2-3")
+        self.assertEqual((code, row["status"]), (0, "PASS"), row)
+        seen = doc["audio_change_scope"]["observed"]
+        self.assertEqual([(o["start"], o["end"], o["windows"]) for o in seen], [(2.0, 3.0, 10)], seen)
+        self.assertEqual(doc["audio_change_scope"]["undeclared"], [])
+        self.assertLess(doc["audio_change_scope"]["quiet_peak"], doc["audio_change_scope"]["floor"]["relative_db"])
+        # declared somewhere else it is a FAIL at the edit's own time, and the declared span says nothing changed
+        code, doc, row = check(tone_gain, tone_old, "--expect-audio-changed", "4-5")
+        self.assertEqual((code, row["status"]), (1, "FAIL"), row)
+        self.assertIn("changed 2.00-3.00 (10 windows of 0.1 s): not declared", row["value"])
+        self.assertIn("declared 4.00-5.00 but nothing changed there", row["value"])
+        self.assertEqual(check(tone_gain, tone_old, "--expect-audio-changed", "none")[2]["status"], "FAIL")
+        # a span that is too short for the edit leaves its remainder undeclared
+        code, doc, row = check(tone_gain, tone_old, "--expect-audio-changed", "2-2.5")
+        self.assertEqual([(u["start"], u["end"]) for u in doc["audio_change_scope"]["undeclared"]], [(2.6, 3.0)])
+        # a word replaced by other sound of the same loudness
+        code, doc, row = check(noise_word, noise_old, "--expect-audio-changed", "2-2.5")
+        self.assertEqual((code, row["status"]), (0, "PASS"), row)
+        self.assertEqual([(o["start"], o["end"]) for o in doc["audio_change_scope"]["observed"]], [(2.0, 2.5)])
+        # the floor: a re-encode at half the bitrate of pink noise is not a change
+        code, doc, row = check(noise_copy, noise_old, "--expect-audio-changed", "none")
+        self.assertEqual((code, row["status"]), (0, "PASS"), row)
+        self.assertEqual(doc["audio_change_scope"]["observed"], [])
+        self.assertLess(doc["audio_change_scope"]["quiet_peak"], doc["audio_change_scope"]["floor"]["relative_db"])
+        # a lossless master against its AAC delivery: no change, said as "not encoded alike"
+        master = OUT / "aud_noise_master.wav"
+        sh(*lavfi, noise % 1, "-ac", "2", master)
+        code, doc, row = check(noise_old, master, "--expect-audio-changed", "none")
+        self.assertEqual((code, row["status"]), (0, "WARN"), row)
+        self.assertEqual(doc["audio_change_scope"]["undeclared"], [])
+        self.assertTrue(any("not encoded alike (codec aac against pcm_s16le)" in n for n in doc["notes"]), doc.get("notes"))
+
+        # a comparison that cannot be made is a FAIL
+        for path, ref, why in ((short, tone_old, "4.0 s against the reference's 6.0 s"), (OUT / "aud_mute.mp4", tone_old, "one of the files has no sound")):
+            code, doc, row = check(path, ref, "--expect-audio-changed", "none")
+            self.assertEqual((code, row["status"]), (1, "FAIL"), row)
+            self.assertIn("not compared: " + why, row["value"])
+            self.assertNotIn("audio_change_scope", doc)
+        rows = []
+        with unittest.mock.patch.object(check_module, "audio_change_windows", return_value=None):
+            args = types.SimpleNamespace(input=str(tone_gain), compare=str(tone_old))
+            meta = check_module.probe(str(tone_gain))
+            out = check_module.audio_change_row(args, [], meta, meta["audio"], lambda *a, **k: rows.append(a))
+        self.assertEqual((out, rows[0][:2]), ({}, ("audio_change_scope", "FAIL")))
+        self.assertIn("the comparison pass failed", rows[0][2])
+
+        for bad, say in ((["--expect-audio-changed", "2-3", "--expect-audio-changed", "none"], "cannot be combined"),
+                         (["--expect-audio-changed", "3-2"], "ends at or after its start"),
+                         (["--expect-audio-changed", "2"], "START-END"),
+                         (["--expect-audio-changed", "2-3@0,0,10,10"], "only --expect-changed takes a rectangle")):
+            code, doc, row = check(tone_gain, tone_old, *bad)
+            self.assertEqual((code, doc["error"]["kind"]), (1, "input"), (bad, doc))
+            self.assertIn(say, doc["error"]["message"], bad)
+        proc = subprocess.run([sys.executable, str(SCRIPTS / "check.py"), str(tone_gain), "--platform", "custom", "--no-loudness",
+                               "--json", "--expect-audio-changed", "2-3"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.assertIn("needs --compare", json.loads(proc.stdout)["error"]["message"])
+        code, doc, row = check(OUT / "aud_not_written_yet.m4a", tone_old, "--expect-audio-changed", "none", "--dry-run")
+        self.assertEqual((code, row), (0, None), doc)
+
+    def test_check_expect_removed_pairs_a_cut_with_the_reference_minus_its_spans(self):
+        """#442 phase 3: --expect-removed START-END (the reference's time) takes the cut spans out of
+        the reference before the picture and the sound are paired, so a cut is graded like a
+        same-length edit. A span that does not match the cut is a FAIL: as "not compared" when the
+        lengths disagree, and as an undeclared change when they agree but the wrong part went."""
+        src, cut, wrong = OUT / "rm_src.mkv", OUT / "rm_cut.mkv", OUT / "rm_wrong.mkv"
+        sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=25",
+           "-f", "lavfi", "-i", "anoisesrc=c=pink:r=48000:a=0.3:seed=3", "-t", "6", "-ac", "2", "-c:v", "ffv1", "-c:a", "flac", src)
+
+        def remove(out, *spans):
+            # whole seconds, so the picture's frames and the sound's samples go at the same instants
+            drop = "+".join(f"gte(t,{a})*lt(t,{b})" for a, b in spans)
+            edges = [0] + [t for span in spans for t in span] + [6]
+            keep = list(zip(edges[::2], edges[1::2]))
+            parts = "".join(f"[s{i}]atrim={a}:{b},asetpts=PTS-STARTPTS[k{i}];" for i, (a, b) in enumerate(keep))
+            graph = (f"[0:v]select='not({drop})',setpts=N/25/TB[v];[0:a]asplit={len(keep)}" + "".join(f"[s{i}]" for i in range(len(keep)))
+                     + ";" + parts + "".join(f"[k{i}]" for i in range(len(keep))) + f"concat=n={len(keep)}:v=0:a=1[a]")
+            sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", src, "-filter_complex", graph, "-map", "[v]", "-map", "[a]",
+               "-c:v", "ffv1", "-c:a", "flac", out)
+        remove(cut, (1, 2), (4, 5))
+        remove(wrong, (2, 3), (4, 5))
+
+        def check(path, *extra):
+            proc = subprocess.run([sys.executable, str(SCRIPTS / "check.py"), str(path), "--platform", "custom", "--no-loudness",
+                                   "--json", "--compare", str(src), *extra], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            doc = json.loads(proc.stdout)
+            rows = {r["check"]: r for r in doc.get("checks", [])}
+            return proc.returncode, doc, rows.get("change_scope"), rows.get("audio_change_scope")
+
+        both = ("--expect-changed", "none", "--expect-audio-changed", "none")
+        code, doc, pic, snd = check(cut, "--expect-removed", "4-5", "--expect-removed", "1-2", *both)
+        self.assertEqual((code, pic["status"], snd["status"]), (0, "PASS", "PASS"), (pic, snd))
+        self.assertEqual(doc["change_scope"]["removed"], [{"start": 1.0, "end": 2.0}, {"start": 4.0, "end": 5.0}])
+        self.assertEqual(doc["audio_change_scope"]["removed"], doc["change_scope"]["removed"])
+        self.assertEqual((doc["change_scope"]["frames"], doc["audio_change_scope"]["windows"]), (100, 40))
+        # without the declaration the lengths differ, and the fix names the flag
+        code, doc, pic, snd = check(cut, *both)
+        self.assertEqual((code, pic["status"], snd["status"]), (1, "FAIL", "FAIL"))
+        self.assertIn("not compared: 100 frames against the reference's 150", pic["value"])
+        self.assertIn("--expect-removed", pic["fix"])
+        # the right length but the wrong part cut: the picture after the first join differs
+        code, doc, pic, snd = check(wrong, "--expect-removed", "1-2", "--expect-removed", "4-5", *both)
+        self.assertEqual((code, pic["status"], snd["status"]), (1, "FAIL", "FAIL"), (pic, snd))
+        self.assertEqual([(u["start"], u["end"]) for u in doc["change_scope"]["undeclared"]], [(1.0, 2.0)])
+        self.assertEqual([(u["start"], u["end"]) for u in doc["audio_change_scope"]["undeclared"]], [(1.0, 2.0)])
+        code, doc, pic, snd = check(cut, "--expect-removed", "1-2.5", *both)
+        self.assertIn("not compared: 100 frames against the reference's 112 left after --expect-removed", pic["value"])
+        self.assertIn("(4.500 s left after --expect-removed)", snd["value"])
+
+        for bad, say in ((["--expect-removed", "1-2"], "needs --expect-changed or --expect-audio-changed"),
+                         (["--expect-removed", "none", *both], "leave it out when nothing was cut"),
+                         (["--expect-removed", "1-3", "--expect-removed", "2-4", *both], "overlap"),
+                         (["--expect-removed", "2-2", *both], "ends after its start"),
+                         (["--expect-removed", "1-2@0,0,8,8", *both], "only --expect-changed takes a rectangle")):
+            code, doc, pic, snd = check(cut, *bad)
+            self.assertEqual((code, doc["error"]["kind"]), (1, "input"), (bad, doc))
+            self.assertIn(say, doc["error"]["message"], bad)
+
+    def test_change_scope_is_closed_at_both_ends_and_holds_the_rest_of_a_rectangle_frame(self):
+        """#439: the pure grading step. A declared span covers every frame whose own interval
+        touches it; with a rectangle, tiles it does not touch are still held to "unchanged"."""
+        check_mod = check_module
+        times = [i / 10 for i in range(11)]            # 10 frames, 0.1 s each
+        tiles = {"frames": 10, "changed": {3: 1, 4: 1 | 1 << (31 + 17 * 32), 5: 1}, "peaks": {3: 90, 4: 99, 5: 90}, "quiet_peak": 2}
+        doc = check_mod.change_scope(tiles, [{"start": 0.3, "end": 0.5, "rect": None}], times, (640, 360), 24)
+        self.assertEqual((doc["undeclared"], doc["declared_unchanged"]), ([], []))
+        # 0.3-0.45 still reaches frame 4 (0.4-0.5), not frame 5
+        doc = check_mod.change_scope(tiles, [{"start": 0.3, "end": 0.45, "rect": None}], times, (640, 360), 24)
+        self.assertEqual([(u["start"], u["end"]) for u in doc["undeclared"]], [(0.5, 0.6)])
+        doc = check_mod.change_scope(tiles, [{"start": 0.3, "end": 0.5, "rect": [0, 0, 20, 20]}], times, (640, 360), 24)
+        self.assertEqual([(u["start"], u["frames"], u["rect"]) for u in doc["undeclared"]], [(0.4, 1, [620, 340, 20, 20])])
+        self.assertEqual(doc["observed"][0]["rect"], [0, 0, 640, 360])
+        # a turned file against an upright one of the same displayed size is still "stored another way"
+        turned = {"codec": "h264", "pix_fmt": "yuv420p", "fps": 30.0, "width": 1080, "height": 1920, "rotation": 90}
+        upright = dict(turned, width=1920, height=1080, rotation=0)
+        self.assertEqual(check_mod.encoding_differences(turned, upright), ["stored size 1080x1920 against 1920x1080"])
+        self.assertEqual(check_mod.encoding_differences(upright, dict(upright)), [])
+        # two declarations that overlap: each is graded against the frame's own tiles, in either order
+        whole, corner = {"start": 0.3, "end": 0.5, "rect": None}, {"start": 0.3, "end": 0.5, "rect": [0, 0, 20, 20]}
+        for order in ([whole, corner], [corner, whole]):
+            doc = check_mod.change_scope(tiles, order, times, (640, 360), 24)
+            self.assertEqual((doc["undeclared"], doc["declared_unchanged"]), ([], []), order)
+
+    def test_check_compare_pairs_only_existing_frames_and_is_order_and_rotation_safe(self):
+        """2.24.1: a shorter output was paired with its last frame repeated (mean below 0.9 for 52
+        identical frames, worst frame timed past the file's end); an RGB file gave "could not
+        measure" (SSIM R:/PSNR r: lines) or another value by argument order; a phone clip stored
+        sideways was compared by its stored size, so equal pictures were "not compared"."""
+        ref = self._content_clip("compare_ref.mp4", "testsrc2=size=160x90:rate=10", "sine=frequency=440:sample_rate=48000", 3)
+        short, rgb, side, upright = (OUT / n for n in ("compare_short.mp4", "compare_rgb.mkv", "compare_side.mp4", "compare_upright.mp4"))
+        sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", ref, "-t", "1.5", "-c", "copy", short)
+        sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", ref, "-c:v", "libx264rgb", "-crf", "0", "-an", rgb)
+        sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-display_rotation", "90", "-i", ref, "-c", "copy", side)
+        self.assertIn(abs(int(probe(str(side))["video"].get("rotation") or 0)), (90, 270))
+        sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", side, "-c:v", "libx264", "-crf", "0", "-an", upright)
+        row = self._rows(short, "--no-loudness", "--compare", ref)["similarity"]
+        self.assertEqual(row["status"], "PASS", row)
+        self.assertIn("identical", row["value"])
+        self.assertNotIn(" 30 frames", row["value"])
+        there, back = (self._rows(a, "--no-loudness", "--compare", b)["similarity"] for a, b in ((rgb, ref), (ref, rgb)))
+        self.assertNotIn("could not measure", there["value"])
+        self.assertEqual(there["value"].split(" (")[0], back["value"].split(" (")[0])
+        self.assertNotIn("not compared", self._rows(upright, "--no-loudness", "--compare", side)["similarity"]["value"])
+
+    def test_check_expect_identity_empty_is_malformed_not_absent(self):
+        """2.24.1: --expect-identity "" (an unset shell variable) skipped the identity row and passed."""
+        ref = self._content_clip("compare_ref.mp4", "testsrc2=size=160x90:rate=10", "sine=frequency=440:sample_rate=48000", 3)
+        proc = script("check.py", ref, "--no-loudness", "--expect-identity", "", "--json", expect_fail=True)
+        self.assertEqual(json.loads(proc.stdout)["error"]["kind"], "input")
 
     def test_check_content_dropouts_row(self):
         """2.17: a short run of digital silence with sound on both sides (lost audio at a join) is a
@@ -337,6 +1130,27 @@ class AnalysisTests(MediaFixtures):
         self.assertEqual(self._rows(room, "--content")["dropouts"]["status"], "PASS")
         self.assertEqual(self._rows(edges, "--content")["dropouts"]["status"], "PASS")
         self.assertEqual(self._rows(short, "--content")["dropouts"]["status"], "PASS")
+
+    def test_check_content_frame_timing_finds_dropped_and_repeated_frames_574(self):
+        """#574: --content grades the frame times against the file's own median step. Five frames
+        dropped at 1.2 s are one gap of 5, also in an MP4 whose stated average rate the gap has
+        already lowered (95/4); a repeated time is a FAIL; an even file and a one-frame file PASS."""
+        def clip(name, *vf):
+            path = OUT / name
+            sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=25", "-t", "4",
+               *vf, "-fps_mode", "passthrough", "-c:v", "libx264", path)
+            return path
+        drop = "select='not(between(n,30,34))'"
+        cases = ((clip("timing_even.mp4"), "PASS", "0 missing in 0 gaps (100 frames, usual step 40.0 ms)"),
+                 (clip("timing_drop.mp4", "-vf", drop), "WARN", "5 missing in 1 gap: 1.16s (5 missing) (95 frames, usual step 40.0 ms)"),
+                 (clip("timing_drop.mkv", "-vf", drop), "WARN", "5 missing in 1 gap: 1.16s (5 missing)"),
+                 (clip("timing_repeat.mkv", "-vf", "setpts='if(eq(N,50),PREV_OUTPTS,PTS)'"), "FAIL", "1 repeated, 1 missing in 1 gap: 1.96s (repeated)"),
+                 (clip("timing_one.mp4", "-frames:v", "1"), "PASS", "1 frame: no step to compare"))
+        for path, status, value in cases:
+            r = self._rows(path, "--content", "--no-loudness")["frame timing"]
+            self.assertEqual(r["status"], status, (path.name, r))
+            self.assertTrue(r["value"].startswith(value), (path.name, r))
+        self.assertNotIn("frame timing", self._rows(cases[0][0], "--no-loudness"))
 
     def test_check_colour_row_reads_the_matrix_tag(self):
         """#325: the colour row decided "untagged" from primaries and transfer only, so a file whose
@@ -425,6 +1239,25 @@ class AnalysisTests(MediaFixtures):
         again = json.loads(script("sync.py", self.long_ref, out, "--fix-drift", "--json").stdout)
         self.assertClose(again["offset_seconds"], 0.0, 0.01)
         self.assertClose(again["drift"]["drift_ppm"], 0.0, 40.0)
+
+    def test_sync_drift_meaning_says_what_this_run_does(self):
+        """#403: `drift.meaning` ended "it will be resampled to match" in a run that only measures
+        (--fix-drift without --replace-audio or --trim-second writes nothing)."""
+        data = json.loads(script("sync.py", self.long_ref, self.long_drift, "--fix-drift", "--json").stdout)
+        self.assertIsNone(data["output"])
+        self.assertNotIn("will be resampled", data["drift"]["meaning"])
+        self.assertIn("nothing is resampled", data["drift"]["meaning"])
+        out = OUT / "drift_meaning.wav"
+        wrote = json.loads(script("sync.py", self.long_ref, self.long_drift, "--fix-drift", "--trim-second", "-o", out, "--json").stdout)
+        self.assertIn("is resampled to match", wrote["drift"]["meaning"])
+        self.assertNotIn("nothing is resampled", wrote["drift"]["meaning"])
+        # a dry run of the same writes nothing: the resampling is planned, not done
+        out.unlink(missing_ok=True)
+        planned = json.loads(script("sync.py", self.long_ref, self.long_drift, "--fix-drift", "--trim-second", "-o", out,
+                                    "--dry-run", "--json").stdout)
+        self.assertFalse(out.exists())
+        self.assertIn("would be resampled to match in the file this run plans", planned["drift"]["meaning"])
+        self.assertNotIn("this run writes", planned["drift"]["meaning"])
 
     # ---------------------------------------------------------------- v0.3: look / silence / join / agent flags
     def test_look_contact_sheet_and_frames(self):
@@ -518,6 +1351,23 @@ class AnalysisTests(MediaFixtures):
         self.assertIn("HDR10/PQ", text)
         script("verify.py", OUT / "does_not_exist", expect_fail=True)
 
+    def test_look_takes_an_o_without_an_image_extension_as_a_stem_in_every_mode(self):
+        """Audit A159 (class: an output path the muxer cannot name a format for reaches ffmpeg):
+        look.py --compare and the contact sheet used an -o without an image extension verbatim and
+        failed as kind ffmpeg, though --at takes such an -o as a stem (docs/design-decisions.md)."""
+        a = tiny_clip(OUT / "look_stem_a.mp4", "testsrc2=s=160x90:r=25", seconds=1)
+        b = tiny_clip(OUT / "look_stem_b.mp4", "color=c=red:s=160x90:r=25", seconds=1)
+        stem = OUT / "look_stem_out"
+        for args, name in ((("--at", "0.5", "--compare", b), "look_stem_out_vs_look_stem_b_0_0.500s.png"),
+                           ((), "look_stem_out_sheet.png"), (("--at", "0.5"), "look_stem_out_0.500s.png")):
+            with self.subTest(args=args):
+                (OUT / name).unlink(missing_ok=True)
+                doc = json.loads(script("look.py", a, *args, "--json", "-o", stem).stdout)
+                self.assertEqual(doc["status"], "completed")
+                self.assertEqual(doc["outputs"], [str(OUT / name)])
+                self.assertGreater(png_size(OUT / name)[0], 0)
+        self.assertFalse(stem.exists())
+
     def test_verify_disambiguates_same_named_files_from_different_folders(self):
         """Every file's outputs share one flat --out directory keyed only on stem = outdir /
         f.stem -- two files with the same basename from different subfolders (entirely normal for
@@ -540,6 +1390,268 @@ class AnalysisTests(MediaFixtures):
         self.assertEqual(len(cut_files), 2, f"expected two distinct 'cut' outputs, one per same-named source file, got {cut_files}")
         cap_files = sorted(p.name for p in out.glob("clip*_cap.mp4"))
         self.assertEqual(len(cap_files), 2, f"expected two distinct 'caption' outputs, got {cap_files}")
+
+    def test_verify_stems_never_collide_and_its_outputs_are_where_it_says(self):
+        """Audit A121, A119, A120 (class: a run that writes several files does not keep them apart,
+        or keep them, as it says). unique_stems gave two clip.mp4 and a clip_1.mp4 the stem
+        clip_1 twice; a rerun into the same --out failed every step, since --overwrite never
+        reached a step; --keep without --out kept nothing (the temporary folder was deleted at
+        exit) and named no folder. Measured on the folders and files the runs leave."""
+        import verify
+        stems = verify.unique_stems([Path("a/clip.mp4"), Path("b/clip.mp4"), Path("c/clip_1.mp4"), Path("d/Clip.MOV")])
+        self.assertEqual(len({v.casefold() for v in stems.values()}), 4, stems)
+        clip = tiny_clip(OUT / "verify_keep_src.mp4", "testsrc2=s=160x90:r=25", seconds=1, audio=True)
+        doc = json.loads(script("verify.py", clip, "--quick", "--keep", "--json").stdout)
+        kept = Path(doc["out_dir"])
+        try:
+            self.assertTrue((kept / "verify_keep_src_cut.mp4").is_file(), sorted(p.name for p in kept.iterdir()))
+        finally:
+            shutil.rmtree(kept, ignore_errors=True)
+        out = OUT / "verify_rerun_out"
+        shutil.rmtree(out, ignore_errors=True)
+        for run in (1, 2):
+            with self.subTest(run=run):
+                doc = json.loads(script("verify.py", clip, "--quick", "--out", out, "--overwrite", "--json").stdout)
+                self.assertEqual((doc["status"], doc["failed"], doc["out_dir"]), ("completed", 0, str(out)))
+        doc = json.loads(script("verify.py", clip, "--quick", "--json").stdout)
+        self.assertIsNone(doc["out_dir"])
+
+    def test_verify_never_writes_a_name_that_is_another_input(self):
+        """Review of #521 (class: a batch tool's generated output name is another collected
+        input). A folder holding clip.mp4 and clip_cut.mp4, verified into itself with --overwrite:
+        clip.mp4's cut was written to clip_cut.mp4, replacing the other input (each step checks
+        its output against its own input only), and that input's steps then read the cut. Every
+        name the run writes is checked against every input first, a hard link included, and the
+        run is refused before anything is written; --dry-run (which verify ignores) alike."""
+        folder = OUT / "verify_name_is_input"
+        shutil.rmtree(folder, ignore_errors=True)
+        folder.mkdir()
+        tiny_clip(folder / "clip.mp4", "testsrc2=s=160x90:r=25", seconds=1, audio=True)
+        other = tiny_clip(folder / "clip_cut.mp4", "color=c=red:s=160x90:r=25", seconds=2)
+        before = other.read_bytes()
+        for extra in ((), ("--dry-run",)):
+            with self.subTest(extra=extra):
+                proc = script("verify.py", folder, "--out", folder, "--overwrite", "--quick", "--json", *extra, expect_fail=True)
+                err = json.loads(proc.stdout)["error"]
+                self.assertEqual((err["kind"], err["reason"]), ("input", "output_is_input"), err)
+                self.assertEqual(Path(err["details"]["input"]).name, "clip_cut.mp4", err)
+                self.assertIn("clip.mp4", err["message"])
+                self.assertEqual(other.read_bytes(), before, "the input was replaced")
+                self.assertEqual(sorted(p.name for p in folder.iterdir()), ["clip.mp4", "clip_cut.mp4"])
+        # another name for the input (a hard link in the --out folder) is the same file
+        out = OUT / "verify_name_is_input_out"
+        shutil.rmtree(out, ignore_errors=True)
+        out.mkdir()
+        alias = folder / "renamed.mp4"
+        other.rename(alias)
+        os.link(alias, out / "clip_cut.mp4")
+        err = json.loads(script("verify.py", folder, "--out", out, "--overwrite", "--quick", "--json", expect_fail=True).stdout)["error"]
+        self.assertEqual((err["reason"], Path(err["details"]["input"]).name), ("output_is_input", "renamed.mp4"), err)
+        self.assertEqual(alias.read_bytes(), before)
+
+    def test_verify_leaves_an_existing_cue_file_and_keeps_its_report_off_its_own_names(self):
+        """#522: verify.py wrote its `<stem>_cues.txt` over an existing file in --out without
+        --overwrite, and a --report naming one of the files its steps write (`OUT/clip_cut.mp4`)
+        replaced that step's output with the Markdown once the steps had read it. Without
+        --overwrite the caption step now fails on the cue file, as a step fails on its existing
+        output, and the file stays; with it the file is replaced. The report is refused before
+        anything is written (no --out folder is left)."""
+        clip = tiny_clip(OUT / "verify_cue_clip.mp4", "testsrc2=s=160x90:r=25", seconds=1, audio=True)
+        out = OUT / "verify_cue_out"
+        shutil.rmtree(out, ignore_errors=True)
+        out.mkdir()
+        mine = out / "verify_cue_clip_cues.txt"
+        mine.write_text("mine\n", encoding="utf-8")
+        doc = json.loads(script("verify.py", clip, "--out", out, "--quick", "--json", expect_fail=True).stdout)
+        steps = {s["step"]: s for s in doc["files"][0]["steps"]}
+        self.assertEqual((steps["caption"]["kind"], steps["caption"]["reason"]), ("input", "output_exists"), steps["caption"])
+        self.assertTrue(all(s["ok"] for n, s in steps.items() if n != "caption"), steps)
+        self.assertEqual(mine.read_text(encoding="utf-8"), "mine\n", "the cue file was replaced without --overwrite")
+        self.assertFalse((out / "verify_cue_clip_cap.mp4").exists())
+        script("verify.py", clip, "--out", out, "--quick", "--overwrite", "--json")
+        self.assertIn("Verification caption", mine.read_text(encoding="utf-8"), "--overwrite replaces it")
+        # a folder at the name is not written through, --overwrite or not (it was a traceback)
+        mine.unlink()
+        mine.mkdir()
+        doc = json.loads(script("verify.py", clip, "--out", out, "--quick", "--overwrite", "--json", expect_fail=True).stdout)
+        self.assertEqual([s["step"] for s in doc["files"][0]["steps"] if not s["ok"]], ["caption"], doc["files"])
+        self.assertTrue(mine.is_dir())
+        for name in ("verify_cue_clip_cut.mp4", "verify_cue_clip_cues.txt", "verify_cue_clip_cap.srt"):
+            with self.subTest(report=name):
+                fresh = OUT / "verify_report_out"
+                shutil.rmtree(fresh, ignore_errors=True)
+                proc = script("verify.py", clip, "--out", fresh, "--quick", "--report", fresh / name, "--json", expect_fail=True)
+                err = json.loads(proc.stdout)["error"]
+                self.assertEqual((err["kind"], err["reason"]), ("input", "output_path_taken"), err)
+                self.assertFalse(fresh.exists(), "a refused run leaves no --out folder")
+
+    def test_a_side_file_never_replaces_a_brand_files_font_or_logo(self):
+        """Review of #534 (class: a side file a run writes, guarded against the brand file but not
+        against the files the brand names). graphics.py --write-ass naming the brand's font_file,
+        with --overwrite, replaced the font with ASS text; the sweep found caption.py --write-srt,
+        --write-ass and --plan (libass is handed the font's folder, so the plan named no font) and
+        render.py --template --write-project (font_file and logo) doing the same. Each is refused as
+        output_is_input and the file's bytes stay."""
+        font = default_font_file("DejaVu Sans")
+        if not font:
+            self.skipTest("no DejaVu Sans font file here")
+        work = OUT / "brand_side_files"
+        shutil.rmtree(work, ignore_errors=True)
+        work.mkdir()
+        clip = tiny_clip(work / "clip.mp4", "testsrc2=s=160x90:r=25", seconds=2, audio=True)
+        cues = work / "cues.txt"
+        cues.write_text("0:00-0:01 Hello\n", encoding="utf-8")
+        logo = work / "logo.png"
+        sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=red:s=32x32", "-frames:v", "1", logo)
+        shutil.copy(font, work / "font.ttf")
+        brand = work / "brand.json"
+        brand.write_text(json.dumps({"font": "DejaVu Sans", "font_file": "font.ttf", "logo": "logo.png"}), encoding="utf-8")
+        title = ["graphics.py", clip, "--template", "title", "--title", "T", "--start", "0", "--end", "1", "--brand", brand,
+                 "--text-render", "ass", "-o", work / "g.mp4"]
+        burn = ["caption.py", clip, "--text", cues, "--brand", brand, "-o", work / "c.mp4"]
+        cases = [("graphics --write-ass", "font.ttf", title + ["--write-ass"]),
+                 ("caption --write-srt", "font.ttf", burn + ["--write-srt"]),
+                 ("caption --write-ass", "font.ttf", burn + ["--write-ass"]),
+                 ("caption --plan", "font.ttf", burn + ["--plan"]),
+                 ("render --write-project, font", "font.ttf", ["render.py", clip, "--template", "youtube", "--brand", brand, "--write-project"]),
+                 ("render --write-project, logo", "logo.png", ["render.py", clip, "--template", "youtube", "--brand", brand, "--write-project"])]
+        for label, name, argv in cases:
+            with self.subTest(case=label):
+                target = work / name
+                before = target.read_bytes()
+                proc = script(*argv, target, "--overwrite", "--json", expect_fail=True)
+                err = json.loads(proc.stdout)["error"]
+                self.assertEqual((err["kind"], err["reason"]), ("input", "output_is_input"), err)
+                self.assertEqual(target.read_bytes(), before, f"{label} replaced the brand's {name}")
+
+    def test_every_brand_tool_runs_with_the_example_brand(self):
+        """#535 (class: a brand colour that starts with a digit reaching a colour check). waveform.py
+        copied the brand's colours into --color/--background as written, and validate_color() took
+        bare hex only when it started with a letter, so waveform.py --brand failed on
+        examples/brand.json (background 0B1D2A) and on the default brand (101418), and render.py's
+        audiogram stage with it. Every tool that takes --brand runs with the shipped example and
+        with a brand whose every colour starts with a digit, and waveform draws the brand's
+        background."""
+        work = OUT / "brand_every_tool"
+        shutil.rmtree(work, ignore_errors=True)
+        work.mkdir()
+        clip = tiny_clip(work / "clip.mp4", "testsrc2=s=160x90:r=25", seconds=1, audio=True)
+        wav = work / "a.wav"
+        sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "sine=d=1", wav)
+        srt = work / "a.srt"
+        srt.write_text("1\n00:00:00,000 --> 00:00:00,800\nHello\n", encoding="utf-8")
+        example = SCRIPTS.parent / "examples" / "brand.json"
+        digits = json.loads(example.read_text(encoding="utf-8"))
+        digits.update(logo=None, colors={k: "0B1D2A" if k in ("primary", "background") else "1E6F8E"
+                                         for k in digits["colors"]})
+        digit_brand = work / "digit_brand.json"
+        digit_brand.write_text(json.dumps(digits), encoding="utf-8")
+        for brand in (example, digit_brand):
+            project = work / f"audiogram_{brand.stem}.json"
+            project.write_text(json.dumps({"clips": [{"src": str(wav)}], "brand": str(brand), "output": str(work / f"r_{brand.stem}.mp4"),
+                                           "audiogram": {"background": "black", "width": 320, "height": 180}}), encoding="utf-8")
+            cases = [("waveform", ["waveform.py", wav, "--width", "320", "--height", "180"]),
+                     ("caption", ["caption.py", clip, "--srt", srt]),
+                     ("graphics", ["graphics.py", clip, "--template", "lower-third", "--name", "A", "--title", "B"]),
+                     ("overlay", ["overlay.py", clip, "--text", "hi"]),
+                     ("render --template", ["render.py", "--template", "x", clip, "--srt", srt])]
+            for label, argv in cases:
+                for dry in (["--dry-run"], []):
+                    with self.subTest(tool=label, brand=brand.name, dry_run=bool(dry)):
+                        out = work / f"{label.split()[0]}_{brand.stem}.mp4"
+                        doc = json.loads(script(*argv, "--brand", brand, "-o", out, *dry, "--overwrite", "--json").stdout)
+                        self.assertEqual(doc["status"], "completed", doc.get("error"))
+            for dry in (["--dry-run"], []):
+                with self.subTest(tool="render audiogram project", brand=brand.name, dry_run=bool(dry)):
+                    doc = json.loads(script("render.py", project, *dry, "--overwrite", "--json").stdout)
+                    self.assertEqual(doc["status"], "completed", doc.get("error"))
+            for picture in (work / f"waveform_{brand.stem}.mp4", work / f"r_{brand.stem}.mp4"):
+                with self.subTest(background=picture.name):
+                    rgb = subprocess.run(["ffmpeg", "-v", "error", "-i", str(picture), "-frames:v", "1", "-f", "rawvideo",
+                                          "-pix_fmt", "rgb24", "-"], capture_output=True, check=True).stdout[:3]
+                    self.assertTrue(all(abs(a - b) <= 3 for a, b in zip(rgb, (0x0B, 0x1D, 0x2A))), rgb.hex())
+        font_only = work / "font_only_brand.json"  # its colours are the defaults: background 101418
+        font_only.write_text(json.dumps({"font": "DejaVu Sans"}), encoding="utf-8")
+        for dry in (["--dry-run"], []):
+            with self.subTest(tool="waveform", brand=font_only.name, dry_run=bool(dry)):
+                doc = json.loads(script("waveform.py", wav, "--width", "320", "--height", "180", "--brand", font_only,
+                                        "-o", work / "waveform_defaults.mp4", *dry, "--overwrite", "--json").stdout)
+                self.assertEqual(doc["status"], "completed", doc.get("error"))
+        # waveform reads a brand colour as graphics.py does (color_hex()): a colour name or eight
+        # digits in the brand is refused by both, not taken by one and refused by the other
+        for key, value in (("primary", "lime"), ("background", "0B1D2AFF")):
+            odd = work / f"odd_{key}_brand.json"
+            odd.write_text(json.dumps({"colors": {key: value}}), encoding="utf-8")
+            for argv in (["waveform.py", wav, "--width", "320", "--height", "180"],
+                         ["graphics.py", clip, "--template", "lower-third", "--name", "A", "--title", "B"]):
+                with self.subTest(tool=argv[0], brand_colour=value):
+                    proc = script(*argv, "--brand", odd, "-o", work / "odd.mp4", "--dry-run", "--overwrite", "--json",
+                                  expect_fail=True)
+                    err = json.loads(proc.stdout)["error"]
+                    self.assertEqual(err["kind"], "input", err)
+                    self.assertIn(value, err["message"])
+
+    def test_an_output_named_like_a_file_the_run_reads_is_refused(self):
+        """#522 (class: an output named like a file the run reads but does not hand to the writing
+        ffmpeg command as -i, so run()'s guard never saw it). sync.py --trim-second's command takes
+        only SECOND: REF named SECOND_synced.mp4 (the default name), or -o REF, was replaced with
+        --overwrite. The sweep found the same in cut --snap-source, metadata --chapters, graphics
+        and overlay --brand/--font-file, silence --words/--filler-words and join --list. Each is
+        refused as output_is_input before anything is written, its bytes unchanged, and a dry run
+        says the same."""
+        work = OUT / "side_input_as_output"
+        shutil.rmtree(work, ignore_errors=True)
+        work.mkdir()
+        clip = tiny_clip(work / "clip.mp4", "testsrc2=s=160x90:r=25", seconds=2, audio=True)
+        second = work / "second.wav"
+        shutil.copy(self.mic, second)
+        cues_free = {
+            "chapters": "0:00 Intro\n0:01 Part\n",
+            "brand": json.dumps({"font": "DejaVu Sans", "colors": {"primary": "FF6A00", "text": "FFFFFF"}}),
+            "words": json.dumps({"segments": [{"start": 0, "end": 1, "text": "um there", "words": [
+                {"word": "um", "start": 0.1, "end": 0.4}, {"word": "there", "start": 0.5, "end": 0.9}]}]}),
+            "fillers": "um\nuh\n",
+            "list": f"{clip}\n{clip}\n",
+        }
+        side = {}
+        for key, text in cues_free.items():
+            # named like media, so the output's extension is not what refuses the run
+            side[key] = work / f"{key}_side.mp4"
+            side[key].write_text(text, encoding="utf-8")
+        side["snap"] = work / "snap_side.mp4"
+        shutil.copy(clip, side["snap"])
+        side["ref"] = work / "second_synced.mp4"  # sync's default name for --trim-second's output
+        shutil.copy(self.src, side["ref"])
+        words = work / "words.json"
+        words.write_text(cues_free["words"], encoding="utf-8")
+        cases = [
+            ("sync --trim-second, default name", "ref", ["sync.py", side["ref"], second, "--trim-second"], False),
+            ("sync --trim-second, -o REF", "ref", ["sync.py", side["ref"], second, "--trim-second"], True),
+            ("cut --snap-source", "snap", ["cut.py", clip, "--start", "0.5", "--end", "1.5", "--snap-source", side["snap"]], True),
+            ("metadata --chapters", "chapters", ["metadata.py", clip, "--chapters", side["chapters"]], True),
+            ("graphics --brand", "brand", ["graphics.py", clip, "--template", "title", "--title", "T", "--start", "0",
+                                           "--end", "1", "--brand", side["brand"]], True),
+            ("overlay --brand", "brand", ["overlay.py", clip, "--text", "T", "--brand", side["brand"]], True),
+            ("silence --words", "words", ["silence.py", clip, "--words", side["words"], "--filler"], True),
+            ("silence --filler-words", "fillers", ["silence.py", clip, "--words", words, "--filler", "--filler-words",
+                                                   side["fillers"]], True),
+            ("join --list", "list", ["join.py", "--list", side["list"]], True),
+        ]
+        font = default_font_file("DejaVu Sans")
+        if font:
+            side["font"] = work / "font_side.mp4"
+            shutil.copy(font, side["font"])
+            cases += [("graphics --font-file", "font", ["graphics.py", clip, "--template", "title", "--title", "T", "--start", "0",
+                                                        "--end", "1", "--font-file", side["font"]], True),
+                      ("overlay --font-file", "font", ["overlay.py", clip, "--text", "T", "--font-file", side["font"]], True)]
+        for label, key, argv, named in cases:
+            for extra in ((), ("--dry-run",)):
+                with self.subTest(case=label, extra=extra):
+                    before = side[key].read_bytes()
+                    proc = script(*argv, *(["-o", side[key]] if named else []), "--overwrite", "--json", *extra, expect_fail=True)
+                    err = json.loads(proc.stdout)["error"]
+                    self.assertEqual((err["kind"], err["reason"]), ("input", "output_is_input"), err)
+                    self.assertEqual(side[key].read_bytes(), before, f"{label}: the file it reads was replaced")
 
     def test_verify_full_plan_hdr_surround_broken_file_and_timeout(self):
         """verify.py's non---quick plan (overlay, look sheet, probe --analyze, loudness, silence,
@@ -572,7 +1684,10 @@ class AnalysisTests(MediaFixtures):
         # a per-step timeout is reported per step, never raised
         data = json.loads(script("verify.py", self.src, "--quick", "--timeout", "0.01", "--json", expect_fail=True).stdout)
         self.assertEqual((data["status"], data["error"]["kind"]), ("failed", "verification"))
-        timed_out = [s for f in data["files"] for s in f["steps"] if s["error"].startswith("timeout after")]
+        # verify's own step limit, or (since #415 bounds a child's ffprobe by --timeout too) the
+        # child's own timeout: either way a step row of kind timeout
+        timed_out = [s for f in data["files"] for s in f["steps"]
+                     if s["error"].startswith("timeout after") or s.get("kind") == "timeout"]
         self.assertTrue(timed_out, data)
         self.assertEqual(data["failed"], len(timed_out))
         # 0 means no limit here as on every other tool; it timed every step out at 0 s before 2.17.4
@@ -580,9 +1695,9 @@ class AnalysisTests(MediaFixtures):
         self.assertEqual((data["status"], data["failed"]), ("completed", 0), data)
 
     def test_check_compliance(self):
-        reels = OUT / "export_reels.mp4"
+        reels = OUT / "analysis_reels_crop.mp4"   # its own name: test_delivery writes export_reels.mp4 with --fit pad
         if not reels.exists():
-            script("export.py", self.src, "--preset", "reels", "--fit", "crop", "-o", reels)
+            script("export.py", self.src, "--preset", "reels", "--fit", "crop", "--no-normalize", "-o", reels)
         data = json.loads(script("check.py", reels, "--platform", "reels", "--json", expect_fail=True).stdout)
         # a failed check is a failed run: status says so (before 1.4.3 it said "completed" next to exit 1)
         self.assertEqual((data["status"], data["error"]["kind"], data["error"]["code"]), ("failed", "verification", "VERIFICATION_FAILED"))
@@ -729,11 +1844,11 @@ class AnalysisTests(MediaFixtures):
         sys.path.insert(0, str(SCRIPTS))
         import export as export_mod
         from check import SPECS
-        from _platforms import loudness_of
+        from _platforms import PLATFORMS
         for preset, platform in export_mod.PLATFORM_OF.items():
             with self.subTest(preset=preset):
                 spec = SPECS[platform]
-                table = loudness_of(platform)
+                table = PLATFORMS[platform]["spec"]
                 self.assertEqual((spec["lufs"], spec["lufs_tol"], spec["tp"]),
                                  (table["lufs"], table["lufs_tol"], table["tp"]))
 
@@ -753,6 +1868,45 @@ class AnalysisTests(MediaFixtures):
         self.assertIn("y=ih*(1-0.22)", cmd[0])
         self.assertIn("x=iw*(1-0.14)", cmd[0])
 
+    def test_look_guides_outline_broadcast_safe_areas_on_the_preview_only(self):
+        """#423: --guides draws action (93 %), title (90 %) and the 4:3 centre cut on the PNG; the
+        frame's middle and its size are untouched, and a frame no wider than 4:3 refuses 4:3."""
+        plain, marked = OUT / "guides_plain.png", OUT / "guides_marked.png"
+        script("look.py", self.src, "--at", "2", "--no-timecode", "-o", plain, "--overwrite")
+        doc = json.loads(script("look.py", self.src, "--at", "2", "--no-timecode", "--guides", "title,action,4:3",
+                                "-o", marked, "--json", "--overwrite").stdout)
+        self.assertEqual(png_size(plain), png_size(marked))
+        self.assertNotEqual(plain.read_bytes(), marked.read_bytes())
+        self.assertEqual([g["guide"] for g in doc["guides"]], ["title", "action", "4:3"])
+        cmd = next(c for c in doc["commands"] if "drawbox" in c)
+        self.assertIn("x=iw*0.035:y=ih*0.035:w=iw*0.93:h=ih*0.93", cmd)
+        self.assertIn("x=iw*0.05:y=ih*0.05:w=iw*0.9:h=ih*0.9", cmd)
+        self.assertIn("w=ih*4/3:h=ih", cmd)
+        square = OUT / "guides_square.mp4"
+        sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=320x320:r=10:d=1",
+           "-c:v", "libx264", square)
+        proc = script("look.py", square, "--at", "0.5", "--guides", "4:3", "--json", expect_fail=True)
+        self.assertIn("4:3 centre cut", json.loads(proc.stdout)["error"]["message"])
+        # #430 review: under --compare the guides are drawn on each picture as scaled, before the pad
+        # that letterboxes it (a 2:1 clip beside 16:9 got guides from the padded height); the
+        # timecode is drawn after it
+        wide = OUT / "guides_wide.mp4"
+        sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=640x320:r=10:d=1",
+           "-c:v", "libx264", wide)
+        doc = json.loads(script("look.py", self.src, "--compare", wide, "--at", "0.5", "--guides", "title,4:3", "--json",
+                                "-o", OUT / "guides_compare_wide.png").stdout)
+        graph = next(c for c in doc["commands"] if "hstack" in c)
+        for branch in graph.split(";")[:2]:
+            self.assertLess(branch.rindex("drawbox"), branch.index("pad="), branch)
+            if "drawtext" in branch:  # a build without drawtext (Homebrew's) draws no stamp
+                self.assertLess(branch.index("pad="), branch.index("drawtext"), branch)
+        # #430 review: the guides are drawn on both pictures of --compare, so the second is checked too
+        proc = script("look.py", self.src, "--compare", square, "--at", "0.5", "--guides", "4:3", "--json",
+                      "-o", OUT / "guides_compare.png", expect_fail=True)
+        self.assertIn("--compare clip", json.loads(proc.stdout)["error"]["message"])
+        proc = script("look.py", square, "--at", "0.5", "--guides", "nope", "--json", expect_fail=True)
+        self.assertIn("--guides takes", json.loads(proc.stdout)["error"]["message"])
+
     def test_look_safe_compares_the_displayed_aspect_of_a_rotated_source(self):
         """A 1280x720 file tagged 90 degrees is already 9:16. --safe tiktok used to warn that
         the stored 16:9 frame was the wrong shape for a destination the picture already matches."""
@@ -767,9 +1921,9 @@ class AnalysisTests(MediaFixtures):
         self.assertIn(f"{v['width']}x{v['height']}", wide.stderr)
 
     def test_report_html(self):
-        reels = OUT / "export_reels.mp4"
+        reels = OUT / "analysis_reels_crop.mp4"   # its own name: test_delivery writes export_reels.mp4 with --fit pad
         if not reels.exists():
-            script("export.py", self.src, "--preset", "reels", "--fit", "crop", "-o", reels)
+            script("export.py", self.src, "--preset", "reels", "--fit", "crop", "--no-normalize", "-o", reels)
         cmds = OUT / "cmds.txt"
         cmds.write_text("python3 export.py source.mp4 --preset reels\n")
         out = OUT / "report.html"
@@ -853,6 +2007,149 @@ class AnalysisTests(MediaFixtures):
                                  "--json").stdout)
         self.assertNotIn("beat_grid", data)
 
+    # ------------------------------------------- After 3.2.0: --beats on an audio-only file, to 20 ms
+    @staticmethod
+    def _click_track(name, bpm, first, seconds=20, ext="wav"):
+        """An audio-only click track (no video stream): a 1 kHz click decaying over 3 ms, every
+        60/bpm s from `first`. Returns (path, the click times). The interval is written as a
+        fraction so 90 BPM is exactly 2/3 s, not 0.667 s."""
+        path = OUT / f"{name}.{ext}"
+        iv = f"(60/{bpm})"
+        ph = f"(t-{first})"
+        click = (f"0.8*sin(2*PI*1000*t)*exp(-mod({ph}\\,{iv})/0.003)"
+                 f"*lt(mod({ph}\\,{iv})\\,0.01)*gte(t\\,{first})")
+        if not path.exists():
+            codec = {"wav": ["-c:a", "pcm_s16le"], "flac": ["-c:a", "flac"], "mp3": ["-c:a", "libmp3lame", "-b:a", "192k"]}[ext]
+            sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi",
+               "-i", f"aevalsrc='{click}':s=44100", "-t", str(seconds), *codec, path)
+        interval = 60.0 / bpm
+        times, k = [], 0
+        while first + k * interval < seconds - 0.05:
+            times.append(first + k * interval)
+            k += 1
+        return path, times
+
+    def _assert_every_click_within(self, data, times, tol):
+        """Every click time has a grid point within `tol`, and the grid has exactly one point per
+        click over the span the clicks cover (no doubled or skipped beat)."""
+        beats = data["beats"]
+        worst = max(min(abs(b - t) for b in beats) for t in times)
+        self.assertLess(worst, tol, f"a click is {worst * 1000:.1f} ms from the nearest beat "
+                                    f"(tempo {data['beat_grid']['tempo_bpm']}, phase {data['beat_grid']['phase']})")
+        # and the grid has no extra beat inside the music: one grid point per click
+        inside = [b for b in beats if times[0] - tol <= b <= times[-1] + tol]
+        self.assertEqual(len(inside), len(times))
+
+    def test_scenes_beats_on_an_audio_only_wav_lands_every_beat_within_20ms(self):
+        """sound-design-skill's generate-bgm --bpm writes a WAV and a beat grid with the first beat
+        at 0 s, and checks it against scenes.py --beats to 20 ms. Before this fix an audio-only file
+        was refused ("input has no video stream"), and wrapped in a video the grid was 40-90 ms
+        off a click track: the envelope step was timed at 10 ms when it is 220/22050 s, and the
+        tempo was a whole number of steps (90 BPM measured as 0.67 s)."""
+        for bpm, first in ((120, 0.0), (90, 0.0), (120, 0.25), (90, 0.137)):
+            with self.subTest(bpm=bpm, first=first):
+                path, times = self._click_track(f"clicks_{bpm}_{first}", bpm, first)
+                self.assertIsNone(probe(str(path)).get("video"))
+                data = json.loads(script("scenes.py", path, "--beats", "--json").stdout)
+                grid = data["beat_grid"]
+                self.assertTrue(data["audio_only"])
+                self.assertEqual(data["scene_count"], 1)
+                self.assertAlmostEqual(grid["tempo_bpm"], float(bpm), delta=0.1)
+                self.assertTrue(grid["usable"])
+                self.assertEqual(grid["onset_refinement"], "pcm-window-ratio")
+                self._assert_every_click_within(data, times, 0.020)
+
+    def test_scenes_beats_on_flac_and_mp3_within_20ms(self):
+        """The same 20 ms on a lossless (FLAC) and a lossy (MP3) music bed."""
+        for ext in ("flac", "mp3"):
+            with self.subTest(ext=ext):
+                path, times = self._click_track("clicks_90_0.137", 90, 0.137, ext=ext)
+                data = json.loads(script("scenes.py", path, "--beats", "--json").stdout)
+                self.assertAlmostEqual(data["beat_grid"]["tempo_bpm"], 90.0, delta=0.1)
+                self._assert_every_click_within(data, times, 0.020)
+
+    def test_scenes_audio_only_refuses_what_needs_a_picture(self):
+        """--sheet and --shots have no picture to read on an audio-only file: refused, kind input,
+        and no sheet is written."""
+        path, _ = self._click_track("clicks_120_0.0", 120, 0.0)
+        for flag in (["--sheet", str(OUT / "audio_only_sheet.png")], ["--shots"]):
+            with self.subTest(flag=flag[0]):
+                r = script("scenes.py", path, *flag, "--json", expect_fail=True)
+                err = json.loads(r.stdout)["error"]
+                self.assertEqual(err["kind"], "input")
+                self.assertIn(flag[0], err["message"])
+                self.assertIn("no video stream", err["message"])
+        self.assertFalse((OUT / "audio_only_sheet.png").exists())
+
+    def test_scenes_audio_only_without_beats_is_one_scene(self):
+        """No picture, no cut: the file is one scene, and the sound measurements still run."""
+        path, _ = self._click_track("clicks_120_0.0", 120, 0.0)
+        data = json.loads(script("scenes.py", path, "--audio-peaks", "--speech", "--highlights", "1", "--json").stdout)
+        self.assertTrue(data["audio_only"])
+        self.assertEqual([(sc["start"], sc["end"]) for sc in data["scenes"]], [(0.0, 20.0)])
+        for key in ("audio_peaks", "audio_peaks_db", "speech", "highlights"):
+            self.assertTrue(data[key], key)
+        self.assertNotIn("beat_grid", data)
+
+    def test_scenes_video_input_has_no_audio_only_key(self):
+        """A video input's document is unchanged: audio_only is present only for audio-only input."""
+        data = json.loads(script("scenes.py", self._beats(), "--json").stdout)
+        self.assertNotIn("audio_only", data)
+
+    def test_scenes_dry_run_on_a_pending_input_skips_the_measurement(self):
+        """In a render.py/batch.py dry-run plan the input can be an earlier stage's output that was
+        never written. scenes.py ran scdet and the audio decode on it anyway and failed in ffmpeg,
+        so the plan could not be written; the measurement is now skipped and recorded, as
+        loudness.py and cut.py do."""
+        for name in ("pending_stage.wav", "pending_stage.mp4"):
+            with self.subTest(name=name):
+                missing = OUT / name
+                self.assertFalse(missing.exists())
+                doc = json.loads(script("scenes.py", missing, "--dry-run", "--beats", "--audio-peaks",
+                                        "--speech", "--highlights", "1", "--json").stdout)
+                self.assertEqual(doc["status"], "completed")
+                self.assertEqual([s["code"] for s in doc["diagnostics"]["skipped"]], ["measurement_input_pending"])
+                self.assertEqual(doc["beats"], [])
+                self.assertFalse(doc["beat_grid"]["usable"])
+                self.assertEqual(doc["audio_peaks_db"], [])
+                self.assertEqual(doc["speech"], [])
+        # with --sheet too: no scene was measured, and the sheet's select summed an empty list by
+        # recursing on it (RecursionError, a traceback instead of the plan); it plans one tile
+        doc = json.loads(script("scenes.py", OUT / "pending_stage.mp4", "--dry-run", "--sheet",
+                                OUT / "pending_sheet.png", "--json").stdout)
+        self.assertEqual(doc["status"], "completed")
+        self.assertIn("tile=1x1", doc["commands"][-1])
+
+    def test_scenes_beats_decodes_with_check_so_a_failed_decode_is_not_no_pulse(self):
+        """A decode that failed came back as [] and was reported as "no steady pulse in this audio".
+        With --beats the decode is checked (it fails as ffmpeg); without it the scene scoring still
+        tolerates a failed decode and runs on the picture."""
+        import importlib.util
+        import unittest.mock
+        path, _ = self._click_track("clicks_120_0.0", 120, 0.0)
+        spec = importlib.util.spec_from_file_location("scenes_under_test", SCRIPTS / "scenes.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        calls = []
+
+        def fake_decode(p, rate, *a, check=True, **k):
+            calls.append(check)
+            if check:
+                raise SystemExit(1)   # what decode_pcm_mono(check=True) does on a failed decode
+            return []
+        for argv, expect_exit in ((["--beats"], True), (["--audio-peaks"], False)):
+            with self.subTest(argv=argv):
+                calls.clear()
+                with unittest.mock.patch.object(mod, "decode_pcm_mono", fake_decode), \
+                     unittest.mock.patch.object(sys, "argv", ["scenes.py", str(path), *argv, "--json"]), \
+                     unittest.mock.patch("sys.stdout", new_callable=__import__("io").StringIO):
+                    if expect_exit:
+                        with self.assertRaises(SystemExit):
+                            mod.main()
+                    else:
+                        mod.main()
+                self.assertEqual(calls[0], expect_exit)
+
     # --------------------------------------------------------------- 1.18.0: --shots / --audio-peaks / --speech
     def test_scenes_shots_labels_every_scene(self):
         data = json.loads(script("scenes.py", self.src, "--shots", "--json").stdout)
@@ -908,6 +2205,204 @@ class AnalysisTests(MediaFixtures):
         doc = json.loads(proc.stdout)
         self.assertIn("not enough audio to analyse", doc["error"]["message"])
         self.assertIn(str(blip), doc["error"]["message"])
+
+    # ---------------------------------------------------------------- issue #459: sync, scenes
+    @staticmethod
+    def _bursts(name, lead=0.0, seconds=20.0, repeat=1, rate=16000):
+        """Seeded noise bursts of random length, level and spacing: an envelope with one true
+        alignment. `lead` seconds of zeros go first; `repeat` plays the bursts that many times."""
+        import random
+        import struct
+        import wave
+        rnd = random.Random(7)
+        n = int(rate * seconds)
+        data = [0.0] * n
+        t = 0.2
+        while t < seconds:
+            length, amp = rnd.uniform(0.05, 0.4), rnd.uniform(0.2, 0.9)
+            for i in range(int(t * rate), min(n, int((t + length) * rate))):
+                data[i] = amp * (rnd.random() * 2 - 1)
+            t += length + rnd.uniform(0.1, 0.8)
+        data = [0.0] * int(lead * rate) + data * repeat
+        path = OUT / name
+        with wave.open(str(path), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(rate)
+            w.writeframes(b"".join(struct.pack("<h", int(x * 32767)) for x in data))
+        return path
+
+    def test_sync_confidence_tells_an_exact_match_from_a_tie(self):
+        """A126: the runner-up the confidence is penalised by was the peak's own neighbour, one
+        lag away, so a file against itself read 0.59 and a tie between two offsets (the same
+        material twice) 0.50. The runner-up is now the best other peak."""
+        bursts = self._bursts("a459_bursts.wav")
+        later = self._bursts("a459_bursts_lead.wav", lead=1.5)
+        twice = self._bursts("a459_bursts_twice.wav", repeat=2)
+        same = json.loads(script("sync.py", bursts, bursts, "--json").stdout)
+        self.assertEqual(same["offset_seconds"], 0.0)
+        self.assertGreater(same["confidence"], 0.95)
+        shifted = json.loads(script("sync.py", bursts, later, "--json").stdout)
+        self.assertAlmostEqual(shifted["offset_seconds"], -1.5, delta=0.002)
+        self.assertGreater(shifted["confidence"], 0.95)
+        tie = json.loads(script("sync.py", twice, bursts, "--json").stdout)
+        self.assertLess(tie["confidence"], 0.55, "two offsets fit equally well")
+
+    def test_sync_help_states_the_correction_the_code_applies(self):
+        """A133: --help said a positive offset means the second file must be shifted earlier; the
+        code delays it, which is what lines it up. Measured: the --trim-second output's first
+        burst lands on the reference's."""
+        help_text = " ".join(script("sync.py", "--help").stdout.split())
+        self.assertIn("a positive offset means the SECOND input starts LATER than the reference (it began recording "
+                      "after it), so its sound is delayed by that amount", help_text)
+        self.assertNotIn("shifted earlier", help_text)
+        ref = self._bursts("a459_sync_ref.wav", lead=1.0, rate=48000)
+        second = self._bursts("a459_sync_second.wav", rate=48000)
+        data = json.loads(script("sync.py", ref, second, "--json").stdout)
+        self.assertAlmostEqual(data["offset_seconds"], 1.0, delta=0.002, msg="the second started 1 s later")
+        out = OUT / "a459_sync_trimmed.wav"
+        script("sync.py", ref, second, "--trim-second", "-o", out)
+
+        def onset(path):
+            raw = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", str(path), "-ac", "1", "-ar", "48000",
+                                  "-f", "s16le", "-"], stdout=subprocess.PIPE, check=True).stdout
+            import array
+            pcm = array.array("h")
+            pcm.frombytes(raw[:len(raw) // 2 * 2])
+            if sys.byteorder == "big":
+                pcm.byteswap()
+            return next(i for i, s in enumerate(pcm) if abs(s) > 300)
+        self.assertLessEqual(abs(onset(out) - onset(ref)), 48, "delayed onto the reference, to the millisecond")
+
+    def test_scenes_highlight_never_opens_before_its_scene(self):
+        """A139: a pick's window started on the 0.5 s grid point at or before the scene's start,
+        so with the loudness just before a cut at 3.4 s the pick was 3.0-4.0: it opened on the
+        previous shot. Every pick (and every --edl line) now lies inside one scene."""
+        src = OUT / "a459_highlight.mp4"
+        sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=red:s=64x64:r=30:d=3.4",
+           "-f", "lavfi", "-i", "color=blue:s=64x64:r=30:d=4.6", "-f", "lavfi", "-i",
+           "sine=f=400:d=8:r=48000,volume='if(between(t,2.9,3.9),6,0.05)':eval=frame",
+           "-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0[v]", "-map", "[v]", "-map", "2:a",
+           "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", src)
+        edl = OUT / "a459_highlight.edl"
+        data = json.loads(script("scenes.py", src, "--highlights", "2", "--max-scene", "1", "--edl", edl, "--json").stdout)
+        scenes = [(s["start"], s["end"]) for s in data["scenes"]]
+        self.assertEqual(len(scenes), 2, "fixture: one cut")
+        self.assertAlmostEqual(scenes[1][0], 3.4, delta=0.034)
+        lines = [tuple(float(x) for x in line.split("-")) for line in edl.read_text().split()]
+        self.assertEqual(lines, [(h["start"], h["end"]) for h in data["highlights"]])
+        for start, end in lines:
+            with self.subTest(pick=(start, end)):
+                self.assertTrue(any(s <= start and end <= e for s, e in scenes), f"{start}-{end} spans a cut: {scenes}")
+        self.assertIn(3.4, [start for start, _ in lines], "the loud window of the second scene starts on its cut")
+
+    def test_scenes_highlight_never_writes_an_empty_range(self):
+        """A pick shorter than the hundredth it is written in was rounded inward to 0.00-0.00 and
+        written to --edl, a range cut.py --segments refuses. No range fits: the run is refused
+        (kind input) and no EDL is written."""
+        src = OUT / "a459_one_second.wav"
+        sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "sine=f=440:d=1:r=48000", src)
+        edl = OUT / "a459_empty_picks.txt"
+        if edl.exists():
+            edl.unlink()
+        proc = script("scenes.py", src, "--highlights", "1", "--target", "0.006", "--edl", edl, "--json", expect_fail=True)
+        err = json.loads(proc.stdout)["error"]
+        self.assertEqual(err["kind"], "input")
+        self.assertIn("0.01 s", err["message"])
+        self.assertFalse(edl.exists(), "no EDL of an empty range")
+        # a pick that fits is written as before
+        data = json.loads(script("scenes.py", src, "--highlights", "1", "--target", "0.5", "--edl", edl, "--json").stdout)
+        self.assertEqual(len(data["highlights"]), 1)
+        self.assertGreater(data["highlights"][0]["end"], data["highlights"][0]["start"])
+
+    def test_decoded_pcm_takes_a_few_bytes_a_sample(self):
+        """A140: decode_pcm_mono() returned a list of Python floats, ~32 bytes a sample, which is
+        what scenes.py (and multicam --switch energy per camera) held for a whole file: ~2.3 GB an
+        hour. Measured with tracemalloc on 20 s at 8 kHz; the values are the s16 samples / 32768."""
+        import array
+        import tracemalloc
+        src = OUT / "a459_pcm_src.wav"
+        sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "sine=f=440:d=20:r=8000,volume=5",
+           "-c:a", "pcm_s16le", src)
+        tracemalloc.start()
+        try:
+            samples = content_probe.decode_pcm_mono(str(src), 8000)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        self.assertEqual(len(samples), 160000)
+        self.assertLess(peak / len(samples), 12, f"{peak / len(samples):.1f} bytes a sample at the peak")
+        raw = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", str(src), "-ac", "1", "-ar", "8000",
+                              "-f", "s16le", "-"], stdout=subprocess.PIPE, check=True).stdout
+        ref = array.array("h")
+        ref.frombytes(raw[:len(raw) // 2 * 2])
+        if sys.byteorder == "big":
+            ref.byteswap()
+        self.assertEqual(list(samples[:4000]), [v / 32768.0 for v in ref[:4000]], "the same values, exactly")
+
+    def test_scenes_sheet_of_thousands_of_scenes_is_written(self):
+        """A138: --sheet's select expression is ~50 characters a scene, and 3,000 scenes exceed
+        Linux's 128 KiB argument limit: OSError E2BIG, a traceback and no JSON. The runner hands a
+        filter graph that long to ffmpeg in a file. Measured: one tile per scene, in order, each
+        the grey of its own scene."""
+        src = OUT / "a459_many_scenes.mp4"
+        # a new grey every 3 frames (luma 97*k mod 256): 3,000 cuts in 300 s of 32x18
+        sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+           "nullsrc=s=32x18:r=30,geq=lum='mod(floor(N/3)*97\\,256)':cb=128:cr=128,format=yuv420p",
+           "-frames:v", "9000", "-c:v", "libx264", "-preset", "ultrafast", "-g", "30", src)
+        sheet = OUT / "a459_many_scenes.png"
+        data = json.loads(script("scenes.py", src, "--min-scene", "0.05", "--sheet", sheet, "--no-timecode", "--json").stdout)
+        self.assertEqual(data["scene_count"], 3000, "fixture")
+        self.assertEqual(data["status"], "completed")
+        # 4 columns of 320x180 tiles with a 2 px margin and padding: 750 rows
+        self.assertEqual(png_size(sheet), (4 * 320 + 3 * 2 + 4, 750 * 180 + 749 * 2 + 4))
+        for k in (1, 2, 7, 1201, 2998):
+            row, col = divmod(k, 4)
+            x, y = 2 + col * 322 + 160, 2 + row * 182 + 90
+            px = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", str(sheet), "-vf",
+                                 f"crop=1:1:{x}:{y},format=gray", "-f", "rawvideo", "-"],
+                                stdout=subprocess.PIPE, check=True).stdout[0]
+            luma = (k * 97) % 256
+            want = min(255, max(0, round((min(235, max(16, luma)) - 16) * 255 / 219)))
+            with self.subTest(scene=k):
+                self.assertAlmostEqual(px, want, delta=4)
+        sheet.unlink()
+
+    def test_scenes_sheet_select_expressions_do_not_grow_with_the_scene_count(self):
+        """One select expression of 3,000 summed terms reached ffmpeg and FFmpeg 7.1 and later refused
+        it ("Error while parsing expression", Cannot allocate memory); 6.1 took it. Every select
+        in the --sheet graph holds at most SHEET_SELECT_TERMS terms, nested at most 6 deep, for any
+        number of scenes, and every scene start is in exactly one of them."""
+        import scenes
+        self.assertLessEqual(scenes.SHEET_SELECT_TERMS, 64)
+        for n in (1, 5, 64, 65, 3000, 30000):
+            with self.subTest(scenes=n):
+                starts = [0.1 * i for i in range(n)]
+                graph = scenes.sheet_graph(starts, "[0:V:0]", "scale=320:-2", "tile=4x4")
+                exprs = re.findall(r"select='([^']*)'", graph)
+                self.assertTrue(exprs)
+                terms = [e.count("gte(t") for e in exprs]
+                self.assertLessEqual(max(terms), scenes.SHEET_SELECT_TERMS)
+                self.assertEqual(sum(terms), n, "each scene is selected in one expression")
+                for e in exprs:
+                    depth = deepest = 0
+                    for ch in e:
+                        depth += {"(": 1, ")": -1}.get(ch, 0)
+                        deepest = max(deepest, depth)
+                    # 6 levels of the balanced sum, and 3 of one term: gte(), (isnan()+lt())
+                    self.assertLessEqual(deepest, 6 + 3, e[:120])
+                self.assertTrue(graph.endswith("[sheet]"))
+
+    def test_scenes_beats_keep_their_refit_on_a_range_bound(self):
+        """A146: the least-squares refit of the beat grid was discarded when it landed a hair past
+        a --beat-range bound, so a tempo on the bound kept the step-rounded interval: 90 BPM under
+        60-90 was measured 89.76 and the grid ended 80 ms off the clicks."""
+        path, times = self._click_track("clicks_90_0.0", 90, 0.0)
+        for bounds in ("60-90", "90-200", "60-200"):
+            with self.subTest(beat_range=bounds):
+                data = json.loads(script("scenes.py", path, "--beats", "--beat-range", bounds, "--json").stdout)
+                self.assertAlmostEqual(data["beat_grid"]["tempo_bpm"], 90.0, delta=0.05)
+                self._assert_every_click_within(data, times, 0.020)
 
 
 class ProposeChaptersTests(unittest.TestCase):
@@ -1148,6 +2643,70 @@ class BeatGridTests(unittest.TestCase):
         self.assertEqual([r["to"] for r in out], [1.0, 2.0])
         self.assertFalse(any(r["snapped"] for r in out))
 
+    def test_a_tempo_between_envelope_steps_is_not_rounded_to_one(self):
+        """After 3.2.0: the autocorrelation lag is a whole number of steps, so 90 BPM (0.6667 s) came
+        out as 0.67 s and the grid drifted 3.3 ms a beat, 0.1 s off the clicks within 30 s. The
+        grid is refitted to the onsets: every click within 20 ms, the tempo to 0.1 BPM."""
+        from _common import beat_grid
+        for bpm in (90.0, 137.0, 72.0):
+            with self.subTest(bpm=bpm):
+                iv = 60.0 / bpm
+                g = beat_grid(self._clicks(iv, seconds=30.0), self.STEP, duration=30.0)
+                self.assertAlmostEqual(g["tempo_bpm"], bpm, delta=0.1)
+                clicks = [k * iv for k in range(int(30.0 / iv) + 1) if k * iv < 30.0]
+                worst = max(min(abs(b - t) for b in g["beats"]) for t in clicks)
+                self.assertLess(worst, 0.020)
+
+    def test_a_track_that_starts_on_the_beat_has_a_beat_at_zero(self):
+        """An onset at the very first envelope step cannot be measured (there is no step before
+        it), so the grid's phase is fitted from the later beats; one that lands a few ms either
+        side of 0 s is the beat at 0.0, not a dropped one."""
+        from _common import beat_grid
+        for bpm in (90.0, 120.0, 137.0):
+            with self.subTest(bpm=bpm):
+                g = beat_grid(self._clicks(60.0 / bpm, seconds=20.0), self.STEP, duration=20.0)
+                self.assertGreaterEqual(g["beats"][0], 0.0)
+                self.assertLess(g["beats"][0], 0.005)
+
+    def test_a_grid_point_well_before_zero_is_not_moved_to_zero(self):
+        """A 120 BPM grid with phase 0.46 has its point before the first at -0.04 s. Clamping it to
+        0.0 made 0.0 a beat -- and with an onset at 0.08 s a "supported" one, so a cut at 0.08
+        snapped to a time the grid does not mark. Only a point within BEAT_ZERO_TOL_S of 0 is the
+        beat at 0.0."""
+        from _common import beat_grid, snap_points
+        from _common.decision import BEAT_ZERO_TOL_S
+        env = [0.01] * 1000
+        env[8] = 0.3                       # a weak onset at 0.08 s
+        for k in range(20):                # clicks from 0.46 s, every 0.5 s
+            i = 46 + 50 * k
+            env[i], env[i + 1] = 1.0, 0.6
+        g = beat_grid(env, self.STEP, duration=10.0)
+        self.assertAlmostEqual(g["tempo_bpm"], 120.0, delta=0.5)
+        self.assertAlmostEqual(g["beats"][0], 0.46, delta=0.01)
+        self.assertNotIn(0.0, g["beats"])
+        self.assertNotIn(0.0, g["supported_beats"])
+        self.assertFalse(snap_points([0.08], g["supported_beats"], 0.12)[0]["snapped"])
+        self.assertEqual(BEAT_ZERO_TOL_S, 0.01)
+
+    def test_refine_onset_times_places_a_click_to_the_sample(self):
+        """An onset picked on a 10 ms envelope is only known to the step; the PCM places it."""
+        from _common.decision import refine_onset_times
+        import math as _m
+        rate = 22050
+        pcm = [0.0] * rate
+        starts = (0.2037, 0.5012, 0.7999)
+        for t0 in starts:
+            s0 = int(round(t0 * rate))
+            for k in range(int(rate * 0.01)):
+                pcm[s0 + k] = 0.8 * _m.sin(2 * _m.pi * 1000 * k / rate) * _m.exp(-k / (rate * 0.003))
+        step = 220 / rate
+        coarse = [int(t0 / step) * step for t0 in starts]   # what the envelope pick gives
+        fine = refine_onset_times(coarse, step, pcm, rate)
+        for t0, t in zip(starts, fine):
+            self.assertLess(abs(t - t0), 0.001)
+        # a time too close to the edge of the PCM is returned as it was
+        self.assertEqual(refine_onset_times([0.001], step, pcm, rate), [0.001])
+
     def test_beat_grid_is_pure(self):
         import unittest.mock
         import _common
@@ -1161,6 +2720,324 @@ class BeatGridTests(unittest.TestCase):
             g = beat_grid(self._clicks(0.5), self.STEP)
             self.assertAlmostEqual(g["tempo_bpm"], 120.0, delta=1.0)
             self.assertEqual(len(snap_points([1.0], g["beats"], 0.1)), 1)
+
+
+class GeometryAuditAnalysisTests(unittest.TestCase):
+    """Issue #411 (audit H) for look.py and scenes.py: the contact sheet's stamp on a source that
+    does not start at 0, scenes --sheet on a variable-frame-rate source, --compare keeping each
+    picture's aspect, and a non-square-pixel source looked at in square pixels. Every fixture is
+    a short lavfi clip built here."""
+
+    @classmethod
+    def setUpClass(cls):
+        if not shutil.which("ffmpeg"):
+            if os.environ.get("CI"):
+                raise AssertionError("ffmpeg not on PATH -- in CI this is a broken install step")
+            raise unittest.SkipTest("ffmpeg not on PATH")
+        OUT.mkdir(parents=True, exist_ok=True)
+        cls.red43 = tiny_clip(OUT / "g411a_red43.mp4", "color=c=red:s=240x180:r=30", seconds=2)
+        cls.blue169 = tiny_clip(OUT / "g411a_blue169.mp4", "color=c=blue:s=320x180:r=30", seconds=2)
+        cls.sar = sar_clip(OUT / "g411a_sar.mp4", seconds=2)
+        # an MPEG-TS starts its timeline at 1.4 s
+        cls.ts = OUT / "g411a.ts"
+        sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=30",
+           "-f", "lavfi", "-i", "sine=f=440:sample_rate=48000", "-t", "3", "-c:v", "libx264", "-preset", "ultrafast",
+           "-g", "15", "-pix_fmt", "yuv420p", "-c:a", "aac", "-f", "mpegts", cls.ts)
+        # VFR: red 2 s at 5 fps, blue 1 s at 30 fps, green 2 s at 5 fps (50 frames over 5 s, so
+        # start x average fps names frame 30 for the green scene's start at 3 s -- a blue frame)
+        parts = []
+        for i, (colour, rate, secs) in enumerate((("red", 5, 2), ("blue", 30, 1), ("green", 5, 2))):
+            part = OUT / f"g411a_vfr{i}.mp4"
+            sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi",
+               "-i", f"color=c={colour}:s=320x180:r={rate}", "-t", str(secs), "-c:v", "libx264",
+               "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-video_track_timescale", "90000", part)
+            parts.append(part)
+        listing = OUT / "g411a_vfr.txt"
+        listing.write_text("".join(f"file '{p.resolve().as_posix()}'\n" for p in parts), encoding="utf-8")
+        cls.vfr = OUT / "g411a_vfr.mp4"
+        sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", listing,
+           "-c", "copy", cls.vfr)
+
+    def _rgb(self, png, x, y):
+        proc = subprocess.run(["ffmpeg", "-v", "error", "-i", str(png), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+                              stdout=subprocess.PIPE)
+        w = png_size(png)[0]
+        off = (y * w + x) * 3
+        return tuple(proc.stdout[off:off + 3])
+
+    def test_contact_sheet_stamps_count_from_the_file_start_on_mpeg_ts(self):
+        """An input -ss resets an MPEG-TS's timestamps differently from an MP4's, so the stamp
+        (pts + seek) came out one seek late on TS. The sheet now keeps the file's own timestamps
+        counted from its start (-copyts -start_at_zero) and stamps each frame's pts as it is.
+        The stamp is drawn text, so the test reads the pts the stamp is drawn from: the same
+        graph with showinfo in place of drawtext and tile."""
+        self.assertGreater(probe(str(self.ts))["start_time"], 1.0)
+        doc = json.loads(script("look.py", self.ts, "--tiles", "3x1", "-o", OUT / "g411a_ts_sheet.png",
+                                "--json").stdout)
+        argv = shlex.split(doc["commands"][-1])
+        vf = argv[argv.index("-vf") + 1]
+        stamp = re.search(r"drawtext=text='%\{pts\\:hms(?:\\:([0-9.]+))?\}'", vf)
+        self.assertIsNotNone(stamp, vf)
+        offset = float(stamp.group(1) or 0)
+        argv[argv.index("-vf") + 1] = vf.split(",scale=")[0] + ",showinfo"
+        argv[-1:] = ["-an", "-f", "null", "-"]  # the PNG the tool writes has no audio either
+        i = argv.index("-frames:v")
+        argv[i:i + 2] = []
+        argv = [a for a in argv if a not in ("-loglevel", "error")]
+        proc = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        stamps = [float(t) + offset for t in re.findall(r"pts_time:([0-9.]+)", proc.stderr)]
+        # the tiles sample the middle of each third: about 0.5, 1.5 and 2.5 s from the file's start
+        self.assertEqual(len(stamps), 3, proc.stderr[-2000:])
+        for got, want in zip(stamps, (0.5, 1.5, 2.5)):
+            self.assertAlmostEqual(got, want, delta=0.1)
+
+    def test_compare_keeps_each_pictures_aspect(self):
+        """scale2ref stretched the first picture to the second's size: a 4:3 beside a 16:9 came
+        out 16:9. Both now sit in boxes as tall as the taller one, letterboxed."""
+        out = OUT / "g411a_compare.png"
+        script("look.py", self.red43, "--compare", self.blue169, "--at", "1", "--no-timecode", "-o", out)
+        self.assertEqual(png_size(out), (1280, 480))
+        top_of_blue = self._rgb(out, 960, 10)
+        self.assertLess(top_of_blue[2], 100, top_of_blue)  # the letterbox, not blue picture
+
+    def test_look_shows_a_non_square_pixel_source_at_its_display_aspect(self):
+        out = OUT / "g411a_sar_at.png"
+        script("look.py", self.sar, "--at", "1", "--no-timecode", "-o", out)
+        # the displayed picture's own 320x180: squared, and not enlarged to --width's 1280
+        self.assertEqual(png_size(out), (320, 180))
+
+    def test_scenes_sheet_picks_each_scene_start_by_time_on_vfr(self):
+        doc = json.loads(script("scenes.py", self.vfr, "--sheet", OUT / "g411a_vfr_sheet.png", "--no-timecode",
+                                "--json", "--overwrite").stdout)
+        starts = [s["start"] for s in doc["scenes"]]
+        self.assertEqual(len(starts), 3, starts)
+        self.assertAlmostEqual(starts[2], 3.0, delta=0.05)
+        tile_w = 1280 // 3 // 2 * 2
+        green = self._rgb(OUT / "g411a_vfr_sheet.png", 2 + 2 * (tile_w + 2) + tile_w // 2, 60)
+        self.assertGreater(green[1], 100, green)
+        self.assertLess(green[2], 80, green)
+
+
+class NotMeasuredAnalysisTests(unittest.TestCase):
+    """#403: a result says what was measured. A picture that fills its frame is not a crop, and a
+    guess made for SDR-tagged pictures is not made about an HDR one."""
+
+    @classmethod
+    def setUpClass(cls):
+        if not shutil.which("ffmpeg"):
+            raise unittest.SkipTest("ffmpeg not on PATH")
+        cls.dir = OUT / "not_measured"
+        cls.dir.mkdir(parents=True, exist_ok=True)
+
+    def clip(self, name, source, *extra):
+        p = self.dir / name
+        if not p.exists():
+            sh("ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", source, *extra, "-c:v", "libx264", "-pix_fmt", "yuv420p", p)
+        return p
+
+    def test_cropdetect_reports_a_bar_free_frame_as_the_frame_whatever_round_is(self):
+        """180 and 1080 are not multiples of 16: the filter's own rounding made a bar-free frame
+        read 320x176 (1920x1072), and the no-bars branch compared that with the source's size."""
+        full = self.clip("full_320x180.mp4", "testsrc2=s=320x180:r=30:d=2")
+        for extra in ([], ["--round", "16"], ["--round", "2"], ["--round", "32"]):
+            with self.subTest(round=extra):
+                data = json.loads(script("cropdetect.py", full, "--seconds", "1", "--samples", "2", "--json", *extra).stdout)
+                self.assertEqual(data["crop"], {"width": 320, "height": 180, "x": 0, "y": 0})
+                self.assertEqual((data["source_width"], data["source_height"]), (320, 180))
+        # a real bar is still rounded as the filter's round option rounds it: compared with the
+        # filter's own reading at that round, not with numbers pinned here
+        bars = self.clip("bars_320x180.mp4", "testsrc2=s=320x140:r=30:d=2", "-vf", "pad=320:180:0:20:black")
+        for rnd in (16, 4, 3, 1):  # the filter takes 1 as 16 and doubles an odd value
+            with self.subTest(bars_round=rnd):
+                data = json.loads(script("cropdetect.py", bars, "--seconds", "1", "--samples", "1", "--round", str(rnd), "--json").stdout)
+                proc = sh("ffmpeg", "-hide_banner", "-nostdin", "-t", "1", "-i", bars, "-vf", f"cropdetect=round={rnd}:reset=1", "-f", "null", "-")
+                w, h, x, y = collections.Counter(re.findall(r"crop=(\d+):(\d+):(\d+):(\d+)", proc.stderr)).most_common(1)[0][0]
+                self.assertEqual(data["crop"], {"width": int(w), "height": int(h), "x": int(x), "y": int(y)})
+                self.assertLess(data["crop"]["height"], 180)
+
+    def test_probe_analyze_does_not_call_an_hdr_stream_sdr(self):
+        if "libx265" not in sh("ffmpeg", "-hide_banner", "-encoders").stdout:
+            self.skipTest("this build has no libx265 to make the PQ input with")
+        pq = self.dir / "pq.mp4"
+        if not pq.exists():
+            sh("ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=2", "-c:v", "libx265", "-pix_fmt", "yuv420p10le",
+               "-tag:v", "hvc1", "-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "bt2020nc",
+               "-x265-params", "colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:log-level=error", pq)
+        levels = json.loads(script("probe.py", pq, "--analyze").stdout)["levels"]
+        self.assertIsNone(levels["looks_like_log"])
+        self.assertTrue(levels["reason"].startswith("not_measured:"), levels)
+        self.assertIn("tagged HDR", levels["note"])
+        self.assertNotIn("normal display-referred SDR", levels["note"])
+        self.assertIn("y_avg", levels, "the numbers are still the measurement")
+        self.assertNotIn("[Log?]", script("probe.py", pq, "--analyze", "--compact").stdout)
+        sdr = self.clip("full_320x180.mp4", "testsrc2=s=320x180:r=30:d=2")
+        levels = json.loads(script("probe.py", sdr, "--analyze").stdout)["levels"]
+        self.assertIs(levels["looks_like_log"], False)
+        self.assertNotIn("reason", levels)
+
+
+class PacingTests(unittest.TestCase):
+    """Run the public CLI with measured picture timestamps and original PCM."""
+
+    @classmethod
+    def setUpClass(cls):
+        import tempfile
+        cls.folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.folder.cleanup)
+        cls.root = Path(cls.folder.name)
+
+    def media(self, name, rate="30", kind="talk", vfr=False):
+        path = self.root/(name+".mkv")
+        if path.exists():
+            return path
+        # A repeatable quiet 1 kHz bed; DC ramp is inaudible to the speech band, but an
+        # abrupt jump between two points on it clicks on the unfiltered original sound.
+        gap = "0.0008*sin(2*PI*1000*t)"
+        if kind == "ramp":
+            gap += "+0.3*(t-1.5)"
+        expr = f"if(between(t,0.8,2.2),{gap},0.16*sin(2*PI*440*t))"
+        if kind == "edges":
+            expr = f"if(between(t,0.3,2.7),{expr},0)"
+        if kind == "bed":
+            expr = "0.15*sin(2*PI*440*t)"
+        args = ["ffmpeg", "-v", "error", "-nostdin", "-f", "lavfi", "-i",
+                f"testsrc2=size=48x32:rate={rate}:duration=3", "-f", "lavfi", "-i",
+                f"aevalsrc='{expr}':s=48000:d={3.003 if rate != '30' else 3}"]
+        if vfr:
+            args += ["-vf", "select='not(eq(mod(n,4),1))'", "-fps_mode", "vfr"]
+        subprocess.run([*args, "-c:v", "ffv1", "-c:a", "pcm_s24le", str(path)], check=True)
+        return path
+
+    def call(self, tool, *argv, ok=True):
+        result = subprocess.run([sys.executable, str(SCRIPTS/(tool+".py")), *map(str,argv), "--json"],
+                                capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode == 0, ok, (result.stdout, result.stderr))
+        return json.loads(result.stdout)
+
+    def test_profile_references_floor_and_bgm_confidence(self):
+        a, b = self.media("floor"), self.media("constant", kind="bed")
+        output = self.root/"measured.json"
+        r = self.call("silence", a, "--extract-profile", "--references", b, "-o", output)
+        profile = json.loads(output.read_text())
+        self.assertEqual(r["profile"], profile)
+        self.assertEqual(profile["contract"], "pacing-profile@1")
+        meta = profile["probe_meta"]
+        self.assertEqual((meta["analysis_count"], meta["confidence"], meta["bgm_suspected"]), (2,"low",True))
+        self.assertTrue(meta["warnings"])
+        floors = sorted(row["measurements"]["noise_floor_db"] for row in meta["samples"])
+        self.assertAlmostEqual(meta["between_files"]["noise_floor_db"]["median"], sum(floors)/2)
+        self.assertAlmostEqual(meta["between_files"]["noise_floor_db"]["p95"], floors[0]*.05+floors[1]*.95)
+        self.assertTrue(meta["samples"][1]["bgm_reasons"])
+        self.assertAlmostEqual(meta["samples"][0]["measurements"]["noise_floor_db"], -65, delta=2)
+        self.assertGreater(meta["samples"][0]["interior_pauses"]["median"], 1300)
+        self.assertEqual(len(meta["between_files"]["noise_floor_db"]["range"]), 2)
+        self.assertTrue(profile["loudness"]["target_lufs"] < 0)
+        self.assertGreater(profile["video_rhythm"]["median_shot_ms"], 0)
+        self.call("silence", a, "--profile", output, "--dry-run")
+
+    def test_mp4_delivery_with_zero_and_shifted_source_clocks(self):
+        source = self.media("mp4-clock", "30000/1001")
+        normal = self.root/"normal.mp4"
+        shifted = self.root/"shifted.mp4"
+        subprocess.run(["ffmpeg", "-v", "error", "-i", str(source), "-c:v", "libx264", "-c:a", "aac", str(normal)], check=True)
+        subprocess.run(["ffmpeg", "-v", "error", "-i", str(normal), "-c", "copy", "-output_ts_offset", "5", str(shifted)], check=True)
+        for path in (normal, shifted):
+            output = self.root/("delivered-"+path.name)
+            self.call("silence", path, "--profile", "youtube-talk", "-o", output)
+            gate = self.call("verify", output, "--source", path, "--profile", "youtube-talk")
+            self.assertTrue(gate["checks"]["delivery_audio_content"])
+            self.assertTrue(gate["checks"]["delivery_picture_content"])
+            self.assertTrue(gate["checks"]["delivery_sync"])
+
+    def test_cfr_vfr_protection_and_independent_wrong_master(self):
+        for rate,vfr in [("30",False), ("30000/1001",True)]:
+            with self.subTest(rate=rate):
+                stem = "vfr" if vfr else "cfr"
+                source = self.media(stem, rate, vfr=vfr)
+                protected = self.root/(stem+"-protect.json")
+                protected.write_text('[{"start_ms":1300,"end_ms":1500,"reason":"emphasis"}]')
+                output = self.root/(stem+"-master.mkv")
+                options = ["--profile", "youtube-talk", "--protect-ranges", protected]
+                planned = self.call("silence", source, *options, "-o", output, "--dry-run")
+                self.assertFalse(output.exists())
+                report = self.call("silence", source, *options, "-o", output)
+                plan = report["cut_plan"]
+                self.assertEqual(plan, planned["cut_plan"])
+                self.assertEqual(plan["cut_count"], 2)
+                self.assertTrue(plan["long_pause_candidates"])
+                gate = self.call("verify", output, "--source", source, *options)
+                self.assertTrue(all(gate["checks"].values()))
+                # Simulate a writer that ignores the plan. A clean receipt or the same
+                # profile supplied to both processes must never certify this original.
+                gate = self.call("verify", source, "--source", source, *options, ok=False)
+                self.assertFalse(gate["checks"]["kept_content"])
+                self.assertFalse(gate["checks"]["residual"])
+
+    def test_nonzero_splice_fails_without_fade_and_passes_with_it(self):
+        from _common.pacing import preset
+        source = self.media("ramp", kind="ramp")
+        for mode in ("none", "micro_fade"):
+            with self.subTest(mode=mode):
+                data = preset("youtube-talk")
+                data["silence_detection"]["noise_floor_db"] = -60
+                data["audio_seam"]["seam_mode"] = mode
+                profile, output = self.root/(mode+".json"), self.root/(mode+".mkv")
+                profile.write_text(json.dumps(data))
+                gate = self.call("silence", source, "--profile", profile, "-o", output, ok=mode=="micro_fade")
+                if mode == "micro_fade":
+                    self.assertTrue(gate["verified"])
+                    gate = self.call("verify", output, "--source", source, "--profile", profile)
+                else:
+                    self.assertFalse(output.exists())
+                    self.assertEqual(gate["status"], "failed")
+                self.assertEqual(gate["checks"]["clicks"], mode=="micro_fade")
+                self.assertEqual(len(gate["boundary_sample_deltas"]), 1)
+
+    def test_saved_plan_replay_rejects_a_changed_review_map_before_publication(self):
+        source = self.media("replay")
+        output = self.root/"replayed.mkv"
+        saved = self.root/"reviewed.json"
+        report = self.call("silence", source, "--profile", "youtube-talk", "-o", output, "--plan", saved)
+        plan = json.loads(saved.read_text())
+        self.assertEqual(plan["cut_plan"], report["cut_plan"])
+        self.assertFalse(output.exists())
+        result = self.call("render", saved)
+        self.assertTrue(result["tool_result"]["verified"])
+        before = output.read_bytes()
+        plan["cut_plan"]["keep"][0]["end_frame"] -= 1
+        saved.write_text(json.dumps(plan))
+        self.call("render", saved, "--overwrite", ok=False)
+        self.assertEqual(output.read_bytes(), before)
+
+    def test_head_and_tail_are_measured_below_interior_detection_floor(self):
+        from _common.pacing import pauses, preset
+        detection = preset("youtube-talk")["silence_detection"]
+        self.assertEqual(pauses([-100, -12, -100, -100], 40, detection), [(0, 10), (20, 40)])
+        source = self.media("head-tail", kind="edges")
+        output = self.root/"trimmed-edges.mkv"
+        self.call("silence", source, "--profile", "sns-short", "-o", output)
+        gate = self.call("verify", output, "--source", source, "--profile", "sns-short")
+        self.assertTrue(gate["checks"]["leading"] and gate["checks"]["trailing"])
+        self.assertEqual(gate["cut_plan"]["cut_count"], 3)
+
+    def test_zero_cross_shift_finds_smallest_multichannel_discontinuity(self):
+        from _common.pacing_edit import splice_shift
+        pcm = [0]*60
+        pcm[10:16] = [-70, 70, -200, 200, -1, 1]
+        pcm[30:36] = [80, -80, 100, -100, 1, -1]
+        self.assertEqual(splice_shift(pcm, 2, 7, 16, 1), 1)
+        self.assertEqual(splice_shift(pcm, 2, 7, 16, 0), 0)
+
+    def test_refuses_bad_ranges_and_input_alias_even_with_overwrite(self):
+        source = self.media("guard")
+        before = source.read_bytes()
+        self.call("silence", source, "--profile", "sns-short", "-o", source, "--overwrite", ok=False)
+        invalid = self.root/"invalid.json"
+        invalid.write_text('[{"start_ms":120,"end_ms":90,"reason":"bad"}]')
+        dest = self.root/"not-written.mkv"
+        self.call("silence", source, "--profile", "podcast-natural", "--protect-ranges", invalid, "-o", dest, ok=False)
+        self.assertFalse(dest.exists())
+        self.assertEqual(source.read_bytes(), before)
 
 
 if __name__ == "__main__":

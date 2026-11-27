@@ -7,7 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const skillRoot = path.resolve(__dirname, '..');
+const skillRoot = path.resolve(__dirname, '..', 'archify');
 const cli = path.join(skillRoot, 'bin/archify.mjs');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'archify-legend-contract-'));
 let sequence = 0;
@@ -61,14 +61,14 @@ const FIXTURES = {
     ],
   },
   lifecycle: {
-    schema_version: 1,
+    schema_version: 3,
     diagram_type: 'lifecycle',
-    meta: { title: 'No Waiting or Failure', viewBox: [720, 566] },
-    lanes: [{ id: 'main', label: 'Lifecycle' }],
+    meta: { title: 'No Waiting or Failure' },
+    mainPath: ['started', 'running', 'completed'],
     states: [
-      { id: 'started', type: 'start', label: 'Started', lane: 'main', col: 0 },
-      { id: 'running', type: 'active', label: 'Running', lane: 'main', col: 1 },
-      { id: 'completed', type: 'success', label: 'Completed', lane: 'main', col: 2 },
+      { id: 'started', type: 'start', label: 'Started' },
+      { id: 'running', type: 'active', label: 'Running' },
+      { id: 'completed', type: 'success', label: 'Completed' },
     ],
     transitions: [
       { from: 'started', to: 'running' },
@@ -90,8 +90,13 @@ const AUTO_KINDS = {
   workflow: ['frontend', 'backend'],
   sequence: ['emphasis', 'return'],
   dataflow: ['default'],
-  lifecycle: ['start', 'active', 'success'],
+  lifecycle: ['start', 'active', 'success', 'final'],
 };
+
+// Structural entries a renderer appends after its kind catalog when the
+// diagram draws the structure they explain (lifecycle final states).
+const STRUCTURAL = { lifecycle: ['final'] };
+const legendOrder = (type) => [...CATALOGS[type], ...(STRUCTURAL[type] || [])];
 
 function clone(value) {
   return JSON.parse(JSON.stringify(value));
@@ -107,7 +112,9 @@ function run(type, doc, command = 'render') {
   const id = sequence++;
   const input = path.join(tmp, `${id}-${type}.json`);
   const output = path.join(tmp, `${id}-${type}.html`);
-  fs.writeFileSync(input, JSON.stringify(doc));
+  const source = clone(doc);
+  source.meta.output ??= `${type}.html`;
+  fs.writeFileSync(input, JSON.stringify(source));
   const args = command === 'render'
     ? [cli, 'render', type, input, output]
     : [cli, 'validate', type, input, '--json'];
@@ -177,7 +184,7 @@ test('Issue #52 dataflow and lifecycle reproductions publish truthful default le
 
   const lifecycle = canonicalSvg(render('lifecycle', FIXTURES.lifecycle));
   const lifecycleLegend = lifecycle.slice(lifecycle.indexOf('<!-- Legend -->'));
-  assert.deepEqual(attrValues(lifecycleLegend, 'data-legend-semantic-kind'), ['start', 'active', 'success']);
+  assert.deepEqual(attrValues(lifecycleLegend, 'data-legend-semantic-kind'), ['start', 'active', 'success', 'final']);
   assert.doesNotMatch(lifecycleLegend, /waiting|failure \/ exit/i);
   assert.deepEqual(attrValues(lifecycleLegend, 'data-legend-kind'), ['start', 'active', 'success']);
 });
@@ -185,7 +192,7 @@ test('Issue #52 dataflow and lifecycle reproductions publish truthful default le
 test('all mode follows each renderer-owned stable catalog order', () => {
   for (const type of Object.keys(FIXTURES)) {
     const html = render(type, withLegend(type, { mode: 'all' }));
-    assert.deepEqual(legendKinds(html), CATALOGS[type], type);
+    assert.deepEqual(legendKinds(html), legendOrder(type), type);
   }
 });
 
@@ -221,7 +228,7 @@ test('visibility overrides apply after auto/all and empty legends leave no chrom
     const expected = AUTO_KINDS[type]
       .filter((kind) => kind !== kinds.hidden)
       .concat(kinds.forced)
-      .sort((left, right) => CATALOGS[type].indexOf(left) - CATALOGS[type].indexOf(right));
+      .sort((left, right) => legendOrder(type).indexOf(left) - legendOrder(type).indexOf(right));
     assert.deepEqual(legendKinds(html), expected, type);
   }
 
@@ -235,11 +242,20 @@ test('visibility overrides apply after auto/all and empty legends leave no chrom
   );
 
   for (const type of Object.keys(FIXTURES)) {
-    const entries = Object.fromEntries(AUTO_KINDS[type].map((kind) => [kind, { visible: false }]));
+    const entries = Object.fromEntries(AUTO_KINDS[type]
+      .filter((kind) => !(STRUCTURAL[type] || []).includes(kind)).map((kind) => [kind, { visible: false }]));
     const empty = canonicalSvg(render(type, withLegend(type, { entries })));
     assert.doesNotMatch(empty, />Legend</, type);
     assert.doesNotMatch(empty, /data-legend/, type);
   }
+
+  // An explicit visible: true keeps the lifecycle final key even when it is the only entry left.
+  const onlyFinal = Object.fromEntries(AUTO_KINDS.lifecycle
+    .filter((kind) => kind !== 'final').map((kind) => [kind, { visible: false }]));
+  onlyFinal.final = { visible: true };
+  const finalOnly = canonicalSvg(render('lifecycle', withLegend('lifecycle', { entries: onlyFinal })));
+  assert.match(finalOnly, />Legend</);
+  assert.deepEqual(attrValues(finalOnly.slice(finalOnly.indexOf('<!-- Legend -->')), 'data-legend-semantic-kind'), ['final']);
 });
 
 test('label overrides round-trip through all five public renderers', () => {
@@ -383,7 +399,7 @@ test('measured legend rows share baselines and stay within the viewBox for local
   const svg = canonicalSvg(render('lifecycle', doc));
   const viewBox = attrValues(svg.match(/<svg\b[^>]*>/)?.[0] || '', 'viewBox')[0].split(/\s+/).map(Number);
   const tags = [...svg.matchAll(/<g\b[^>]*data-legend-semantic-kind="[^"]+"[^>]*>/g)].map((match) => match[0]);
-  assert.equal(tags.length, CATALOGS.lifecycle.length);
+  assert.equal(tags.length, legendOrder('lifecycle').length);
   const boxes = tags.map((tag) => ({
     x: Number(attrValues(tag, 'data-legend-x')[0]),
     y: Number(attrValues(tag, 'data-legend-baseline')[0]),
@@ -402,3 +418,17 @@ test('measured legend rows share baselines and stay within the viewBox for local
 });
 
 process.on('exit', () => fs.rmSync(tmp, { recursive: true, force: true }));
+
+test('legend entries reserve the width of their rendered label font', async () => {
+  const { renderLegend } = await import('../archify/renderers/shared/legend.mjs');
+  const label = 'post-start-input-writer';
+  const svg = renderLegend({
+    entries: [{ kind: 'a', label }, { kind: 'b', label: 'next' }],
+    layout: { x: 0, baselineY: 100, width: 2000, fontSize: 8 },
+    renderSwatch: () => '<rect/>',
+  });
+  const [first, second] = [...svg.matchAll(/data-legend-x="([\d.]+)"/g)].map((match) => Number(match[1]));
+  const fontSize = Number(svg.match(/<text x="[\d.]+" y="[\d.]+" class="t-muted" font-size="([\d.]+)"/)[1]);
+  // Monospace label text advances 0.6em per ASCII character after the swatch.
+  assert.ok(second - first >= 14 + 8 + label.length * fontSize * 0.6, JSON.stringify({ first, second, fontSize }));
+});

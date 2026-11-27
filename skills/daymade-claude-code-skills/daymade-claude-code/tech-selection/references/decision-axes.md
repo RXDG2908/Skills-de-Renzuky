@@ -93,6 +93,16 @@ Criteria are written as imperatives with decidable steps. "Keep it simple" and
 > 「提前设计好数据结构的话，数据结构是最重要的。算法是另外的……你如果数据结构一开始没设计好，那后面你会花很多的精力……但是你也不要去过度工程，要去设计一个可迭代的、长期可维护的技术方案」
 > 「我写需求，数据结构你来定」
 
+For a capped hosted database alongside an existing object store, assign each persisted payload
+before comparing plans: raw media, source files and large blobs normally belong in object storage;
+the database holds the fields needed for queries, ACL, relations, transactions and required history,
+with stable object references. Keep small binary values in the database when a named consumer or
+transaction requirement justifies them; this is a workload decision, not a blanket blob ban.
+The selecting agent estimates growth for both stores from representative payloads, retention and
+history, then checks the chosen provider/account's actual limits and permissions. Unverified limits,
+account eligibility and access stay `unknown`. Splitting accounts does not substitute for this data
+placement and capacity design; evaluate it only if the verified workload and provider terms justify it.
+
 ---
 
 ### Axis 6 · End-to-end usable beats polishing one link
@@ -138,6 +148,7 @@ Criteria are written as imperatives with decidable steps. "Keep it simple" and
 
 - **Trigger**: Any "why this one" argument, and any conclusion that reads technical acceptance as business acceptance.
 - **Criterion**: Split the argument into independent axes and evidence each separately. Axis A — implementation path (is it technically feasible and stable — proven by probe). Axis B — product reason (did the business result improve — proven by a business measurement). Evidence for A may never be cited for B. Decidable form: if the argument contains "it passed technical verification, therefore it is better for the business" → `fail`. This is the mirror of Axis 1 — Axis 1 forbids swapping the measured object; Axis 9 forbids borrowing evidence across axes.
+- **Prerequisite necessity**: For each proposed binding, version/path pin or compatibility requirement, name its authority (the user's current requirement, a current external contract or an observed consumer) and the user-visible failure caused by omitting it. Test whether the action needs a persistent dependency at all, or only current-request addressing/provenance. Repeated drift is a reason to challenge the dependency before building another rebinding mechanism. Drop an agent-invented constraint supported only by the old implementation; resolve a genuine remaining contract uncertainty only when it changes the next authorized action. When the user explicitly retires compatibility, follow that boundary instead of restoring the retired interface to satisfy old configuration. Preserve separately required original records and recovery evidence without treating them as a requirement to keep the old runtime interface.
 - **Kills**: Candidates justified by technical feasibility, benchmark numbers, or green tests when the claim is business value. "More advanced / more mature" offered as a business reason.
 - **Scope**: Cross-scenario.
 

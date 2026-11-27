@@ -4,7 +4,10 @@ description: >-
   Launches and manages the local OpenAI Codex CLI as a non-interactive coding sub-agent via ChatGPT
   OAuth, never API keys. Use to delegate coding tasks to Codex, run codex exec, generate or
   refactor code, or get a Codex code review; phrases like 'codex', 'run codex', 'codex exec',
-  'delegate to codex'.
+  'delegate to codex'. Also route here for local Codex upgrades (including prereleases),
+  shared app-server daemon lifecycle and fault recovery:
+  daemon restart, Codex hooks or spawns failing with 'Too many open files', fd exhaustion
+  diagnostics; phrases like 'codex daemon', 'daemon 重启', 'Too many open files'.
 ---
 
 # Local Codex
@@ -15,15 +18,16 @@ Delegate coding tasks to the local OpenAI Codex CLI agent using the authorized C
 
 - User wants to generate, refactor, or review code via Codex
 - User wants to run `codex exec` for non-interactive tasks
-- User wants to use Codex's GPT-5.5 agent capabilities
+- User wants to use Codex's non-interactive coding agent capabilities
 - User mentions "codex", "run codex", "delegate to codex"
 
 ## Authentication (ChatGPT OAuth)
 
-**CRITICAL**: Use ChatGPT OAuth through the selected credential store. **Do NOT set `OPENAI_API_KEY` or pass API keys** for this workflow. Keep the authentication route separate from the account's allowance and extra Credit policy; OAuth does not guarantee that long work cannot consume extra Credit.
+**CRITICAL**: Use ChatGPT OAuth through the selected credential store. **Do NOT set `OPENAI_API_KEY`, `CODEX_API_KEY`, or pass API keys** for this workflow (the bundled wrapper strips both environment variables before launching Codex). Keep the authentication route separate from the account's allowance and extra Credit policy; OAuth does not guarantee that long work cannot consume extra Credit.
 
 - Resolve the actual `CODEX_HOME` and store; the desktop app and CLI can share credentials.
-- Before login, account switching or token recovery, read [the OAuth guide](references/oauth-guide.md). For a running native owner, [compare its account with the saved login first](references/oauth-guide.md#existing-native-owner-recovery); choose saved-login adoption, token recovery or new authorization from the observed state. Retain [independent-grant recovery](references/oauth-guide.md#remote-account-switch-and-expired-login-recovery), explicit single-owner transfers and separate access, process-adoption and business-continuation checks.
+- For a session managed by a project's Account Manager, enter that project's routine-switch SOP first. Use its deployed operation with the explicit target SID or its documented current-session form; let that operation perform its own binding checks. Query and recover the original request ID. Missing deployed behavior goes to a separately scoped repair, not builds, upgrades or broad quota refreshes inside the routine switch. An unknown managed request stays with that manager; it does not authorize raw RPC or a new login.
+- For other login, account switching or token recovery, read [the OAuth guide](references/oauth-guide.md). For a running native owner, [compare its account with the saved login first](references/oauth-guide.md#existing-native-owner-recovery); choose saved-login adoption, token recovery or new authorization from the observed state. Retain [independent-grant recovery](references/oauth-guide.md#remote-account-switch-and-expired-login-recovery), explicit single-owner transfers and separate access, process-adoption and business-continuation checks.
 - Before a native quota query, read [refresh ownership](references/oauth-guide.md#bind-refresh-ownership-before-native-queries); a nominally read-only query can refresh credentials.
 - For quota-driven continuation on another authorized account, use [the included-usage check](references/oauth-guide.md#quota-driven-continuation) before substantial execution; cached login or a new default file is not that check.
 
@@ -36,7 +40,7 @@ The skill auto-detects Codex CLI in this order:
 2. `which codex` — the executable first on the wrapper process's PATH, including
    npm global installs under nvm (`~/.nvm/versions/node/*/bin/codex`). This lookup
    does not execute an interactive shell's alias or function.
-3. `/Applications/ChatGPT.app/Contents/Resources/codex` — the copy bundled inside
+3. `/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex` — the copy bundled inside
    ChatGPT.app, fallback only. Its version tracks the Desktop app and can diverge from
    the npm build, so it is deliberately last.
 
@@ -107,12 +111,12 @@ available, Minions' public session-bound diagnostic owns the mechanical gate.
 python3 scripts/codex_wrapper.py exec "<prompt>" [<workdir>] [<model>] [<sandbox>] [<timeout>]
 ```
 
-Example:
+Example (pass `""` or omit `<model>` to use Codex's configured default model):
 ```bash
 python3 scripts/codex_wrapper.py exec \
   "Write a Python function to calculate fibonacci" \
   /tmp \
-  gpt-5.5 \
+  "" \
   workspace-write \
   300
 ```
@@ -127,7 +131,7 @@ Example:
 ```bash
 python3 scripts/codex_wrapper.py review \
   /path/to/repo \
-  gpt-5.5 \
+  "" \
   true \
   300
 ```
@@ -157,6 +161,26 @@ rather than a second parameter or output-field table.
 - Use `--ephemeral` for one-off tasks (no session persistence)
 
 ## Session Management
+
+For a session reporting `400 Bad Request` or another model-request failure, use
+[model-request diagnostics](references/model-request-diagnostics.md) before
+changing configuration or resuming work. It covers complete error capture,
+verified HTTP/WebSocket transport, request-byte provenance, compression controls
+and recovery checks on the original SID.
+
+For a local Codex upgrade, follow
+[the coordinated CLI and App Server upgrade](references/shared-daemon-maintenance.md#upgrade-the-cli-and-shared-app-server-together).
+
+For native automatic-update eligibility, an authorized shared-daemon restart
+or package replacement, or fault recovery when Codex hooks or spawns fail with
+`Too many open files`, read
+[shared daemon maintenance](references/shared-daemon-maintenance.md). Preserve
+affected work, retain an independent operation receipt, and verify continuation
+under the original session IDs; a new daemon is not proof that tasks resumed.
+
+For client/backend version differences or a proposed local patch, use that
+guide's [target-package assessment](references/shared-daemon-maintenance.md#assess-the-target-package-before-requiring-patches)
+before treating a custom build as necessary.
 
 For multi-step tasks, Codex supports session resume:
 ```bash

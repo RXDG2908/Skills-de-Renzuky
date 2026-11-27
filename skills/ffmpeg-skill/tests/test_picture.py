@@ -4,6 +4,7 @@
     python3 tests/test_picture.py       # this group alone
     python3 tests/test_all.py            # every group
 """
+import argparse
 import collections
 import contextlib
 import io
@@ -11,21 +12,67 @@ import json
 import os
 import platform
 import re
+import shlex
 import shutil
 import subprocess
+import struct
 import sys
 import tempfile
 import unittest
 import unittest.mock
 from pathlib import Path
+from xml.sax.saxutils import escape
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _fixtures import MediaFixtures, OUT, SCRIPTS, TONES, _ass_advance, _ass_ink_columns, _ass_ink_rows, _emoji_assets, _families_for, _family_installed, _frame_ink, _is_faststart, _no_fontconfig, _pixel_at, script, sh  # noqa: E402
+from _fixtures import MediaFixtures, OUT, SCRIPTS, TONES, frame_rgb, legal_range_clip, sar_clip, tiny_clip, _ass_advance, _ass_ink_columns, _ass_ink_rows, _emoji_assets, _families_for, _family_installed, _frame_ink, _is_faststart, _no_fontconfig, _pixel_at, script, sh  # noqa: E402
 from _common import default_font_file, detect_script, escape_filter_path, font_family_for_script, font_for_script, probe  # noqa: E402
 
 
 class PictureTests(MediaFixtures):
     """Caption, overlay, graphics, color, redact, deinterlace, denoise, stabilize, background and grid, plus fonts, emoji, shaping and caption wrap."""
+
+    def test_rtl_caption_keeps_punctuation_and_karaoke_in_reading_order(self):
+        from _common import script_font_status
+
+        def rgb(path, second):
+            return subprocess.run(["ffmpeg", "-v", "error", "-ss", str(second), "-i", str(path),
+                                   "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+                                  capture_output=True, check=True).stdout
+
+        def ink_mask(data):
+            return bytes(max(data[i:i + 3]) > 96 for i in range(0, len(data), 3))
+
+        for lang, words in (("he", "שלום זה מבחן"), ("ar", "مرحبا هذا اختبار"), ("en", "Hello this works")):
+            with self.subTest(lang=lang), tempfile.TemporaryDirectory(dir=OUT) as tmp:
+                if lang != "en" and script_font_status(lang) != "available":
+                    continue
+                folder = Path(tmp)
+                source = tiny_clip(folder / "black.mp4", "color=black:s=640x360:r=25", seconds=3)
+                cues = folder / "cues.txt"
+                plain = folder / "plain.mp4"
+                args = ("--lang", lang, "--size", "34", "--outline", "0", "--shadow", "0",
+                        "--quality", "0", "--fast", "--json")
+                if lang != "en":
+                    cues.write_text(f"0-1 {words}?\n1-2 \u200f{words}?\u200f\n", encoding="utf-8")
+                    script("caption.py", source, "--text", cues, "-o", plain, *args)
+                    unmarked, marked = (ink_mask(rgb(plain, t)) for t in (0.4, 1.4))
+                    self.assertGreater(sum(unmarked), 100)
+                    self.assertEqual(unmarked, marked, "terminal punctuation should match an explicit RTL cue")
+                cues.write_text(f"0-2.7 {words}\n", encoding="utf-8")
+                out, ass = folder / "karaoke.mp4", folder / "karaoke.ass"
+                script("caption.py", source, "--text", cues, "--karaoke", "--karaoke-timing", "even",
+                       "--highlight-color", "FF2222", "--color", "FFFFFF", "--write-ass", ass, "-o", out, *args)
+                style = next(line for line in ass.read_text(encoding="utf-8").splitlines() if line.startswith("Style:"))
+                self.assertEqual(style.rsplit(",", 1)[1], "1" if lang == "en" else "-1")
+                frame = rgb(out, 0.7)
+                reds = [(i // 3) % 640 for i in range(0, len(frame), 3)
+                        if frame[i] > 150 and frame[i] > frame[i + 1] + 75 and frame[i] > frame[i + 2] + 75]
+                self.assertGreater(len(reds), 30, "first word should have visible red highlight")
+                centre = sum(reds) / len(reds)
+                if lang == "en":
+                    self.assertLess(centre, 320)
+                else:
+                    self.assertGreater(centre, 320)
 
     # ---------------------------------------------------------------- deinterlace
     def test_deinterlace_frame_mode_keeps_fps(self):
@@ -69,6 +116,30 @@ class PictureTests(MediaFixtures):
 
     def test_redact_out_of_bounds_refused(self):
         script("redact.py", self.src, "--x", "1200", "--y", "0", "--width", "200", "--height", "200", expect_fail=True)
+
+    def test_redact_blur_strength_1_blurs_colour_only_detail(self):
+        """Review of #521: the chroma radius was radius // 2, 0 at --blur-strength 1 for every
+        region, so detail carried by colour alone (constant luma) stayed readable. It is at least
+        1 wherever the chroma plane can hold it. A one-pixel chroma checkerboard on flat luma:
+        its spread inside a 16x16 region falls from 60 to well under 20 (6 here; 60 before)."""
+        src = OUT / "redact_chroma_detail.mp4"
+        sh("ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
+           "color=c=gray:s=64x64:r=25:d=1,format=yuv420p,"
+           "geq=lum=128:cb='128+60*(2*mod(X+Y\\,2)-1)':cr='128-60*(2*mod(X+Y\\,2)-1)'",
+           "-c:v", "libx264", "-qp", "0", "-pix_fmt", "yuv420p", src)
+        out = OUT / "redact_chroma_detail_out.mp4"
+        script("redact.py", src, "--x", "16", "--y", "16", "--width", "16", "--height", "16", "--blur-strength", "1", "-o", out)
+
+        def u_spread(path):
+            raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-frames:v", "1", "-f", "rawvideo",
+                                  "-pix_fmt", "yuv420p", "-"], capture_output=True, check=True).stdout
+            u = raw[64 * 64:64 * 64 + 32 * 32]
+            # the region's chroma is 8..15 on the half-size plane; its edge pairs are shared
+            vals = [u[y * 32 + x] for y in range(9, 15) for x in range(9, 15)]
+            mean = sum(vals) / len(vals)
+            return (sum((v - mean) ** 2 for v in vals) / len(vals)) ** 0.5
+        self.assertGreater(u_spread(src), 50)
+        self.assertLess(u_spread(out), 20, "the colour-only detail inside the region was not blurred")
 
     def test_redact_odd_dimensions_refused(self):
         script("redact.py", self.src, "--x", "0", "--y", "0", "--width", "101", "--height", "100", expect_fail=True)
@@ -155,8 +226,14 @@ class PictureTests(MediaFixtures):
         breakout payload must render literally, not start a sibling filter."""
         evil = OUT / "evil,drawtext=text=OWNED.mp4"
         sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", self.src, "-t", "2", "-c", "copy", evil)
-        proc = script("grid.py", evil, self.rot, "--cols", "2", "--rows", "1", "-o", OUT / "grid5.mp4")
-        self.assertIn("\\,drawtext=text=OWNED", proc.stderr, "comma in the filename-derived label must be escaped")
+        proc = script("grid.py", evil, self.rot, "--cols", "2", "--rows", "1", "-o", OUT / "grid5.mp4", "--json")
+        # since A178 the label reaches drawtext through its text file, so no part of the file name
+        # is in the filter graph at all (an escape is no longer what keeps it out)
+        cmd = shlex.split(json.loads(proc.stdout)["commands"][-1])
+        graph = cmd[cmd.index("-filter_complex") + 1]
+        self.assertIn("textfile=", graph)
+        self.assertNotIn("OWNED", graph, "the filename-derived label must not reach the filter graph")
+        self.assertEqual(probe(str(OUT / "grid5.mp4"))["video"]["width"], 960)
 
     # ---------------------------------------------------------------- background
     def test_background_solid_color(self):
@@ -287,6 +364,26 @@ class PictureTests(MediaFixtures):
         self.assertEqual(m["video"]["width"], 1280)
         self.assertEqual(m["video"]["height"], 720)
 
+    def test_stabilize_zoom_zero_keeps_the_framing_and_shows_the_edges(self):
+        """Audit A156 (class: a library default adds to what the caller's value says): vidstab's
+        optzoom=1 added its own zoom to --zoom, so --zoom 0 did not keep the original framing and
+        --crop black had almost no edge to fill (0 of 90 frames on this clip through 3.8.8). With
+        the zoom exactly --zoom, the corrected frames expose black edges."""
+        shaky = OUT / "shaky_wide_swing.mp4"
+        sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=480x300:rate=30",
+           "-t", "3", "-vf", "crop=320:180:x='80+50*sin(2*PI*t*1.3)':y='60+40*cos(2*PI*t*0.9)'",
+           "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", shaky)
+        out = OUT / "stab_zoom0_black.mp4"
+        script("stabilize.py", shaky, "--crop", "black", "--smoothing", "30", "-o", out)
+        edged = set()
+        for strip in ("crop=2:ih:0:0", "crop=2:ih:iw-2:0", "crop=iw:2:0:0", "crop=iw:2:0:ih-2"):
+            cmd = ["ffprobe", "-v", "error", "-f", "lavfi", "-i", f"movie={escape_filter_path(str(out))},{strip},signalstats",
+                   "-show_entries", "frame_tags=lavfi.signalstats.YLOW", "-of", "csv=p=0"]
+            lows = [float(x.strip(",")) for x in subprocess.run(cmd, stdout=subprocess.PIPE, text=True).stdout.split() if x.strip(",")]
+            self.assertTrue(lows, strip)
+            edged |= {i for i, low in enumerate(lows) if low <= 20}
+        self.assertGreaterEqual(len(edged), 10, f"only {len(edged)} frames show a black edge: the picture was zoomed")
+
     def test_stabilize_bad_crop_refused(self):
         script("stabilize.py", self.src, "--crop", "nonsense", expect_fail=True)
 
@@ -386,6 +483,32 @@ class PictureTests(MediaFixtures):
                                       f"line wider than the safe area: {line!r}")
         self.assertEqual(" ".join(l for _, lines in blocks for l in lines), text, "no word is lost or cut")
 
+    def test_caption_warns_when_a_cue_uses_30_over_a_2997_source(self):
+        with tempfile.TemporaryDirectory(dir=OUT) as tmp:
+            folder = Path(tmp)
+            source = tiny_clip(folder / "ntsc.mp4", "color=black:s=320x240:r=30000/1001", seconds=3)
+            self.assertAlmostEqual(probe(str(source))["video"]["fps"], 29.97, places=3)
+            cues = folder / "cues.txt"
+            cases = (("00:00:01:00-00:00:02:00 Hello", ["--fps", "30"], -0.002),
+                     ("00:00:01:00@30-00:00:02:00@30 Hello", [], -0.002),
+                     ("00:00:01:00-00:00:02:00 Hello", [], None),
+                     ("1-2 Hello", ["--fps", "30"], None))
+            for index, (line, flags, drift) in enumerate(cases):
+                with self.subTest(line=line, flags=flags):
+                    cues.write_text(line + "\n", encoding="utf-8")
+                    modes = ((), ("--dry-run",)) if index == 0 else (("--dry-run",),)
+                    for mode in modes:
+                        doc = json.loads(script("caption.py", source, "--text", cues, *flags, *mode,
+                                                "--fast", "-o", folder / f"written-{index}.mp4", "--json").stdout)
+                        warnings = [w for w in (doc.get("diagnostics") or {}).get("warnings", [])
+                                    if w["code"] == "caption_timecode_rate_mismatch"]
+                        if drift is None:
+                            self.assertEqual(warnings, [])
+                        else:
+                            self.assertEqual(len(warnings), 1)
+                            self.assertAlmostEqual(warnings[0]["drift_seconds"], drift, places=6)
+                            self.assertEqual(warnings[0]["cue_timecode"], "00:00:02:00")
+
     def test_phrase_wrap_burns_and_reports(self):
         """1.16 end to end: the dl1 and dl4 cues are burnt in, the ASS the run writes carries the
         phrase breaks, and the result document says which wrap produced them."""
@@ -413,8 +536,7 @@ class PictureTests(MediaFixtures):
                          ["A third line", "the tool times for me"])
 
     def test_caption_wraps_cjk_between_characters(self):
-        """Chinese has no spaces: the line breaks between any two characters, and every character
-        counts as a full em (Latin averages just over half)."""
+        """Unspaced Chinese wraps between available boundaries, at one em per ideograph."""
         import caption  # noqa: E402
         from _common import font_for_script  # noqa: E402
         if font_for_script("zh") is None:
@@ -435,6 +557,31 @@ class PictureTests(MediaFixtures):
         self.assertEqual("".join(lines), text, "no character is lost")
         self.assertIn("font:", proc.stderr, "a Chinese cue resolves a font by script")
         self.assertRegex(proc.stderr, r"cues: .*(wrapped|split)")
+
+    def test_chinese_phrase_preserves_words_in_written_srt_and_burn(self):
+        from _common import font_for_script
+        if font_for_script("zh") is None:
+            self.skipTest("this machine has no font covering zh")
+        cue = "我们一起来看看这个视频的效果吧"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            timed_text = root / "cue.txt"
+            source_srt = root / "source.srt"
+            timed_text.write_text(f"0:00-0:02 {cue}\n", encoding="utf-8")
+            source_srt.write_text(f"1\n00:00:00,000 --> 00:00:02,000\n{cue}\n", encoding="utf-8")
+            for flag, path in (("--text", timed_text), ("--srt", source_srt)):
+                with self.subTest(flag=flag):
+                    out = root / f"{path.stem}.mp4"
+                    written = root / f"{path.stem}_adjusted.srt" if flag == "--srt" else out.with_suffix(".srt")
+                    doc = json.loads(script("caption.py", self._small(), flag, path, "--lang", "zh",
+                                            "--size", "72", "--max-lines", "3",
+                                            "--fast", "-o", out, "--json").stdout)
+                    self.assertTrue(doc["verified"], doc.get("verification"))
+                    lines = [line for _, rows in self._srt_cues(written) for line in rows]
+                    self.assertGreater(len(lines), 1)
+                    self.assertEqual("".join(lines), cue)
+                    for word in ("看看", "视频", "效果"):
+                        self.assertTrue(any(word in line for line in lines), (word, lines))
 
     def test_caption_wrap_puts_mixed_script_text_back_exactly_as_written(self):
         """A wrap must never change the text: CJK gains no spaces, and the author's own spaces
@@ -508,6 +655,82 @@ class PictureTests(MediaFixtures):
         self.assertIn(r"{\kf50}alpha", body)
         self.assertIn(r"{\kf50}beta", body)
         self.assertIn(r"{\kf300}gamma", body)
+
+    def test_caption_karaoke_keeps_source_word_timings_after_srt_layout(self):
+        """Layout can rewrite the SRT, but word timings still belong to the caller's file."""
+        cases = [
+            ("unchanged", "00:00:00,500 --> 00:00:00,900", ["--min-duration", "0"],
+             [10, 5, 25], ["0:00:00.50", "0:00:00.60", "0:00:00.65", "0:00:00.90"]),
+            ("normalised", "00:00,500 --> 00:00,900", ["--min-duration", "0"],
+             [10, 5, 25], ["0:00:00.50", "0:00:00.60", "0:00:00.65", "0:00:00.90"]),
+            ("extended", "00:00:00,500 --> 00:00:00,900", [],
+             [10, 5, 85], ["0:00:00.50", "0:00:00.60", "0:00:00.65", "0:00:01.50"]),
+            # #505: the word timings move with the cues --offset moves (they came from the same
+            # transcript); unshifted, 0.05 s cut the first word short and 0.2 s lost the timings
+            ("offset", "00:00:00,500 --> 00:00:00,900", ["--offset", "0.05"],
+             [10, 5, 85], ["0:00:00.55", "0:00:00.65", "0:00:00.70", "0:00:01.55"]),
+            ("offset_past_the_words", "00:00:00,500 --> 00:00:00,900", ["--offset", "0.2"],
+             [10, 5, 85], ["0:00:00.70", "0:00:00.80", "0:00:00.85", "0:00:01.70"]),
+        ]
+        for name, timing, flags, durations, boundaries in cases:
+            for style in ("sweep", "word"):
+                with self.subTest(layout=name, style=style):
+                    srt = OUT / f"source_words_{name}_{style}.srt"
+                    srt.write_text(f"1\n{timing}\nhello big world\n\n", encoding="utf-8")
+                    sidecar = srt.with_suffix(".words.json")
+                    sidecar.write_text(json.dumps({"words": [
+                        {"word": "hello", "start": 0.5, "end": 0.6},
+                        {"word": "big", "start": 0.6, "end": 0.65},
+                        {"word": "world", "start": 0.65, "end": 0.9}]}), encoding="utf-8")
+                    before = (srt.read_bytes(), sidecar.read_bytes())
+                    ass = OUT / f"laid_out_words_{name}_{style}.ass"
+                    proc = script("caption.py", self._small(), "--srt", srt, "--karaoke",
+                                  "--karaoke-style", style, "--karaoke-timing", "even",
+                                  "--write-ass", ass, "--fast", "-o", ass.with_suffix(".mp4"), *flags)
+                    body = ass.read_text(encoding="utf-8-sig")
+                    if style == "sweep":
+                        self.assertEqual([int(n) for n in re.findall(r"\\kf(\d+)", body)], durations)
+                    else:
+                        intervals = [line.split(",")[1:3] for line in body.splitlines()
+                                     if line.startswith("Dialogue:")]
+                        self.assertEqual(intervals, [boundaries[i:i + 2] for i in range(3)])
+                    self.assertIn("word timings", proc.stderr)
+                    self.assertEqual((srt.read_bytes(), sidecar.read_bytes()), before)
+
+    def test_caption_karaoke_text_keeps_its_own_word_timing_source(self):
+        """--text supplies the cues even when --srt names another transcript with word timings."""
+        srt = OUT / "ignored_words.srt"
+        srt.write_text("1\n00:00:00,000 --> 00:00:01,000\nhello big world\n\n", encoding="utf-8")
+        srt.with_suffix(".words.json").write_text(json.dumps({"words": [
+            {"word": "hello", "start": 0, "end": 0.1},
+            {"word": "big", "start": 0.1, "end": 0.15},
+            {"word": "world", "start": 0.15, "end": 1}]}), encoding="utf-8")
+        text = OUT / "preferred_cues.txt"
+        text.write_text("0:00-0:01 fresh cue text\n", encoding="utf-8")
+        for sidecar in (False, True):
+            for style in ("sweep", "word"):
+                with self.subTest(sidecar=sidecar, style=style):
+                    ass = OUT / f"preferred_words_{sidecar}_{style}.ass"
+                    if sidecar:
+                        ass.with_suffix(".words.json").write_text(json.dumps({"words": [
+                            {"word": "fresh", "start": 0, "end": 0.2},
+                            {"word": "cue", "start": 0.2, "end": 0.5},
+                            {"word": "text", "start": 0.5, "end": 1}]}), encoding="utf-8")
+                    script("caption.py", self._small(), "--srt", srt, "--text", text,
+                           "--karaoke", "--karaoke-style", style, "--karaoke-timing", "even",
+                           "--write-ass", ass, "--fast", "-o", ass.with_suffix(".mp4"))
+                    body = ass.read_text(encoding="utf-8-sig")
+                    self.assertIn("fresh", body)
+                    self.assertNotIn("hello", body)
+                    if style == "sweep":
+                        self.assertEqual([int(n) for n in re.findall(r"\\kf(\d+)", body)],
+                                         [20, 30, 50] if sidecar else [33, 33, 33])
+                    else:
+                        boundaries = (["0:00:00.00", "0:00:00.20", "0:00:00.50", "0:00:01.00"] if sidecar
+                                      else ["0:00:00.00", "0:00:00.33", "0:00:00.66", "0:00:00.99"])
+                        self.assertEqual([line.split(",")[1:3] for line in body.splitlines()
+                                          if line.startswith("Dialogue:")],
+                                         [boundaries[i:i + 2] for i in range(3)])
 
     def test_caption_brand_styles_caption_block_sets_the_look(self):
         """brand.json's `styles.caption` is the documented 1.12 spelling, shared with graphics.py;
@@ -646,6 +869,49 @@ class PictureTests(MediaFixtures):
                 self.assertNotIn("no installed font covers", proc.stderr)
                 self.assertIn("FontName=DejaVu Sans", " ".join(doc["commands"]),
                               "the caller's font stands when coverage is unknown")
+
+    def test_caption_hands_ffmpeg_the_cues_it_read(self):
+        """#414: with nothing to lay out, the caller's SRT went to ffmpeg's SRT reader, which reads
+        another grammar: `00:01,000` (no hours) was refused as input_unreadable, and `00:00:01,5`
+        burned at 1.005 s where the tool counted 1.5 s. Such a file is burned (and muxed) as the
+        copy the tool writes; a file in the grammar both read is still given as it is."""
+        for name, body, want in (("nohour", "1\n00:01,000 --> 00:02,500\nhi\n\n", "00:00:01,000 --> 00:00:02,500"),
+                                 ("shortms", "1\n00:00:01,5 --> 00:00:02,5\nhi\n\n", "00:00:01,500 --> 00:00:02,500")):
+            with self.subTest(name=name):
+                src_srt = OUT / f"grammar_{name}.srt"
+                src_srt.write_text(body, encoding="utf-8")
+                out = OUT / f"grammar_{name}.mp4"
+                adjusted = OUT / f"grammar_{name}_adjusted.srt"
+                if adjusted.exists():
+                    adjusted.unlink()
+                doc = json.loads(script("caption.py", self._small(), "--srt", src_srt, "--fast", "-o", out, "--json").stdout)
+                self.assertEqual(doc["status"], "completed")
+                self.assertIn(want, adjusted.read_text(encoding="utf-8"))
+                burned = [c for c in doc["commands"] if "-vf" in c]
+                self.assertIn(adjusted.name, burned[0])
+                mux = OUT / f"grammar_{name}.mkv"
+                doc = json.loads(script("caption.py", self._small(), "--srt", src_srt, "--srt", f"{src_srt}:fr",
+                                        "--mode", "mux", "-o", mux, "--json").stdout)
+                self.assertEqual(doc["status"], "completed")
+                self.assertTrue(all(src_srt.name not in (t["file"] or "") for t in doc["tracks"]), doc["tracks"])
+                for stream in (0, 1):  # both tracks: the first goes through _adjusted.srt, the second _track1.srt
+                    muxed = sh("ffmpeg", "-v", "error", "-i", mux, "-map", f"0:s:{stream}", "-f", "srt", "-").stdout
+                    # the muxed track's start, give or take the container's own start (a few ms of audio priming)
+                    got = re.search(r"(\d+):(\d+):(\d+),(\d+) -->", muxed).groups()
+                    h, m, sec, ms = (int(x) for x in got)
+                    self.assertAlmostEqual(h * 3600 + m * 60 + sec + ms / 1000, 1.0 if name == "nohour" else 1.5,
+                                           delta=0.05, msg=f"track {stream}")
+        plain = OUT / "grammar_plain.srt"
+        plain.write_text("1\n00:00:01.000 --> 00:00:02.000\nhi\n\n", encoding="utf-8")
+        doc = json.loads(script("caption.py", self._small(), "--srt", plain, "--fast", "-o", OUT / "grammar_plain.mp4",
+                                "--dry-run", "--json").stdout)
+        self.assertIn(plain.name, [c for c in doc["commands"] if "-vf" in c][0], "a file both read alike is burned as it is")
+        # "-->" in a cue's text is dialogue to both readers (#427 review), not a timing line to judge
+        arrow = OUT / "grammar_arrow.srt"
+        arrow.write_text("1\n00:00:01,000 --> 00:00:02,000\nnext --> left\n\n", encoding="utf-8")
+        doc = json.loads(script("caption.py", self._small(), "--srt", arrow, "--fast", "-o", OUT / "grammar_arrow.mp4",
+                                "--dry-run", "--json").stdout)
+        self.assertIn(arrow.name, [c for c in doc["commands"] if "-vf" in c][0], "dialogue with --> is no reason to copy")
 
     def test_caption_dry_run_plans_the_same_file_the_real_run_burns(self):
         """--dry-run/--plan must describe the job the real run executes: when --offset/--max-lines/
@@ -969,6 +1235,72 @@ class PictureTests(MediaFixtures):
         for code in ("en", "ja", "es"):
             self.assertIn(code, subs_row[0]["value"])
 
+    def test_offset_shifts_every_track_of_a_multi_track_mux(self):
+        """Audit A61: --offset moved the first --srt of a multi-track mux and left the other
+        languages where they were; the layout flags are the first track's, and a note says so."""
+        files = {}
+        for lang, words in (("en", ("hello", "world")), ("ja", ("konnichiwa", "sekai"))):
+            f = files[lang] = OUT / f"offset_mux_{lang}.srt"
+            f.write_text(f"1\n00:00:00,200 --> 00:00:00,900\n{words[0]}\n\n2\n00:00:01,000 --> 00:00:02,000\n{words[1]}\n",
+                         encoding="utf-8")
+        out = OUT / "offset_mux.mkv"
+        doc = json.loads(script("caption.py", self.src, "--mode", "mux", "--srt", f"{files['en']}:en",
+                                "--srt", f"{files['ja']}:ja", "--offset", "0.5", "-o", out, "--json").stdout)
+
+        def first_cue(stream):
+            return float(sh("ffprobe", "-v", "error", "-select_streams", f"s:{stream}", "-show_entries",
+                            "packet=pts_time", "-of", "csv=p=0", out).stdout.split()[0])
+        # both files' first cue is at 0.2 s; each track's is now 0.5 s later, the same for both
+        self.assertAlmostEqual(first_cue(1), first_cue(0), places=2)
+        self.assertGreater(first_cue(1), 0.65)
+        self.assertTrue(any("offset_mux_ja.srt shifted by --offset +0.5" in n for n in doc["notes"]), doc["notes"])
+        self.assertTrue(any("first --srt only" in n for n in doc["notes"]), doc["notes"])
+        # an offset that would leave a track with no cue is refused before a file is written
+        empty = OUT / "offset_mux_empty.mkv"
+        for p in (empty, OUT / "offset_mux_empty_adjusted.srt", OUT / "offset_mux_empty_track1.srt"):
+            p.unlink(missing_ok=True)
+        for srts in ([f"{files['en']}:en", f"{files['ja']}:ja"], [str(files["en"])]):
+            with self.subTest(tracks=len(srts)):
+                argv = [a for f in srts for a in ("--srt", f)]
+                proc = script("caption.py", self.src, "--mode", "mux", *argv, "--offset=-30", "-o", empty, "--json",
+                              expect_fail=True)
+                self.assertEqual(proc.returncode, 1)
+                err = json.loads(proc.stdout)["error"]
+                self.assertEqual(err["kind"], "input", err)
+                self.assertIn("offset_mux_en.srt before 0", err["message"])
+                self.assertEqual(sorted(p.name for p in OUT.glob("offset_mux_empty*")), [])
+        # every track is checked, not the first alone: here the first keeps its second cue and
+        # only the added track would be empty
+        short = OUT / "offset_mux_short.srt"
+        short.write_text("1\n00:00:00,200 --> 00:00:00,400\nmijikai\n", encoding="utf-8")
+        proc = script("caption.py", self.src, "--mode", "mux", "--srt", f"{files['en']}:en", "--srt", f"{short}:ja",
+                      "--offset=-1", "-o", empty, "--json", expect_fail=True)
+        err = json.loads(proc.stdout)["error"]
+        self.assertEqual(err["kind"], "input", err)
+        self.assertIn("offset_mux_short.srt before 0", err["message"])
+        self.assertEqual(sorted(p.name for p in OUT.glob("offset_mux_empty*")), [])
+        # text cues are a cue source too: every one moved before 0 is the same refusal, not an
+        # empty SRT (or, with a frame rate to report in, an IndexError)
+        cue_file = OUT / "offset_mux_cues.txt"
+        cue_file.write_text("0:00-0:01 hello\n", encoding="utf-8")
+        proc = script("caption.py", self.src, "--mode", "mux", "--text", cue_file, "--offset=-30", "-o", empty,
+                      "--json", expect_fail=True)
+        self.assertNotIn("Traceback", proc.stderr)
+        err = json.loads(proc.stdout)["error"]
+        self.assertEqual(err["kind"], "input", err)
+        self.assertIn("offset_mux_cues.txt before 0", err["message"])
+        self.assertEqual(sorted(p.name for p in OUT.glob("offset_mux_empty*")), [])
+        # a dry run plans an added track an earlier step has not written yet under the name the
+        # real run reads: the shifted copy, not the unshifted source
+        pending = OUT / "offset_mux_pending.srt"
+        pending.unlink(missing_ok=True)
+        plan = json.loads(script("caption.py", self.src, "--mode", "mux", "--srt", f"{files['en']}:en", "--srt",
+                                 f"{pending}:ja", "--offset", "0.5", "-o", OUT / "offset_mux_plan.mkv", "--dry-run",
+                                 "--json").stdout)
+        planned = " ".join(" ".join(c) if isinstance(c, list) else str(c) for c in plan["commands"])
+        self.assertIn("offset_mux_plan_track1.srt", planned)
+        self.assertNotIn("offset_mux_pending.srt", planned)
+
     def test_mux_without_default_track_leaves_every_matroska_track_off(self):
         """Given two or more new subtitle streams and no --default-track, ffmpeg flags the first
         one `default` by itself -- the opposite of what the flag promises, and `tracks[].default`
@@ -1022,6 +1354,80 @@ class PictureTests(MediaFixtures):
             streams = sh("ffprobe", "-v", "error", "-select_streams", "s", "-show_entries", "stream=codec_name",
                          "-of", "csv=p=0", out).stdout.strip()
             self.assertEqual(streams, expect_codec, f"{ext} output")
+
+    def test_caption_mux_converts_an_existing_track_for_the_container(self):
+        """#414: an existing subtitle track was always copied, so subrip from .mkv into .mp4 and
+        mov_text into .mkv failed unclassified; it is converted as export.py converts it, and what
+        no conversion makes fit (H.264 into .webm) is refused as kind input."""
+        srt = OUT / "mux_conv_cues.srt"
+        script("caption.py", "--text", self.cues, "--write-srt", srt)
+        existing_srt = OUT / "mux_conv_existing.srt"
+        existing_srt.write_text("1\n00:00:03,000 --> 00:00:04,000\nExisting subtitle\n\n", encoding="utf-8")
+        cases = (("subrip", ".mkv", ".mp4", "mov_text"), ("mov_text", ".mp4", ".mkv", "subrip"))
+        for have, src_ext, out_ext, want in cases:
+            with self.subTest(have=have, out=out_ext):
+                src = OUT / f"mux_conv_src_{have}{src_ext}"
+                # the existing track is tagged with a two-letter code and a title, which MPEG-4 cannot store
+                sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", self.src, "-i", existing_srt,
+                   "-map", "0:v", "-map", "0:a?", "-map", "1", "-c", "copy", "-c:s", "srt" if have == "subrip" else "mov_text",
+                   "-metadata:s:s:0", "language=en", "-metadata:s:s:0", "title=Existing", src)
+                out = OUT / f"mux_conv_out_{have}{out_ext}"
+                doc = json.loads(script("caption.py", src, "--srt", srt, "--mode", "mux", "-o", out, "--json").stdout)
+                self.assertEqual(doc["status"], "completed")
+                streams = sh("ffprobe", "-v", "error", "-select_streams", "s", "-show_entries", "stream=codec_name",
+                             "-of", "csv=p=0", out).stdout.split()
+                self.assertEqual(streams, [want, want])
+                self.assertEqual(doc["tracks"][0]["kept_from_input"], True)
+                self.assertEqual(doc["tracks"][0]["codec"], "srt" if want == "subrip" else want)
+                existing = sh("ffmpeg", "-v", "error", "-i", out, "-map", "0:s:0", "-f", "srt", "-").stdout
+                added = sh("ffmpeg", "-v", "error", "-i", out, "-map", "0:s:1", "-f", "srt", "-").stdout
+                self.assertIn("Existing subtitle", existing)
+                self.assertNotIn("Existing subtitle", added)
+                # each track is reported with the language and title the written file carries (#427 review)
+                tags = json.loads(sh("ffprobe", "-v", "error", "-select_streams", "s", "-show_entries", "stream_tags",
+                                     "-of", "json", out).stdout)["streams"]
+                for track, stream in zip(doc["tracks"], tags):
+                    self.assertEqual(track["language"], (stream.get("tags") or {}).get("language"), doc["tracks"])
+                    if track["kept_from_input"]:
+                        self.assertEqual(track["title"], (stream.get("tags") or {}).get("title"), doc["tracks"])
+        # an EIA-608 caption track (QuickTime c608) is text: converted into .mp4, kept as it is in .mov
+        scc = OUT / "mux_conv_608.scc"
+        scc.write_text("Scenarist_SCC V1.0\n\n00:00:00:00\t9420 9420 94ae 94ae 9452 9452 97a1 97a1 c845 4c4c cf80 942f 942f\n\n"
+                       "00:00:02:00\t942c 942c\n", encoding="utf-8")
+        src608 = OUT / "mux_conv_src_608.mov"
+        sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", self.src, "-i", scc,
+           "-map", "0:v", "-map", "0:a?", "-map", "1", "-c", "copy", src608)
+        for out_ext, want in ((".mp4", "mov_text"), (".mov", "eia_608")):
+            with self.subTest(have="eia_608", out=out_ext):
+                out = OUT / f"mux_conv_out_608{out_ext}"
+                doc = json.loads(script("caption.py", src608, "--srt", srt, "--mode", "mux", "-o", out, "--json").stdout)
+                self.assertEqual(doc["status"], "completed")
+                streams = sh("ffprobe", "-v", "error", "-select_streams", "s", "-show_entries", "stream=codec_name",
+                             "-of", "csv=p=0", out).stdout.split()
+                self.assertEqual(streams, [want, "mov_text"])
+        proc = script("caption.py", self.src, "--srt", srt, "--mode", "mux", "-o", OUT / "mux_conv.webm", "--json",
+                      expect_fail=True)
+        err = json.loads(proc.stdout)["error"]
+        self.assertEqual(err["kind"], "input")
+        self.assertIn(".webm", err["message"])
+
+    def test_caption_webm_mux_checks_the_audio_stream_it_copies(self):
+        """#427 review: the WebM guard read the first audio stream's codec, not --audio-stream's."""
+        src = OUT / "mux_webm_two_audio.mkv"
+        sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=10",
+           "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-t", "1", "-map", "0:v", "-map", "1:a", "-map", "1:a",
+           "-c:v", "libvpx-vp9", "-deadline", "realtime", "-c:a:0", "aac", "-c:a:1", "libopus", src)
+        srt = OUT / "mux_webm_cues.srt"
+        srt.write_text("1\n00:00:00,000 --> 00:00:00,800\nhi\n\n", encoding="utf-8")
+        out = OUT / "mux_webm_two_audio.webm"
+        doc = json.loads(script("caption.py", src, "--srt", srt, "--mode", "mux", "--audio-stream", "1", "-o", out,
+                                "--dry-run", "--json").stdout)
+        self.assertEqual(doc["status"], "completed")
+        proc = script("caption.py", src, "--srt", srt, "--mode", "mux", "--audio-stream", "0", "-o", out,
+                      "--dry-run", "--json", expect_fail=True)
+        err = json.loads(proc.stdout)["error"]
+        self.assertEqual(err["kind"], "input")
+        self.assertIn("aac", err["message"])
 
     def test_caption_mux_refuses_ass_and_animation(self):
         script("caption.py", self.src, "--ass", "/nonexistent.ass", "--mode", "mux", "-o", OUT / "x.mp4", expect_fail=True)
@@ -1117,8 +1523,8 @@ class PictureTests(MediaFixtures):
         and outlines included. Runs where drawtext is right (6.1+, not an affected release), so
         the single drawtext is the reference."""
         import _common
-        if _common.ffmpeg_version() < (6, 1) or _common.drawtext_draws_newline_glyph():
-            self.skipTest("needs y_align (6.1+) and a drawtext that draws multi-line text right")
+        if _common.drawtext_draws_newline_glyph():
+            self.skipTest("needs a drawtext that draws multi-line text right")
         shim = OUT / "ov_nl_shim"
         shim.mkdir(exist_ok=True)
         (shim / "ffprobe").write_text("#!/bin/sh\nif [ \"$1\" = \"-version\" ]; then printf 'ffprobe version 8.0.1\\n'; exit 0; fi\n"
@@ -1163,6 +1569,17 @@ class PictureTests(MediaFixtures):
         # refuses on SDR input unless forced
         script("color.py", self.src, "--to-sdr", expect_fail=True)
 
+    def test_every_tonemap_choice_is_a_curve_this_ffmpeg_has(self):
+        """2.24: --tonemap offered bt2390, which FFmpeg's CPU tonemap filter has never had (only
+        tonemap_opencl/libplacebo do), so choosing it always failed. Every choice must be one of
+        the filter's own curves on the ffmpeg under test."""
+        import color
+        help_text = sh("ffmpeg", "-hide_banner", "-h", "filter=tonemap").stdout
+        curves = set(re.findall(r"^\s{5}(\w+)\s+\d+\s", help_text, re.M))
+        self.assertTrue(curves, help_text)
+        self.assertEqual(set(color.TONEMAPS) - curves, set(), help_text)
+        script("color.py", self.hdr, "--to-sdr", "--tonemap", "bt2390", "-o", OUT / "sdr_bt2390.mp4", expect_fail=True)
+
     def test_to_sdr_bt2020_sdr_converts_gamut_without_tonemap(self):
         """BT.2020 primaries on an SDR transfer are not HDR: --to-sdr converts the gamut only.
         It used to tone-map them as PQ, darkening white Y 235 -> 151 and grey 126 -> 90 while
@@ -1189,6 +1606,47 @@ class PictureTests(MediaFixtures):
         self.assertEqual(doc["sdr_path"], "gamut")
         self.assertTrue(any("without a tone map" in n for n in doc["notes"]))
         self.assertFalse(any("tonemap" in c for c in doc["commands"]), doc["commands"])
+
+    def test_an_untagged_transfer_is_not_written_as_another_signal(self):
+        """Audit A153 (class: an untagged colour property of the source is written into the
+        output as a guess at a different signal): BT.2020 primaries with no transfer tag are
+        "BT.2020 SDR" to probe(), and every re-encode tagged them HLG. Measured on the written
+        files of the shared encoder line (denoise) and of a tool that crops (crop)."""
+        src = OUT / "bt2020_no_trc.mp4"
+        sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=25:d=0.4",
+           "-vf", "setparams=color_primaries=bt2020:colorspace=bt2020nc", "-c:v", "libx264", "-preset", "ultrafast",
+           "-pix_fmt", "yuv420p10le", "-x264-params", "colorprim=bt2020:colormatrix=bt2020nc",
+           "-color_primaries", "bt2020", "-colorspace", "bt2020nc", src)
+        v = probe(str(src))["video"]
+        self.assertEqual((v["color_primaries"], v["color_transfer"], v["hdr"]), ("bt2020", None, False), v)
+        for tool, extra in (("denoise.py", ()), ("crop.py", ("--x", "0", "--y", "0", "--width", "80", "--height", "40"))):
+            with self.subTest(tool=tool):
+                out = OUT / f"bt2020_no_trc_{tool[:-3]}.mp4"
+                script(tool, src, *extra, "--fast", "-o", out)
+                w = probe(str(out))["video"]
+                self.assertEqual(w["color_transfer"], "bt2020-10", w)
+                self.assertFalse(w["hdr"], w)
+                self.assertEqual(w["hdr_format"], "BT.2020 SDR", w)
+
+    def test_to_sdr_force_on_a_non_hdr_file_says_what_it_read_it_as(self):
+        """Audit A161 (class: a note describes an assumption the code path did not make):
+        --to-sdr --force on a BT.709-tagged file said "tone-mapped untagged input as PQ" while the
+        chain linearised it as BT.709. Its untagged sibling failed outright (kind ffmpeg: zscale
+        on 6.1 found "no path between colorspaces" for a frame with unspecified primaries)."""
+        tagged = tiny_clip(OUT / "force_sdr_bt709.mp4", "testsrc2=s=160x90:r=25",
+                           "-vf", "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709",
+                           "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", seconds=0.4)
+        untagged = tiny_clip(OUT / "force_sdr_untagged.mp4", "testsrc2=s=160x90:r=25", seconds=0.4)
+        self.assertIsNone(probe(str(untagged))["video"]["color_primaries"])
+        for src, said in ((tagged, "transfer bt709, primaries bt709"),
+                          (untagged, "transfer smpte2084 (untagged, taken as PQ), primaries bt2020 (untagged)")):
+            with self.subTest(src=src.name):
+                out = OUT / f"{src.stem}_sdr.mp4"
+                doc = json.loads(script("color.py", src, "--to-sdr", "--force", "--fast", "--json", "-o", out).stdout)
+                self.assertEqual(doc["status"], "completed")
+                self.assertIn(said, doc["notes"][0])
+                self.assertNotIn("untagged input as PQ", doc["notes"][0])
+                self.assertEqual(probe(str(out))["video"]["color_transfer"], "bt709")
 
     def test_color_retag_is_stream_copy(self):
         out = OUT / "retag.mp4"
@@ -1358,6 +1816,79 @@ class PictureTests(MediaFixtures):
         m2 = data2["measurements"]
         self.assertLess(m2["output"]["saturation_avg"], m2["input"]["saturation_avg"], "saturation 0 must desaturate")
         self.assertLess(m2["output"]["saturation_avg"], 5.0, "saturation 0 must be close to grayscale")
+
+    def test_color_legalize_clamps_after_the_420_conversion_and_measures_the_file(self):
+        """--legalize: --correct with no values clamps only (lutyuv clip() as the last filter, after
+        format=yuv420p); the written file is measured against the same limits check.py --levels uses.
+        Encoded losslessly (--quality 0) nothing is left out of range and the legal_levels step
+        passes with the clamped codes on the limits; at the default quality the encoder's error around
+        the clamped edges leaves a residue, reported as a warning, and the step follows the 1 %
+        allowance. The stream-copy modes and a --codec that would convert the clamped picture again
+        are refused before ffmpeg runs."""
+        src = OUT / "legalize_src.mkv"
+        legal_range_clip(src, size=128, frames=20, rate=10)
+        for standard, (ylo, yhi), (clo, chi) in (("bt709", (16, 235), (16, 240)), ("ebu-r103", (14, 241), (5, 251))):
+            out = OUT / f"legalize_{standard}.mp4"
+            data = json.loads(script("color.py", src, "--correct", "--legalize", standard, "--quality", "0",
+                                     "--preset", "veryfast", "-o", out, "--json").stdout)
+            cmd = data["commands"][0]
+            self.assertRegex(cmd, r"format=yuv420p,lutyuv=y=\W*clip\(val", "the clamp follows the 4:2:0 conversion")
+            self.assertNotIn("exposure", cmd, "no correction values: nothing but the clamp")
+            lg = data["legalize"]
+            self.assertEqual((lg["standard"], lg["legal"]), (standard, {"y": [ylo, yhi], "c": [clo, chi]}))
+            step = next(st for st in data["verification"] if st["step"] == "legal_levels")
+            self.assertTrue(step["ok"], step)
+            self.assertTrue(data["verified"])
+            out_lv = lg["output"]
+            self.assertEqual(out_lv["out_of_range_pct"], {"y": 0.0, "u": 0.0, "v": 0.0, "chroma": 0.0})
+            # the out-of-range pattern now sits on the limits (bt709's 15 and 240 too; ebu-r103 keeps them)
+            self.assertEqual((out_lv["min"]["y"], out_lv["max"]["y"]), (ylo, yhi))
+            self.assertEqual(out_lv["min"]["u"], max(clo, 10))
+            codes = [w["code"] for w in (data.get("diagnostics") or {}).get("warnings", [])]
+            self.assertNotIn("legalize_residual", codes, "nothing left out of range: no residual warning")
+        lossy = json.loads(script("color.py", src, "--correct", "--legalize", "bt709", "--preset", "veryfast",
+                                  "-o", OUT / "legalize_lossy.mp4", "--json").stdout)
+        step = next(st for st in lossy["verification"] if st["step"] == "legal_levels")
+        worst = step["worst_frame"]
+        self.assertEqual(step["ok"], worst["y_pct"] <= 1.0 and worst["chroma_pct"] <= 1.0, step)
+        self.assertEqual(lossy["verified"], step["ok"])
+        self.assertLess(step["out_of_range_pct"]["y"], 12.46 / 4, "the clamp removed most of the source's 12.46 % luma excursion")
+        if step["out_of_range_pct"]["y"] or step["out_of_range_pct"]["chroma"]:
+            self.assertIn("legalize_residual", [w["code"] for w in lossy["diagnostics"]["warnings"]])
+        for bad in (("--retag", "bt709"), ("--correct", "--codec", "prores")):
+            proc = script("color.py", src, *bad, "--legalize", "bt709", "-o", OUT / "legalize_refused.mov", "--json",
+                          expect_fail=True)
+            self.assertEqual(json.loads(proc.stdout)["error"]["kind"], "input", bad)
+            self.assertEqual(json.loads(proc.stdout)["commands"], [], bad)
+
+    def test_color_legalize_converts_a_full_range_picture_before_the_clamp(self):
+        """#432 review: a full-range source (tagged pc, or yuvj420p) is scaled to limited range before
+        the clamp, so its blacks and whites move into the limits instead of being cut there: full-range
+        code 20 becomes limited 33, where a clamp alone would have kept 20 and crushed nothing but
+        the extremes. A limited-range source's command is unchanged (no range conversion)."""
+        import struct
+        n = 64 * 64
+        raw = OUT / "legalize_full.yuv"
+        raw.write_bytes((struct.pack(f"{n}B", *([20] * (n // 2) + [128] * (n // 2))) + bytes([128]) * (n // 2)) * 4)
+        tagged = OUT / "legalize_full_pc.mkv"
+        sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-color_range", "pc",
+           "-s", "64x64", "-r", "10", "-i", raw, "-c:v", "ffv1", "-color_range", "pc", tagged)
+        jpeg = OUT / "legalize_full_j.mp4"
+        sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "yuvj420p", "-s", "64x64",
+           "-r", "10", "-i", raw, "-c:v", "libx264", "-qp", "0", "-pix_fmt", "yuvj420p", jpeg)
+        raw.unlink()
+        for src in (tagged, jpeg):
+            data = json.loads(script("color.py", src, "--correct", "--legalize", "bt709", "--quality", "0", "--preset", "veryfast",
+                                     "-o", OUT / "legalize_full_out.mp4", "--json").stdout)
+            self.assertIn("scale=out_range=tv,format=yuv420p,lutyuv", data["commands"][0], src)
+            out = data["legalize"]["output"]
+            self.assertLessEqual(abs(out["min"]["y"] - 33), 1, (src, out["min"]))
+            self.assertTrue(data["verified"], src)
+        limited = OUT / "legalize_src.mkv"
+        legal_range_clip(limited, size=64, frames=4, rate=10)
+        data = json.loads(script("color.py", limited, "--correct", "--legalize", "bt709", "--dry-run", "--json",
+                                 "-o", OUT / "legalize_limited.mp4").stdout)
+        self.assertNotIn("out_range", data["commands"][0])
 
     def test_color_correct_temperature_and_tint_run_and_preserve_geometry(self):
         out = OUT / "correct_wb.mp4"
@@ -1807,7 +2338,7 @@ class PictureTests(MediaFixtures):
     def test_graphics_templates(self):
         brand = OUT / "brand.json"
         brand.write_text(json.dumps({"font": "DejaVu Sans", "colors": {"primary": "FF6A00", "text": "FFFFFF", "background": "0B1D2A"},
-                                     "logo": "logo.png", "logo_position": "top-right", "logo_scale": 140, "safe_margin": 40,
+                                     "logo": str(self.logo), "logo_position": "top-right", "logo_scale": 140, "safe_margin": 40,
                                      "caption": {"size": 28, "position": "bottom", "animate": "pop", "karaoke": True, "bold": True}}), encoding="utf-8")
         cases = {
             "lower-third": ["--name", "Ada Lovelace", "--title", "Analyst", "--start", "1", "--end", "6"],
@@ -1835,7 +2366,7 @@ class PictureTests(MediaFixtures):
         sys.path.insert(0, str(SCRIPTS))
         from _platforms import PLATFORMS
         vertical = OUT / "safe_vertical.mp4"
-        script("fit.py", self.src, "--duration", "4", "--aspect", "9:16", "--fit", "crop",
+        script("fit.py", self.src, "--duration", "4", "--method", "speed", "--aspect", "9:16", "--fit", "crop",
                "--width", "540", "--fast", "-o", vertical)
         base = self._region_stats(vertical, "iw:60:0:0", at=1.0)
 
@@ -1980,6 +2511,170 @@ class PictureTests(MediaFixtures):
         proc = script("overlay.py", self.src, "--image", self.logo, "--fade", "0.5", "--end", "5", "--dry-run")
         self.assertIn("fade=t=out:st=4.500", proc.stderr)
 
+    def test_overlay_fade_out_longer_than_its_window_is_cut_to_it(self):
+        """#517: --fade N with --end E <= N left the image layer's fade-out out entirely: it faded in
+        and vanished at full strength at E. A fade-out longer than the window is cut to the window
+        (audio.py and cut.py cap theirs so), for an image and a text layer alike: each frame's layer
+        brightness peaks inside the window and is at most half that on its last frame (at full strength,
+        the peak itself, before)."""
+        d = OUT / "overlay_fade_cap"
+        d.mkdir(parents=True, exist_ok=True)
+        black, white = d / "black.mp4", d / "white.png"
+        sh("ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "color=black:s=320x180:r=25:d=3",
+           "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", black)
+        sh("ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "color=white:s=320x180", "-frames:v", "1", white)
+        for layer in (["--image", str(white)], ["--text", "IIII", "--font-size", "120", "--box"]):
+            for window in (["--end", "1"], ["--end", "0.8"], ["--start", "0.5", "--end", "1"]):
+                with self.subTest(layer=layer[0], window=window):
+                    out = d / f"cap{layer[0]}{'_'.join(window)}.mp4"
+                    script("overlay.py", black, *layer, "--position", "center", *window, "--fade", "1",
+                           "--fast", "-o", out, "--overwrite")
+                    start, end = (0.0 if len(window) == 2 else float(window[1])), float(window[-1])
+                    stats = sh("ffmpeg", "-v", "error", "-i", out, "-vf",
+                               "format=gray,signalstats,metadata=print:key=lavfi.signalstats.YMAX:file=-",
+                               "-f", "null", "-").stdout
+                    rows = list(zip(map(float, re.findall(r"pts_time:([0-9.]+)", stats)),
+                                    map(float, re.findall(r"YMAX=([0-9.]+)", stats))))
+                    inside = [y for t, y in rows if start <= t < end]
+                    self.assertTrue(inside, stats[:300])
+                    peak = max(inside)
+                    self.assertGreater(peak, 30, "the layer shows inside its window")
+                    self.assertLess(inside[-1] - 16, (peak - 16) * 0.5,
+                                    f"the layer leaves at --end faded out, not at full strength: {inside}")
+
+    def test_graphics_fades_and_slides_fit_a_window_shorter_than_they_are(self):
+        """#539: every graphics.py template faded its text in and out over a fixed 0.3 s. In a window
+        shorter than 0.3 s the fade-out was never reached, so the text vanished part way up its
+        fade-in; between 0.3 and 0.6 s the brightness jumped down where the fade-out took over. The
+        ASS route did the same with its fixed \\fad. Both are cut to half the window now (the emoji
+        overlay already was, and overlay.py cuts its fade-out): the text's brightness rises to one
+        peak and falls, leaving at most half its peak on the last frame, with no step larger than
+        the fade's own. The lower third's slide shares a short window the same way: the bar's last
+        frame is further left than its rest, not at it."""
+        d = OUT / "graphics_fade_cap"
+        d.mkdir(parents=True, exist_ok=True)
+        black = d / "black.mp4"
+        sh("ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "color=black:s=320x180:r=30:d=2",
+           "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", black)
+
+        def stat_levels(path, start, end, stat):
+            stats = sh("ffmpeg", "-v", "error", "-i", path, "-vf",
+                       f"format=gray,signalstats,metadata=print:key=lavfi.signalstats.{stat}:file=-", "-f", "null", "-").stdout
+            rows = list(zip(map(float, re.findall(r"pts_time:([0-9.]+)", stats)),
+                            map(float, re.findall(stat + r"=([0-9.]+)", stats))))
+            base = min(y for _, y in rows)
+            return [y - base for t, y in rows if start - 0.001 <= t < end - 0.001]
+
+        def levels(path, start, end, stat="YAVG"):
+            """Each frame's mean brightness above the darkest frame's, for the frames in [start, end).
+            Counted from the decoded pixels: signalstats' YAVG named a frame 6.94 brighter than its
+            own YMAX allowed on FFmpeg 9.0.2 (#554's CI), so the filter's sum is not what is asserted."""
+            if stat != "YAVG":
+                return stat_levels(path, start, end, stat)
+            times = [float(t) for t in sh("ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                                          "frame=pts_time", "-of", "csv=p=0", path).stdout.replace(",", " ").split()]
+            v = probe(str(path))["video"]
+            size = v["width"] * v["height"]
+            raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-map", "0:v:0", "-vf", "format=gray",
+                                  "-f", "rawvideo", "-"], stdout=subprocess.PIPE, check=True).stdout
+            self.assertEqual(len(raw), size * len(times), "one decoded frame per frame time")
+            means = [sum(raw[i * size:(i + 1) * size]) / size for i in range(len(times))]
+            base = min(means)
+            return [y - base for t, y in zip(times, means) if start - 0.001 <= t < end - 0.001]
+        routes = ["drawtext"] if _no_fontconfig() else ["drawtext", "ass"]
+        filters = sh("ffmpeg", "-hide_banner", "-filters").stdout
+        routes = [r for r in routes if (r == "drawtext" and " drawtext " in filters) or (r == "ass" and " subtitles " in filters)]
+        if not routes:
+            self.skipTest("this ffmpeg build has neither drawtext nor libass")
+        for route in routes:
+            for start, end in ((0.5, 0.7), (0.5, 0.95), (0.5, 1.5)):
+                with self.subTest(route=route, window=(start, end)):
+                    out = d / f"chapter_{route}_{end}.mp4"
+                    script("graphics.py", black, "--template", "chapter", "--title", "HELLO", "--start", str(start),
+                           "--end", str(end), "--text-render", route, "--fast", "-o", out, "--overwrite")
+                    inside = levels(out, start, end)
+                    peak = max(inside)
+                    self.assertGreater(peak, 0.3, f"the chip shows inside its window: {inside}")
+                    at = inside.index(peak)
+                    self.assertLess(inside[-1], peak * 0.5, f"the chip leaves faded out, not part way up: {inside}")
+                    rise = [b - a for a, b in zip(inside[:at], inside[1:at + 1])]
+                    fall = [a - b for a, b in zip(inside[at:], inside[at + 1:])]
+                    if not all(x > -0.02 for x in rise + fall):
+                        # what the odd frame holds, for a build this cannot be run on locally: the
+                        # brightest and darkest pixel of each frame in the window, and the filter
+                        plan = json.loads(script("graphics.py", black, "--template", "chapter", "--title", "HELLO",
+                                                 "--start", str(start), "--end", str(end), "--text-render", route,
+                                                 "-o", d / "diag.mp4", "--dry-run", "--overwrite", "--json").stdout)
+                        raw = sh("ffmpeg", "-v", "error", "-i", out, "-vf", "format=gray,signalstats,metadata=print:file=-",
+                                 "-f", "null", "-").stdout
+                        frames = [blk for blk in raw.split("frame:")[1:]
+                                  if start - 0.11 <= float(re.search(r"pts_time:([0-9.]+)", blk).group(1)) <= start + 0.08]
+                        kept = [" ".join(ln.replace("lavfi.signalstats.", "") for ln in blk.splitlines()
+                                         if re.search(r"pts_time|YMIN|YLOW|YAVG|YHIGH|YMAX", ln)) for blk in frames]
+                        types = sh("ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                                   "frame=pts_time,pict_type", "-of", "csv=p=0", out).stdout.split()
+                        self.fail(f"one peak: it rises, then falls: {inside}; signalstats YAVG "
+                                  f"{stat_levels(out, start, end, 'YAVG')}; YMAX {stat_levels(out, start, end, 'YMAX')}; "
+                                  f"before the window {levels(out, start - 0.1, start)}; raw frames around --start {kept}; "
+                                  f"frame types {types[10:20]}; command {plan['commands'][-1]}")
+                    if rise and fall:
+                        self.assertLess(max(fall), max(rise) * 1.8 + 0.02, f"no jump where the fade-out takes over: {inside}")
+        if "drawtext" in routes:
+            # the alpha is held in 0..1 for every frame the window selects: the frame at --start
+            # came out far brighter than the rest on FFmpeg 9.0.2 (#554's CI), which the one-peak
+            # check above is there to catch
+            plan = json.loads(script("graphics.py", black, "--template", "chapter", "--title", "HELLO", "--start", "0.5",
+                                     "--end", "0.95", "--text-render", "drawtext", "-o", d / "plan.mp4", "--dry-run",
+                                     "--overwrite", "--json").stdout)
+            cmd = str(plan["commands"][-1])
+            self.assertIn("max(0,min(1,if(lt(t,0.500+0.225),", cmd)
+        # the sticker pops in over 0.25 s: cut with the fade on both routes, or drawtext's chip
+        # reached half the brightness the ASS route's did in a 0.2 s window (#554 review)
+        peaks = {}
+        for route in routes:
+            out = d / f"sticker_{route}.mp4"
+            script("graphics.py", black, "--template", "sticker", "--text", "HELLO", "--start", "0.5", "--end", "0.7",
+                   "--text-render", route, "--fast", "-o", out, "--overwrite")
+            inside = levels(out, 0.5, 0.7)
+            peaks[route] = max(inside)
+            self.assertLess(inside[-1], peaks[route] * 0.6, f"{route}: the chip leaves faded out: {inside}")
+        long_out = d / "sticker_long.mp4"
+        script("graphics.py", black, "--template", "sticker", "--text", "HELLO", "--start", "0.2", "--end", "1.8",
+               "--text-render", routes[0], "--fast", "-o", long_out, "--overwrite")
+        full = max(levels(long_out, 0.2, 1.8))
+        for route, peak in peaks.items():
+            self.assertGreater(peak, full * 0.8, f"{route}: the chip reaches its strength in a 0.2 s window: {peak} of {full}")
+        # the lower third: in a 0.35 s window the bar is still sliding out on its last frame (it sat
+        # at rest until the window closed before, having jumped back part way through)
+        out = d / "lower_third_short.mp4"
+        script("graphics.py", black, "--template", "lower-third", "--name", "HELLO", "--start", "0.5", "--end", "0.85",
+               "--text-render", "drawtext" if "drawtext" in routes else routes[0], "--fast", "-o", out, "--overwrite")
+        cover = levels(out, 0.5, 0.85)
+        self.assertGreater(max(cover), 0.3, cover)
+        at = cover.index(max(cover))
+        self.assertTrue(all(b >= a - 0.02 for a, b in zip(cover[:at], cover[1:at + 1]))
+                        and all(b <= a + 0.02 for a, b in zip(cover[at:], cover[at + 1:])),
+                        f"the bar slides in, then out, without jumping back: {cover}")
+        self.assertLess(cover[-1], max(cover) * 0.6, f"the bar is leaving the frame on its last frame: {cover}")
+        if "ass" in routes:
+            # the instant the slides meet is one centisecond for the bar and for the ASS lines (the
+            # text's slide-out started 4 ms before the bar's at 0.614286 s and led it by 11 px at
+            # 60 fps), and a window the slides fill has no rest line: its emoji PNG, which has no
+            # fade, showed for the one frame at that instant (#554 review)
+            out = d / "lower_third_ass.mp4"
+            doc = json.loads(script("graphics.py", black, "--template", "lower-third", "--name", "HELLO \U0001F389",
+                                    "--start", "0.5", "--end", "0.7", "--text-render", "ass", "--emoji", "png",
+                                    "--emoji-assets", _emoji_assets(), "--fast", "-o", out, "--overwrite", "--json").stdout)
+            cmd = str(doc["commands"][-1])
+            meet = 0.5 + float(re.search(r"lt\(t,0\.500\+([0-9.]+)\)", cmd).group(1))
+            ass = next(p for p in d.glob("lower_third_ass*.ass")).read_text(encoding="utf-8")
+            times = [tuple(int(h) * 3600 + int(m) * 60 + float(sec) for h, m, sec in re.findall(r"(\d+):(\d\d):(\d\d\.\d\d)", ln)[:2])
+                     for ln in ass.splitlines() if ln.startswith("Dialogue:")]
+            self.assertEqual(sorted(set(times)), [(0.5, round(meet, 6)), (round(meet, 6), 0.7)], cmd)
+            windows = re.findall(r"enable=\S*?between\(t,([0-9.]+),([0-9.]+)\)", cmd)
+            self.assertTrue(windows, "the emoji is composited")
+            self.assertTrue(all(float(a) < float(b) for a, b in windows), f"no emoji overlay of no length: {windows}")
+
     def test_filter_paths_with_drive_colon_spaces_and_unicode(self):
         """subtitles= / ass= / lut3d=file= / fontfile= take a path with a colon, spaces and non-ASCII.
 
@@ -2080,6 +2775,68 @@ class PictureTests(MediaFixtures):
         # x=1280-200-24=1056, y=720-50-24=646
         self.assertGreater(px(out, 1100, 660)[2], 100, "PiP area should show the blue overlay")
         self.assertGreater(px(out, 100, 100)[0], 100, "outside the PiP area, the red background must remain")
+
+    def test_an_overlay_lands_where_its_position_says_in_luma(self):
+        """#512: overlay places a layer on a 4:2:0 picture on the chroma grid, so --position 11,13
+        drew the logo at 10,12, and a right-aligned or centred layer whose position came out odd
+        moved the same way. The layer now gets a transparent column/row where the position is
+        odd and is overlaid at the even one before it. Read in stored luma (extractplanes=y) on a
+        BT.709-tagged black main; the layers' own sizes are checked first."""
+        tags = ["-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709"]
+        main = OUT / "i512_main.mp4"
+        sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=black:s=96x64:r=25:d=0.4",
+           "-pix_fmt", "yuv420p", *tags, "-c:v", "libx264", "-preset", "ultrafast", "-qp", "0", main)
+        png = OUT / "i512_logo.png"   # 9x7: an odd size, made RGB so no 4:2:0 step rounds it
+        sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=white:s=9x7,format=rgb24",
+           "-frames:v", "1", png)
+        pip = OUT / "i512_pip.mp4"    # 11x9 at 4:4:4
+        sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+           "color=c=white:s=11x9:r=25:d=0.4,format=yuv444p", "-pix_fmt", "yuv444p", *tags,
+           "-c:v", "libx264", "-preset", "ultrafast", "-qp", "0", pip)
+        self.assertEqual((probe(str(png))["video"]["width"], probe(str(png))["video"]["height"]), (9, 7))
+        self.assertEqual((probe(str(pip))["video"]["width"], probe(str(pip))["video"]["height"]), (11, 9))
+
+        def box(path):
+            raw = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", str(path), "-frames:v", "1",
+                                  "-vf", "extractplanes=y", "-f", "rawvideo", "-"], stdout=subprocess.PIPE).stdout
+            pts = [(i % 96, i // 96) for i, v in enumerate(raw[:96 * 64]) if v > 128]
+            return (min(p[0] for p in pts), min(p[1] for p in pts), max(p[0] for p in pts), max(p[1] for p in pts))
+
+        cases = (
+            (["--image", png, "--position", "11,13"], (11, 13, 19, 19)),
+            (["--image", png, "--position=-12,-14"], (75, 43, 83, 49)),     # W-w-12, H-h-14
+            (["--image", png, "--position", "bottom-right", "--margin", "12"], (75, 45, 83, 51)),
+            (["--image", png, "--position", "center"], (43, 28, 51, 34)),   # (96-9)/2 and (64-7)/2, their integer parts
+            (["--video", pip, "--position", "11,13"], (11, 13, 21, 21)),
+            (["--video", pip, "--position=-12,-14"], (73, 41, 83, 49)),
+        )
+        for argv, want in cases:
+            with self.subTest(argv=[str(a) for a in argv[1:]]):
+                out = OUT / "i512_pos.mp4"
+                script("overlay.py", main, *argv, "-o", out, "--overwrite")
+                self.assertEqual(box(out), want)
+
+    def test_an_image_layer_with_non_square_pixels_is_placed_at_its_displayed_size(self):
+        """#525 review: the --image position was computed from the still's displayed size
+        (display_size(), SAR applied) while the still reached overlay at its stored size, so a
+        20x10 PNG at SAR 2:1 drew 20 px wide at x=56 of a 96 px main for top-right, 20 px short of
+        the edge. It is made square at its display aspect first, as a --video layer is. The PNG
+        is checked to carry its SAR (pHYs) first."""
+        main = OUT / "sar_layer_main.mp4"
+        sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=black:s=96x64:r=25:d=0.4",
+           "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "ultrafast", "-qp", "0", main)
+        png = OUT / "sar_layer.png"
+        sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+           "color=c=white:s=20x10,format=rgb24,setsar=2/1", "-frames:v", "1", png)
+        v = probe(str(png))["video"]
+        self.assertEqual((v["width"], v["height"], v["sample_aspect_ratio"]), (20, 10, "2:1"))
+        out = OUT / "sar_layer_out.mp4"
+        script("overlay.py", main, "--image", png, "--position", "top-right", "--margin", "0", "-o", out, "--overwrite")
+        raw = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", str(out), "-frames:v", "1",
+                              "-vf", "extractplanes=y", "-f", "rawvideo", "-"], stdout=subprocess.PIPE).stdout
+        pts = [(i % 96, i // 96) for i, y in enumerate(raw[:96 * 64]) if y > 128]
+        self.assertEqual((min(p[0] for p in pts), min(p[1] for p in pts), max(p[0] for p in pts), max(p[1] for p in pts)),
+                         (56, 0, 95, 9))
 
     def test_overlay_chromakey_removes_the_key_color(self):
         red_bg = OUT / "ck_red_bg.mp4"
@@ -2276,6 +3033,67 @@ class PictureTests(MediaFixtures):
         vf = captured["cmd"][captured["cmd"].index("-vf") + 1]
         self.assertEqual(vf, "subtitles=" + escape_filter_path(str(colon / "e.srt"), bind=False))
 
+    def test_a_relative_path_with_a_colon_inside_a_filter_is_opened_as_a_file(self):
+        """#558: `caption.py --srt ./a:b.srt` failed inside ffmpeg ("Protocol not found").
+        escape_filter_path() went through Path(), which drops the `./`, and the subtitles filter
+        opens its file through libavformat, where a bare `a:b.srt` (or `d:e/c.srt`) is protocol
+        `a`. A relative path whose first segment has a colon is written `./...` again; an
+        absolute path and a Windows drive path are not touched."""
+        from _common import decision
+        self.assertEqual(escape_filter_path("plain.srt", bind=False), "plain.srt")
+        if os.name != "nt":
+            # POSIX names: on Windows `a:` is drive A and a name cannot hold a colon
+            self.assertEqual(escape_filter_path("a:b.srt", bind=False), "./a\\\\:b.srt")
+            self.assertEqual(escape_filter_path("./a:b.srt", bind=False), "./a\\\\:b.srt")
+            self.assertEqual(escape_filter_path("d:e/c.srt", bind=False), "./d\\\\:e/c.srt")
+            self.assertEqual(escape_filter_path("sub/a:b.srt", bind=False), "sub/a\\\\:b.srt")
+            self.assertEqual(escape_filter_path("/abs/a:b.srt", bind=False), "/abs/a\\\\:b.srt")
+            # the POSIX backslash escape (#408) still applies to a name that also has a colon: the
+            # first port of this fix put it under the colon branch's `else`, and `a:b\\x.srt` opened
+            # `a:bx.srt` (review of the 4.0 branch)
+            with unittest.mock.patch.object(decision, "_on_windows", return_value=False):
+                self.assertEqual(escape_filter_path("a:b\\x.srt", bind=False), "./a\\\\:b\\\\\\\\x.srt")
+        with unittest.mock.patch.object(decision, "_on_windows", return_value=True):
+            for drive_path, want in (("C:/Users/me/c.srt", "C\\\\:/Users/me/c.srt"),
+                                     ("C:\\Users\\me\\c.srt", "C\\\\:/Users/me/c.srt"),
+                                     ("C:c.srt", "C\\\\:c.srt"), ("sub\\c.srt", "sub/c.srt")):
+                self.assertEqual(escape_filter_path(drive_path, bind=False), want, "a drive letter is not a scheme")
+        if os.name == "nt":
+            self.skipTest("a file name cannot hold a colon on Windows")
+        work = OUT / "g558_colon"
+        (work / "d:e").mkdir(parents=True, exist_ok=True)
+        clip = work / "black.mp4"
+        sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=black:s=320x180:r=10:d=2",
+           "-c:v", "libx264", "-pix_fmt", "yuv420p", clip)
+        cue = "1\n00:00:00,000 --> 00:00:02,000\nHELLO\n"
+        for name in ("a:b.srt", "d:e/c.srt"):
+            (work / name).write_text(cue, encoding="utf-8")
+        cube = work / "l:ut.cube"
+        cube.write_text("LUT_3D_SIZE 2\n" + "".join(f"{r} {g} {b}\n" for b in (0, 1) for g in (0, 1) for r in (0, 1)), encoding="utf-8")
+
+        def run_in(argv):
+            proc = subprocess.run([sys.executable, str(SCRIPTS / argv[0]), *argv[1:], "--json", "--overwrite", "--fast"], cwd=work,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
+            return json.loads(proc.stdout)
+
+        def brightest(path):
+            raw = subprocess.run(["ffmpeg", "-v", "error", "-ss", "1", "-i", str(path), "-frames:v", "1", "-f", "rawvideo",
+                                  "-pix_fmt", "gray", "-"], stdout=subprocess.PIPE, check=True).stdout
+            return max(raw)
+
+        self.assertLess(brightest(clip), 40, "the fixture is black")
+        for given in ("./a:b.srt", "a:b.srt", "d:e/c.srt", str(work / "a:b.srt")):
+            with self.subTest(srt=given):
+                doc = run_in(["caption.py", "black.mp4", "--srt", given, "-o", "burned.mp4"])
+                if (doc.get("error") or {}).get("reason") == "filter_missing":
+                    self.skipTest("this build has no subtitles filter")
+                self.assertEqual(doc["status"], "completed", doc.get("error"))
+                self.assertGreater(brightest(work / "burned.mp4"), 150, "the cue was drawn, so the file was opened")
+        with self.subTest(lut="l:ut.cube"):
+            doc = run_in(["color.py", "black.mp4", "--lut", "l:ut.cube", "-o", "graded.mp4"])
+            self.assertEqual(doc["status"], "completed", doc.get("error"))
+            self.assertIn("lut3d=file=./l\\\\:ut.cube", " ".join(doc["commands"]))
+
     def test_help_survives_a_legacy_console_encoding(self):
         """--help contains non-ASCII (Japanese example, arrows); a cp1252 console must not raise UnicodeEncodeError."""
         env = dict(os.environ, PYTHONIOENCODING="cp1252")
@@ -2416,7 +3234,7 @@ class PictureTests(MediaFixtures):
                "--animate", "pop", "--karaoke", "--font", "DejaVu Sans",
                "--write-ass", ass, "-o", OUT / "cap_margins.mp4")
         left, right, vertical = self._style_margins(ass)
-        safe = platforms.safe_of("tiktok")
+        safe = platforms.PLATFORMS["tiktok"]["safe"]
         self.assertEqual((left, right), (round(safe["left"] * 1080), round(safe["right"] * 1080)))
         self.assertAlmostEqual(vertical, safe["bottom"] * 1920, delta=4)   # via whole ASS units
         # the column libass is given, not the sliver the vertical margin used to leave
@@ -2836,6 +3654,8 @@ class RgbAndStillConversionTests(unittest.TestCase):
         d = self.dir
         clips = {}
         for name, vf, tag in (("un", "out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=colorspace=unknown", ()),
+                              ("709", "out_color_matrix=bt709:out_range=tv,format=yuv420p",
+                               ("-x264-params", "colorprim=bt709:transfer=bt709:colormatrix=bt709")),
                               ("601", "out_color_matrix=bt601:out_range=tv,format=yuv420p",
                                ("-x264-params", "colorprim=smpte170m:transfer=smpte170m:colormatrix=smpte170m"))):
             clips[name] = d / f"mix_{name}.mp4"
@@ -2849,31 +3669,61 @@ class RgbAndStillConversionTests(unittest.TestCase):
             self.assertIn(probe(str(clip))["video"].get("color_space"), (None, "unknown", "unspecified"), clip.name)
         pip = [(384 + 12 + k * 128, 128 + 12, 384 + (k + 1) * 128 - 12, 256 - 12) for k in range(3)]
         main = [(k * 256 + 20, 20, k * 256 + 236, 100) for k in range(3)]
-        for a, b in (("un", "601"), ("601", "un")):
+        self.assertEqual(probe(str(clips["709"]))["video"].get("color_space"), "bt709")
+
+        def assert_tags(out):
+            # ffprobe reads the written stream, not the command's planned encoder options.
+            doc = json.loads(sh("ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                                "stream=color_space,color_primaries,color_transfer", "-of", "json", out).stdout)
+            stream = doc["streams"][0]
+            self.assertEqual(tuple(stream.get(k) for k in ("color_space", "color_primaries", "color_transfer")),
+                             ("bt709", "bt709", "bt709"), out.name)
+        # #696: an already tagged 709 input needs no conversion, but its untagged neighbour
+        # still needs a label. With the clips reversed, the tagged picture shifted instead.
+        for a, b in (("un", "601"), ("601", "un"), ("un", "709"), ("709", "un")):
+            out = d / f"mix_grid_{a}_{b}.mp4"
+            script("grid.py", clips[a], clips[b], "--cols", "2", "--rows", "1", "--label", "none",
+                   "--cell-width", "384", "--cell-height", "128", "--fast", "-o", out)
+            if "709" in (a, b):
+                assert_tags(out)
+            for offset, name in ((0, a), (384, b)):
+                with self.subTest(tool="grid.py", order=(a, b), clip=name):
+                    self._assert_colours(out, self._bars(offset, 0, 2), self.COLOURS)
             out = d / f"mix_join_{a}_{b}.mp4"
             script("join.py", clips[a], clips[b], "--transition", "none", "--fast", "-o", out)
+            if "709" in (a, b):
+                assert_tags(out)
             for t, name in ((0.5, a), (2.5, b)):
                 with self.subTest(tool="join.py", order=(a, b), clip=name):
                     self._assert_colours(out, self._bars(0, 0, 2), self.COLOURS, t)
             out = d / f"mix_broll_{a}_{b}.mp4"
             script("broll.py", clips[a], "--insert", clips[b], "--at", "0.5", "--duration", "1", "--fast", "-o", out)
+            if "709" in (a, b):
+                assert_tags(out)
             for t, name in ((0.2, a), (1.0, b)):
                 with self.subTest(tool="broll.py", order=(a, b), clip=name):
                     self._assert_colours(out, self._bars(0, 0, 2), self.COLOURS, t)
             out = d / f"mix_multicam_{a}_{b}.mp4"
             script("multicam.py", clips[a], clips[b], "--switch", "0-1:0,1-2:1", "--fast", "-o", out)
+            if "709" in (a, b):
+                assert_tags(out)
             for t, name in ((0.5, a), (1.5, b)):
                 with self.subTest(tool="multicam.py", order=(a, b), clip=name):
                     self._assert_colours(out, self._bars(0, 0, 2), self.COLOURS, t)
-        for main_clip, pip_clip in ((big, clips["601"]), (d / "base601big.mp4", clips["un"])):
+        # overlay already labels an untagged source beside a tagged peer independently of
+        # mix_color_chains, and needs its own alpha-preserving conversion path.
+        for main_clip, pip_clip in ((big, clips["601"]), (d / "base601big.mp4", clips["un"]),
+                                    (big, clips["709"]), (d / "base709.mp4", clips["un"])):
             if not main_clip.exists():
                 sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-loop", "1", "-framerate", "25", "-i", d / "bars.png",
                    "-f", "lavfi", "-i", "sine=d=1", "-t", "1", "-vf",
                    "scale=768:256:flags=neighbor:out_color_matrix=bt601:out_range=tv,format=yuv420p", "-c:v", "libx264",
                    "-preset", "ultrafast", "-crf", "1", "-pix_fmt", "yuv420p", "-x264-params",
                    "colorprim=smpte170m:transfer=smpte170m:colormatrix=smpte170m", "-c:a", "aac", "-shortest", main_clip)
-            out = d / f"mix_overlay_{main_clip.stem}.mp4"
+            out = d / f"mix_overlay_{main_clip.stem}_{pip_clip.stem}.mp4"
             script("overlay.py", main_clip, "--video", pip_clip, "--position", "bottom-right", "--margin", "0", "--fast", "-o", out)
+            if main_clip.name == "base709.mp4" or pip_clip == clips["709"]:
+                assert_tags(out)
             for part, rects in (("main", main), ("pip", pip)):
                 with self.subTest(tool="overlay.py --video", main=main_clip.name, part=part):
                     self._assert_colours(out, rects, self.COLOURS)
@@ -3010,8 +3860,11 @@ class DrawnColourTests(unittest.TestCase):
             script("background.py", "--duration", "1", "--width", "256", "--height", "64", "--gradient",
                    "0xFF0000:0x00FF00", "--fast", "-o", out)
             rects = [(4, 16, 20, 48), (120, 16, 136, 48), (236, 16, 252, 48)]
-            # the truth: the same gradients source rendered as RGB by this very build
-            src = "gradients=size=256x64:rate=30:c0=0xFF0000:c1=0x00FF00:x0=0:y0=0:x1=256:y1=0:seed=0:speed=1e-05"
+            # the truth: the same gradients source rendered as RGB by this very build (the source
+            # background.py builds, which draws on a larger canvas and crops the frame: A169)
+            sys.path.insert(0, str(SCRIPTS))
+            from background import gradient_source
+            src = gradient_source(256, 64, 30, "0xFF0000", "0x00FF00", 0)
             raw = subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", src, "-frames:v", "1", "-f", "rawvideo",
                                   "-pix_fmt", "rgb24", "-"], stdout=subprocess.PIPE, check=True).stdout
             want = []
@@ -3130,8 +3983,294 @@ class DrawnColourTests(unittest.TestCase):
                 self.assertEqual(outs[0][1], outs[1][1], f"{tool}: the chroma beside the drawing changed")
 
 
+class ColourAuditGTests(unittest.TestCase):
+    """#410 (audit G): the colour paths #159/#325/#332-#334 left. Each output is decoded with the matrix
+    and range its own tags name (RgbAndStillConversionTests._patches), or read as RGB (a PNG, a GIF),
+    and the patches are compared with the colours the source holds.
+
+    Full range comes in two shapes: `yuvj` (H.264/HEVC/JPEG), which every scale here converts by
+    name, and a plain format tagged `pc`, which is how VP9 and AV1 full range and any 10-bit full
+    range decode. The fixtures use FFV1 in Matroska for the second: always built, lossless, and it
+    decodes as plain yuv420p/yuv420p10le tagged pc, as VP9 does."""
+
+    COLOURS = RgbAndStillConversionTests.COLOURS
+    GREY = (128, 128, 128)
+
+    @classmethod
+    def setUpClass(cls):
+        encoders = subprocess.run(["ffmpeg", "-hide_banner", "-encoders"], stdout=subprocess.PIPE, text=True).stdout
+        if "libx264" not in encoders:
+            raise unittest.SkipTest("this ffmpeg build has no libx264")
+        cls.dir = OUT / "audit_g"
+        cls.dir.mkdir(parents=True, exist_ok=True)
+        d, bar = cls.dir, RgbAndStillConversionTests.BAR
+        row = b"".join(bytes(cls.COLOURS[x // bar]) for x in range(3 * bar))
+        (d / "bars.ppm").write_bytes(b"P6\n%d %d\n255\n" % (3 * bar, bar) + row * bar)
+        q = ("ffmpeg", "-y", "-hide_banner", "-loglevel", "error")
+        sh(*q, "-i", d / "bars.ppm", "-pix_fmt", "rgb24", d / "bars.png")
+        # 2 s of the bars at 384x128, the same noise under each for multicam's alignment
+        loop = (*q, "-loop", "1", "-framerate", "25", "-i", d / "bars.png", "-f", "lavfi", "-i",
+                "anoisesrc=d=2:seed=7:amplitude=0.3", "-t", "2")
+        bars = "scale=384:128:flags=neighbor:out_color_matrix=bt709:out_range={},format={}"
+        x264 = ("-c:v", "libx264", "-preset", "ultrafast", "-crf", "1", "-pix_fmt", "yuv420p")
+        bt709 = ("-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709")
+        sh(*loop, "-vf", bars.format("tv", "yuv420p"), *x264, "-x264-params", "colorprim=bt709:transfer=bt709:colormatrix=bt709",
+           "-c:a", "aac", "-shortest", d / "tv.mp4")
+        # untagged: BT.709 pixels relabelled unknown (from 7.1 the scale's own label would reach x264)
+        sh(*loop, "-vf", bars.format("tv", "yuv420p") + ",setparams=colorspace=unknown", *x264, "-c:a", "aac", "-shortest",
+           d / "un.mp4")
+        for name, fmt in (("pc", "yuv420p"), ("pc10", "yuv420p10le")):
+            sh(*loop, "-vf", bars.format("pc", fmt), "-c:v", "ffv1", "-color_range", "pc", *bt709, "-c:a", "pcm_s16le",
+               "-shortest", d / f"{name}.mkv")
+            v = probe(str(d / f"{name}.mkv"))["video"]
+            assert (v["pix_fmt"], v.get("color_range")) == (fmt, "pc"), v
+        # a 1280x720 full-range grey main for graphics.py's templates
+        sh(*q, "-f", "lavfi", "-i", "color=c=0x808080:s=1280x720:r=25:d=3", "-f", "lavfi", "-i", "sine=d=3", "-vf",
+           "scale=out_color_matrix=bt709:out_range=pc,format=yuv420p", "-c:v", "ffv1", "-color_range", "pc", *bt709,
+           "-c:a", "pcm_s16le", "-shortest", d / "bigpc.mkv")
+
+    def _assert(self, label, got, want, mean=3.0, worst=8.0):
+        diffs = [abs(a - b) for g, w in zip(got, want) for a, b in zip(g, w)]
+        shown = [tuple(round(c) for c in g) for g in got]
+        self.assertLess(sum(diffs) / len(diffs), mean, f"{label}: {shown} != {want}")
+        self.assertLess(max(diffs), worst, f"{label}: {shown} != {want}")
+
+    def _video(self, label, out, rects, want, t=0.5, **tol):
+        self._assert(label, RgbAndStillConversionTests._patches(out, rects, t), want, **tol)
+
+    @staticmethod
+    def _rgb(path, rects):
+        """Mean RGB of each rect of an RGB picture (a PNG, a GIF's first frame)."""
+        w = int(probe(str(path))["video"]["width"])
+        raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+                             stdout=subprocess.PIPE, check=True).stdout
+        out = []
+        for x0, y0, x1, y1 in rects:
+            px = [raw[(y * w + x) * 3:(y * w + x) * 3 + 3] for y in range(y0, y1) for x in range(x0, x1)]
+            out.append(tuple(sum(p[i] for p in px) / len(px) for i in range(3)))
+        return out
+
+    def test_color_lut_identity_returns_the_picture(self):
+        """Item 1: lut3d takes RGB, and libavfilter's own conversions around it disagreed (in by the
+        frame's BT.709 tag, out by swscale's BT.601 default), so an identity LUT shifted every colour
+        (2FAE4E -> 249A4B). Both legs are now explicit BT.709, as the picture is."""
+        cube = self.dir / "identity.cube"
+        cube.write_text("LUT_3D_SIZE 2\n" + "".join(f"{r} {g} {b}\n" for b in (0, 1) for g in (0, 1) for r in (0, 1)))
+        for src in ("tv.mp4", "un.mp4", "pc.mkv"):
+            for strength in ("1", "0.5"):
+                out = self.dir / f"lut_{Path(src).stem}_{strength}.mp4"
+                doc = json.loads(script("color.py", self.dir / src, "--lut", cube, "--lut-strength", strength, "--fast", "--json",
+                                        "-o", out).stdout)
+                self.assertIn("scale=in_color_matrix=bt709,format=gbrpf32le", doc["commands"][-1])
+                with self.subTest(source=src, strength=strength):
+                    self._video("color --lut", out, RgbAndStillConversionTests._bars(0, 0, 2), self.COLOURS)
+
+    def test_color_lut_on_prores_keeps_a_bt601_sources_matrix(self):
+        """#416 review: --codec prores keeps a BT.601 source's matrix and tags (no conversion), so
+        legs pinned to BT.709 read and wrote its samples with the wrong coefficients."""
+        cube = self.dir / "identity.cube"
+        cube.write_text("LUT_3D_SIZE 2\n" + "".join(f"{r} {g} {b}\n" for b in (0, 1) for g in (0, 1) for r in (0, 1)))
+        src = self.dir / "s601.mp4"
+        sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", self.dir / "tv.mp4", "-vf",
+           "scale=out_color_matrix=bt601,format=yuv420p", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "1",
+           "-colorspace", "smpte170m", "-color_primaries", "smpte170m", "-color_trc", "smpte170m", "-an", src)
+        doc = json.loads(script("color.py", src, "--lut", cube, "--codec", "prores", "--json", "--dry-run",
+                                "-o", self.dir / "lut_601.mov").stdout)
+        self.assertIn("scale=in_color_matrix=bt601,format=gbrpf32le", doc["commands"][-1])
+        self.assertIn("scale=out_color_matrix=bt601:out_range=tv", doc["commands"][-1])
+        doc = json.loads(script("color.py", src, "--lut", cube, "--json", "--dry-run", "-o", self.dir / "lut_601.mp4").stdout)
+        self.assertIn("scale=in_color_matrix=bt709,format=gbrpf32le", doc["commands"][-1], "h264 converts to BT.709 first")
+
+    def test_color_correct_defaults_leave_grey_grey(self):
+        """Item 7: colortemperature at 6500 K, documented as unchanged, was always in the chain and
+        tinted grey 808080 to 7E7E7B. At 6500 the term is left out."""
+        out = self.dir / "correct_defaults.mp4"
+        doc = json.loads(script("color.py", self.dir / "tv.mp4", "--correct", "--fast", "--json", "-o", out).stdout)
+        self.assertNotIn("colortemperature", doc["commands"][-1])
+        grey = self.dir / "grey.mp4"
+        sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=0x808080:s=128x64:r=25:d=1",
+           "-c:v", "libx264", "-preset", "ultrafast", "-crf", "1", "-pix_fmt", "yuv420p", grey)
+        out = self.dir / "correct_grey.mp4"
+        script("color.py", grey, "--correct", "--fast", "-o", out)
+        self._video("color --correct", out, [(16, 16, 112, 48)], [self.GREY], mean=1.5, worst=2.5)
+        out = self.dir / "correct_warm.mp4"
+        script("color.py", grey, "--correct", "--temperature", "5000", "--fast", "-o", out)
+        r, _g, b = RgbAndStillConversionTests._patches(out, [(16, 16, 112, 48)])[0]
+        self.assertGreater(r - b, 10, "--temperature still reaches colortemperature when it is not 6500")
+
+    def test_mixing_tools_take_a_full_range_clip_to_limited_range(self):
+        """Item 2: concat, xfade, xstack and overlay mix samples, so a full-range clip in a plain
+        format beside a limited one was shown in the other's range (C03028 -> C9251B). Every SDR picture
+        they mix is now taken to limited range first. Every order, every clip."""
+        d, rects = self.dir, RgbAndStillConversionTests._bars(0, 0, 2)
+        for a, b in (("pc.mkv", "tv.mp4"), ("tv.mp4", "pc.mkv"), ("tv.mp4", "pc10.mkv")):
+            tag = f"{Path(a).stem}_{Path(b).stem}"
+            out = d / f"join_{tag}.mp4"
+            script("join.py", d / a, d / b, "--transition", "none", "--fast", "-o", out)
+            for t, name in ((0.5, a), (2.5, b)):
+                with self.subTest(tool="join.py", order=(a, b), clip=name):
+                    self._video("join", out, rects, self.COLOURS, t)
+            out = d / f"grid_{tag}.mp4"
+            script("grid.py", d / a, d / b, "--cols", "2", "--rows", "1", "--cell-width", "384", "--cell-height", "128",
+                   "--label", "none", "--fast", "-o", out)
+            for c, name in enumerate((a, b)):
+                with self.subTest(tool="grid.py", order=(a, b), cell=name):
+                    self._video("grid", out, RgbAndStillConversionTests._bars(384 * c, 0, 2), self.COLOURS)
+            out = d / f"broll_{tag}.mp4"
+            script("broll.py", d / a, "--insert", d / b, "--at", "0.5", "--duration", "1", "--fast", "-o", out)
+            for t, name in ((0.2, a), (1.0, b)):
+                with self.subTest(tool="broll.py", order=(a, b), clip=name):
+                    self._video("broll", out, rects, self.COLOURS, t)
+            out = d / f"multicam_{tag}.mp4"
+            script("multicam.py", d / a, d / b, "--switch", "0-1:0,1-2:1", "--fast", "-o", out)
+            for t, name in ((0.5, a), (1.5, b)):
+                with self.subTest(tool="multicam.py", order=(a, b), clip=name):
+                    self._video("multicam", out, rects, self.COLOURS, t)
+
+    def test_a_colour_drawn_on_a_full_range_picture_lands_in_its_range(self):
+        """Items 3 and 4: before FFmpeg 7.1 the drawing filters take the range from the pixel format
+        alone, so on a plain-format full-range picture black was drawn as 101010 and white as EBEBEB,
+        and rgb_island() converted a 10-bit full-range picture (or one 6.1's scale had already made
+        limited) with the wrong range, oversaturating a colour. 7.1+ draws in the link's range."""
+        for src in ("pc.mkv", "pc10.mkv"):
+            for colour, want in (("black", (0, 0, 0)), ("white", (255, 255, 255)), ("0x2878C8", (40, 120, 200))):
+                out = self.dir / f"pad_{Path(src).stem}_{colour}.mp4"
+                script("pad.py", self.dir / src, "--end", "0.5", "--color", colour, "--fast", "-o", out)
+                with self.subTest(source=src, colour=colour):
+                    self._video("pad.py --end", out, [(20, 20, 364, 108)], [want], 2.2)
+                out = self.dir / f"fit_{Path(src).stem}_{colour}.mp4"
+                script("fit.py", self.dir / src, "--width", "384", "--height", "384", "--fit", "pad", "--pad-color", colour,
+                       "--fast", "-o", out)
+                with self.subTest(tool="fit.py", source=src, colour=colour):
+                    self._video("fit.py", out, [(20, 20, 364, 100)] + RgbAndStillConversionTests._bars(0, 128, 2),
+                                [want] + self.COLOURS)
+
+    def test_converted_layers_on_a_full_range_main_land_in_its_range(self):
+        """Item 5: graphics.py's boxes and bars with chroma, emoji PNGs and overlay --image are RGB
+        layers converted to limited-range BT.709; on a full-range main they were composited in its
+        range (30B050 -> 37A757). The main is taken to limited range under them."""
+        d = self.dir
+        colour = (40, 120, 200)
+        brand = d / "brand_2878C8.json"
+        brand.write_text(json.dumps({"colors": {"primary": "2878C8", "background": "2878C8", "text": "FFFFFF"}}), encoding="utf-8")
+        out = d / "gfx_lower_third_pc.mp4"
+        doc = json.loads(script("graphics.py", d / "bigpc.mkv", "--template", "lower-third", "--brand", brand, "--name", "N",
+                                "--start", "0", "--end", "3", "--fast", "--json", "-o", out).stdout)
+        m = re.search(r"s=(\d+)x(\d+).*?s=(\d+)x\2.*?,(\d+)\)\)\S*?:y=(\d+)", " ".join(doc["commands"]))
+        _bw, bh, aw, x, y = (int(g) for g in m.groups())
+        self._video("graphics.py lower-third", out,
+                    [(x + 2, y + 4, x + aw - 2, y + bh - 4), (x + aw + 2, y + 4, x + aw + 14, y + bh - 4), (20, 20, 300, 200)],
+                    [colour, DrawnColourTests._blend(colour, 0.85), self.GREY], 1.5)
+
+    def test_rgb_views_of_an_untagged_source_read_it_as_bt709(self):
+        """Item 6: look.py's frames and contact sheet, scenes.py --sheet and export.py --preset gif
+        convert to RGB, and that conversion read an untagged source as BT.601 (C03028 -> B31F28) while
+        every encode here takes it as BT.709. Its frames are now labelled BT.709 first."""
+        d, src = self.dir, self.dir / "un.mp4"
+
+        def bars(scale, x=0, y=0):
+            return [(int(x + (k * 128 + 16) * scale), int(y + 16 * scale), int(x + ((k + 1) * 128 - 16) * scale),
+                     int(y + 112 * scale)) for k in range(3)]
+        frame = d / "look_un.png"
+        script("look.py", src, "--at", "0.5", "--width", "384", "--no-timecode", "-o", frame)
+        self._assert("look.py --at", self._rgb(frame, bars(1)), self.COLOURS)
+        sheet = d / "look_un_sheet.png"
+        script("look.py", src, "--tiles", "1x1", "--width", "384", "--no-timecode", "-o", sheet)
+        self._assert("look.py sheet", self._rgb(sheet, bars(1, 2, 2)), self.COLOURS)
+        scenes = d / "scenes_un.png"
+        script("scenes.py", src, "--sheet", scenes, "--no-timecode", "--overwrite")
+        self._assert("scenes.py --sheet", self._rgb(scenes, bars(1280 / 384, 2, 2)), self.COLOURS)
+        gif = d / "export_un.gif"
+        script("export.py", src, "--preset", "gif", "-o", gif)
+        # bayer-dithered to a 256-colour palette: a looser bound (the BT.601 read was 13-24 off)
+        self._assert("export.py --preset gif", self._rgb(gif, bars(480 / 384)), self.COLOURS, mean=4.0, worst=10.0)
+
+
 class ScriptFontTests(unittest.TestCase):
     """1.12: which script text is written in, and a font file that actually covers it."""
+
+    def test_vietnamese_font_coverage_checks_decomposed_text_and_explicit_language(self):
+        import unicodedata
+        from _common import fonts
+
+        entry = ("/test/vi.ttf", "Test Vietnamese")
+        cases = (("Tiếng Việt", None), (unicodedata.normalize("NFD", "Tiếng Việt"), None),
+                 ("đã ăn", None), ("Xin chao", "vi-VN"), ("Tiếng Việt", "vie"))
+        with unittest.mock.patch.object(fonts, "_script_font_entry", return_value=entry) as resolve:
+            for sample, lang in cases:
+                with self.subTest(sample=sample, lang=lang):
+                    self.assertEqual(fonts.script_font_for_text(sample, lang=lang), ("latin", *entry))
+                    resolve.assert_called_with("vi")
+            for sample in ("hello", "Mănăstire", "rođen"):
+                self.assertEqual(fonts.script_font_for_text(sample), ("latin", None, None))
+            # Igbo shares these letters; a caller who names the language keeps its own font (review of #636)
+            for sample, lang in (("Ọ dị mma", "ig"), ("ẹ kú àárọ̀", "yo")):
+                self.assertEqual(fonts.script_font_for_text(sample, lang=lang), ("latin", None, None))
+        with unittest.mock.patch.object(fonts.platform, "system", return_value="Linux"), \
+             unittest.mock.patch.object(fonts, "_safe_which", return_value="fc-match"), \
+             unittest.mock.patch.object(fonts.subprocess, "run") as fc_match, \
+             unittest.mock.patch.object(fonts, "warn") as warn:
+            for result, code in ((subprocess.CompletedProcess([], 0, stdout="Narrow Font\ten\n"), "font_lacks_script"),
+                                 (subprocess.CompletedProcess([], 0, stdout="Fallback\ten|vi\n"), "font_coverage_unverified"),
+                                 (subprocess.CompletedProcess([], 1), "font_coverage_unverified"),
+                                 (subprocess.TimeoutExpired("fc-match", 10), "font_coverage_unverified")):
+                fc_match.side_effect = [result]
+                self.assertEqual(fonts.script_font_for_text("đã ăn", font="Narrow Font", font_explicit=True, font_bold=True),
+                                 ("latin", None, None))
+                self.assertEqual(fc_match.call_args.args[0][-1], "Narrow Font:bold")
+                self.assertEqual((warn.call_args.args[1], warn.call_args.kwargs["script"]), (code, "vi"))
+            warn.reset_mock()
+            fc_match.side_effect = [subprocess.CompletedProcess([], 0, stdout="Narrow Font\ten|vi\n")]
+            self.assertEqual(fonts.script_font_for_text("đã ăn", font="Narrow Font", font_explicit=True),
+                             ("latin", None, None))
+            self.assertEqual(fc_match.call_args.args[0][-1], "Narrow Font")
+            warn.assert_not_called()
+
+    def test_vietnamese_explicit_folder_face_is_checked_before_installed_fonts(self):
+        from _common import fonts
+
+        with tempfile.TemporaryDirectory() as root:
+            collection = Path(root) / "custom.ttc"
+            collection.touch()
+            faces = (f"{collection}\t0\tCustom\tCustom-Regular\tTrueType\t80\t0\tCustom Regular\tTrue\n"
+                     f"{collection}\t1\tCustom\tCustom-Bold\tTrueType\t200\t0\tCustom Bold\tTrue\n")
+            with unittest.mock.patch.object(fonts, "_safe_which", return_value="fc-scan"), \
+                 unittest.mock.patch.object(fonts.subprocess, "run") as scan, \
+                 unittest.mock.patch.object(fonts, "warn") as warn:
+                for bold in (False, True):
+                    warn.reset_mock()
+                    scan.side_effect = [subprocess.CompletedProcess([], 0, stdout=faces),
+                                        subprocess.CompletedProcess([], 0, stdout="0\ten|vi\n1\ten\n")]
+                    self.assertEqual(fonts.script_font_for_text("đã ăn", font="Custom", font_explicit=True,
+                                                                fonts_dir=root, font_bold=bold), ("latin", None, None))
+                    if bold:
+                        self.assertEqual(warn.call_args.args[1], "font_lacks_script")
+                    else:
+                        warn.assert_not_called()
+
+    def test_vietnamese_cues_burn_with_default_and_explicit_faces(self):
+        family = font_family_for_script("vi")
+        if not family:
+            self.skipTest("no known Vietnamese-capable font")
+        OUT.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=OUT) as work:
+            d = Path(work)
+            source = tiny_clip(d / "blank.mp4", "color=black:s=480x270:r=10", seconds=2)
+            cue = "Tiếng Việt: ă ơ ư ạ ẫ ữ"
+            srt = d / "vi.srt"
+            srt.write_text(f"1\n00:00:00,000 --> 00:00:01,900\n{cue}\n", encoding="utf-8")
+            for name, flags in (("default", ()), ("explicit", ("--font", family, "--lang", "vi"))):
+                with self.subTest(name=name):
+                    out, ass = d / f"{name}.mp4", d / f"{name}.ass"
+                    result = json.loads(script("caption.py", source, "--srt", srt, "--animate", "fade",
+                                               "--write-ass", ass, "-o", out, "--json", *flags).stdout)
+                    self.assertTrue(result["verified"])
+                    self.assertEqual(result["caption"]["cues_burned"], 1)
+                    self.assertEqual(result["font_used"]["family"], family)
+                    if name == "default":
+                        self.assertEqual(result["font_used"]["how"], "script")
+                    self.assertIn(cue, ass.read_text(encoding="utf-8").replace(r"\N", " "))
+                    self.assertGreater(_frame_ink(out), _frame_ink(source))
 
     def test_detect_script_reads_the_characters_not_the_locale(self):
         cases = {
@@ -3153,6 +4292,24 @@ class ScriptFontTests(unittest.TestCase):
         for text, expected in cases.items():
             with self.subTest(text=text):
                 self.assertEqual(detect_script(text), expected)
+
+    def test_every_script_drawtext_cannot_shape_is_detected(self):
+        """Audit A65 (#457): gu, pa, te, kn, ml, si, km and my were listed as needing shaping but had
+        no character range, so their text was detected as Latin, drawn in the Latin font (empty
+        boxes) and reported verified. Every listed script is detected and has a font lookup."""
+        from _common import BIDI_SCRIPTS, FC_LANG, LANGUAGE_NAMES, SCRIPTS, SHAPING_SCRIPTS
+        samples = {"hi": "नमस्ते", "bn": "নমস্কার", "pa": "ਸਤਿ ਸ੍ਰੀ ਅਕਾਲ", "gu": "નમસ્તે", "ta": "வணக்கம்",
+                   "te": "నమస్కారం", "kn": "ನಮಸ್ಕಾರ", "ml": "നമസ്കാരം", "si": "ආයුබෝවන්", "th": "สวัสดี",
+                   "lo": "ສະບາຍດີ", "km": "សួស្តី", "my": "မင်္ဂလာပါ", "ar": "مرحبا", "he": "שלום"}
+        # a script added to either table needs a sample here, or this test does not cover it
+        self.assertEqual(set(SHAPING_SCRIPTS) | set(BIDI_SCRIPTS), set(samples))
+        for script_code, text in samples.items():
+            with self.subTest(script=script_code):
+                self.assertEqual(detect_script(text), script_code)
+                self.assertEqual(detect_script("Episode 3: " + text), script_code)
+                self.assertIn(script_code, SCRIPTS)
+                self.assertIn(script_code, FC_LANG)
+                self.assertIn(script_code, LANGUAGE_NAMES)
 
     def test_detect_script_mixed_text_goes_by_character_count(self):
         self.assertEqual(detect_script("Episode 12 — 日本語のテスト"), "ja")
@@ -3234,6 +4391,36 @@ class WindowsNirmalaTests(unittest.TestCase):
                         unittest.mock.patch.dict(os.environ, {"WINDIR": empty}):
                     self.assertIsNone(fonts._script_font_uncached("hi"))
                     self.assertEqual(fonts.script_font_status("hi"), "missing")
+
+
+class WindowsFamilyResolutionTests(unittest.TestCase):
+    """#414: an explicit --font on Windows was resolved by file-name prefix, so "Malgun Gothic"
+    became YuGothM.ttc (no Hangul) and "Times New Roman" arial.ttf, each reported as
+    font_substituted "not installed here". The family's own file comes from the table of what
+    Windows installs under which name."""
+
+    def test_an_installed_family_resolves_to_its_own_file(self):
+        import _common.fonts as fonts
+        with tempfile.TemporaryDirectory() as tmp:
+            fonts_dir = Path(tmp) / "Fonts"
+            fonts_dir.mkdir()
+            for n in ("arial.ttf", "malgun.ttf", "msyh.ttc", "msjh.ttc", "YuGothM.ttc", "YuGothR.ttc", "Nirmala.ttc",
+                      "leelawui.ttf", "times.ttf", "cour.ttf", "segoeui.ttf", "tahoma.ttf", "simsun.ttc"):
+                (fonts_dir / n).write_bytes(b"x")
+            with unittest.mock.patch("platform.system", return_value="Windows"), \
+                    unittest.mock.patch.dict(os.environ, {"WINDIR": tmp}):
+                for family, file in (("Malgun Gothic", "malgun.ttf"), ("Microsoft YaHei", "msyh.ttc"),
+                                     ("Microsoft JhengHei", "msjh.ttc"), ("Yu Gothic", "YuGothR.ttc"),
+                                     ("Nirmala UI", "Nirmala.ttc"), ("Leelawadee UI", "leelawui.ttf"),
+                                     ("Times New Roman", "times.ttf"), ("Courier New", "cour.ttf"),
+                                     ("Segoe UI", "segoeui.ttf"), ("SimSun", "simsun.ttc")):
+                    with self.subTest(family=family):
+                        found = fonts.resolve_font(family)
+                        self.assertEqual(Path(found["file"]).name, file)
+                        self.assertFalse(found["substituted"])
+                # a family that is not there is still a substitution
+                gone = fonts.resolve_font("Gulim")
+                self.assertTrue(gone["substituted"])
 
 
 class WindowsFontPathTests(unittest.TestCase):
@@ -3818,6 +5005,40 @@ class LookInkTests(unittest.TestCase):
         self.assertEqual(len(frames), 1)
         self.assertTrue(frames[0]["has_ink"])  # the hstacked image: busy half lights it up
 
+    def test_compare_uses_the_cut_in_point_and_the_output_start(self):
+        with tempfile.TemporaryDirectory(dir=OUT) as work:
+            root = Path(work)
+            source, cut, image = (root / name for name in ("source.mp4", "cut.mp4", "compare.png"))
+            tiny_clip(source, "color=black:s=160x90:r=10",
+                      "-vf", "drawbox=color=white:t=fill:enable='gte(t,2)'", seconds=3)
+            script("cut.py", source, "--start", "2.2", "--end", "2.9", "--accurate", "-o", cut)
+            cmd = ("look.py", source, "--at", "2.2", "--compare", cut, "--compare-at", "0",
+                   "--no-timecode", "--width", "320", "-o", image, "--json")
+            dry = json.loads(script(*cmd, "--dry-run").stdout)
+            expected = [{"output": str(image), "input_seek": 2.2, "compare_seek": 0.0}]
+            self.assertEqual(dry["comparisons"], expected)
+            self.assertFalse(dry["verified"])
+            self.assertFalse(image.exists())
+            result = json.loads(script(*cmd).stdout)
+            self.assertEqual(result["comparisons"], expected)
+            self.assertLess(max(frame_rgb(source, 0, 80, 45)), 10)
+            self.assertGreater(min(frame_rgb(image, 0, 80, 45)), 245)
+            self.assertGreater(min(frame_rgb(image, 0, 240, 45)), 245)
+
+    def test_compare_validates_every_timestamp_before_writing(self):
+        with tempfile.TemporaryDirectory(dir=OUT) as work:
+            output = Path(work) / "review.png"
+            args = ("look.py", self.busy, "--compare", self.blank, "--at", "1", "--at", "2",
+                    "--no-timecode", "-o", output, "--json")
+            for times, message in ((("0",), "one --compare-at"), (("0", "4"), "beyond")):
+                with self.subTest(times=times):
+                    flags = [arg for time in times for arg in ("--compare-at", time)]
+                    proc = script(*args, *flags, expect_fail=True)
+                    doc = json.loads(proc.stdout)
+                    self.assertEqual(doc["error"]["kind"], "input")
+                    self.assertIn(message, doc["error"]["message"])
+                    self.assertEqual(list(Path(work).glob("*.png")), [])
+
     def test_compare_with_repeated_at_and_o_writes_distinct_files(self):
         """-o given alongside --compare --at T1 --at T2 must not collapse onto one file: each
         timestamp needs its own comparison image, or ink.frames (and any other per-frame
@@ -3852,8 +5073,8 @@ class LookInkTests(unittest.TestCase):
 
 
 class GraphicsSliceOverlongTests(unittest.TestCase):
-    """graphics.py's own `wrapped()` helper (used by lower-third, title, sticker, hook and meme
-    labels) now turns on the same `slice_overlong` escape hatch caption.py's burn path turned on
+    """graphics.py's own `wrapped()` helper (used by lower-third, title, chapter, bug, sticker, hook
+    and meme labels; lower-third, title, chapter and bug since #411) now turns on the same `slice_overlong` escape hatch caption.py's burn path turned on
     in 1.18.4, so a single unbreakable overlong atom drawn through a template no longer renders
     past the frame's safe width."""
 
@@ -3941,7 +5162,7 @@ class ShapingTests(unittest.TestCase):
                 raise AssertionError("ffmpeg not on PATH -- in CI this is a broken install step")
             raise unittest.SkipTest("ffmpeg not on PATH")
         OUT.mkdir(parents=True, exist_ok=True)
-        cls.src = OUT / "emoji_src.mp4"
+        cls.src = OUT / "text_src_silent.mp4"   # video only; emoji_src.mp4 is EmojiTests' clip, which has sound
         if not cls.src.exists():
             sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
                "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=25", "-t", "4",
@@ -4031,7 +5252,7 @@ class ApostropheAndPercentTests(unittest.TestCase):
                 raise AssertionError("ffmpeg not on PATH -- in CI this is a broken install step")
             raise unittest.SkipTest("ffmpeg not on PATH")
         OUT.mkdir(parents=True, exist_ok=True)
-        cls.src = OUT / "emoji_src.mp4"
+        cls.src = OUT / "text_src_silent.mp4"   # video only; emoji_src.mp4 is EmojiTests' clip, which has sound
         if not cls.src.exists():
             sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
                "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=25", "-t", "4",
@@ -4101,18 +5322,6 @@ class MultiLineDrawtextTests(unittest.TestCase):
         with open(path, "rb") as fh:
             self.assertEqual(fh.read(), b"one\ntwo\nthree")
 
-    def test_centred_lines_are_aligned_where_ffmpeg_can(self):
-        """drawtext's text_align arrived in FFmpeg 6.1; 5.x and 6.0 would reject it, and centre
-        the block as a whole with its lines left-aligned."""
-        import _common
-        saved = _common._FFMPEG_VERSION
-        try:
-            for version, expected in (((5, 1), ""), ((6, 0), ""), ((6, 1), ":text_align=C"), ((9, 0), ":text_align=C")):
-                _common._FFMPEG_VERSION = version
-                self.assertEqual(_common.drawtext_center_align(), expected, version)
-        finally:
-            _common._FFMPEG_VERSION = saved
-
     def _gray(self, path, at):
         raw = subprocess.run(["ffmpeg", "-v", "error", "-ss", str(at), "-i", str(path), "-frames:v", "1",
                               "-f", "rawvideo", "-pix_fmt", "gray", "-"], stdout=subprocess.PIPE, check=True).stdout
@@ -4156,8 +5365,7 @@ class MultiLineDrawtextTests(unittest.TestCase):
         for band in bands:
             self.assertLess(band[3], self.W - 1, "no line runs off the right edge")
             self.assertGreater(band[2], 0, "no line runs off the left edge")
-            if _common.ffmpeg_version() >= (6, 1):
-                self.assertAlmostEqual((band[2] + band[3]) / 2, self.W / 2, delta=6, msg=f"line {band} is centred")
+            self.assertAlmostEqual((band[2] + band[3]) / 2, self.W / 2, delta=6, msg=f"line {band} is centred")
         self.assertEqual(self._bands(self._gray(out, 3.0), top), [], "no text after the card's --duration")
 
 
@@ -4229,7 +5437,8 @@ class LineAwareLayoutTests(unittest.TestCase):
         # first column and row
         self.assertIn("color=c=0xFFD200:s=86x4:", cmd)
         self.assertIn("pad=87:5:1:1:color=black@0", cmd)
-        self.assertIn("overlay=x=596:y=398:", cmd)
+        # the layer's window is in its x position after 3.8.11 (decision.windowed_overlay_x)
+        self.assertRegex(" ".join(shlex.split(cmd)), r"overlay=x='if\(between\(t,[-0-9.]+,[0-9.]+\),596,-w\)':y=398:")
         self.assertIn("y=(h-text_h)/2+60:", cmd)
 
     def test_a_two_line_name_and_title_fit_in_the_lower_third_bar(self):
@@ -4383,6 +5592,30 @@ class PhraseWrapTests(unittest.TestCase):
         self.caption = importlib.import_module("caption")
         self.W = self._max_em("linkedin")     # 12.96 em: wide enough for a two-line cue
         self.NARROW = self._max_em("tiktok")  # 6.075 em: the vertical caption width
+
+    def test_no_line_opens_with_punctuation_that_may_not_start_one(self):
+        """Audit A54 (#457): the fullwidth comma Chinese writes was missing from the kinsoku table,
+        so phrase mode opened a line with '，'; and the greedy fill opened one with '、' or '。'
+        wherever no later pass reconsidered the break (a cue of three lines or more, the pieces of
+        a cue split past --max-lines). Measured against a fixed list, not the table under test."""
+        C = self.caption
+        never_first = "，、。；：！？）」』"
+        corpus = ["我们今天去公园散步，然后回家吃饭",
+                  "好的，我们走吧，今天很冷，大家穿暖和点；天气很好：大家",
+                  "好的、我们走吧、今天很冷、大家穿暖和点。天气很好。大家",
+                  "今日は、とても、いい天気ですね。明日も、晴れるでしょう。",
+                  "你好！真的吗？我们走吧（现在）好的"]
+        for text in corpus:
+            for max_em in (4.0, 5.0, 6.0, 7.0, 8.0, 12.0):
+                with self.subTest(text=text[:8], max_em=max_em):
+                    lines = C.wrap_text(text, max_em)
+                    self.assertEqual("".join(lines), text)
+                    self.assertEqual([l for l in lines[1:] if l[0] in never_first], [], lines)
+            # the caption layout's split path: each piece of a cue split past --max-lines
+            out, _stats = C.layout_cues([(0.0, 6.0, text)], max_em=4.0, max_lines=2, min_duration=0, offset=0)
+            for _s, _e, piece in out:
+                with self.subTest(text=text[:8], piece=piece):
+                    self.assertEqual([l for l in piece.split("\n") if l and l[0] in never_first], [], piece)
 
     # -------------------------------------------------------------- R1: never inside a word
     def test_wrap_never_splits_inside_a_word(self):
@@ -4668,6 +5901,309 @@ class PhraseWrapTests(unittest.TestCase):
         self.assertEqual(C.break_penalty("\u3042", "\u3063", "ja"), 1.0)  # small kana may not start a line
 
 
+    def _assert_pair_never_torn(self, text, char, lang, widths, modes=("phrase", "measured")):
+        """End to end: the text survives wrapping and no line ends with the first half of a
+        `char` pair while the second half opens the next line."""
+        C = self.caption
+        for max_em in widths:
+            for mode in modes:
+                lines = C.wrap_text(text, float(max_em), mode=mode, lang=lang)
+                self.assertEqual("".join(lines), text, (lines, max_em, mode, lang))
+                for a, b in zip(lines, lines[1:]):
+                    run = len(a) - len(a.rstrip(char))
+                    if run and b.startswith(char):
+                        # a break inside a run of `char` falls between pairs: an even count ends the line
+                        self.assertEqual(run % 2, 0, (lines, max_em, mode, lang))
+
+    def test_reduplicated_ideographs_are_never_split(self):
+        """A repeated ideograph is one word -- Chinese verb reduplication (看看 "have a look",
+        试试 "give it a try", 想想 "think it over") and words like 人人. A reader of the 3.10.0
+        release found 看|看 split across two lines of a burned-in Chinese caption: the pair
+        were two atoms at penalty 0.6 (two ideographs, nothing to say), so a width that
+        filled the first line exactly tore the word in half."""
+        C = self.caption
+        # the penalty table forbids the break itself, whatever language the cue declares
+        for pair in ("看看", "试试", "想想", "人人"):
+            self.assertEqual(C.break_penalty(pair[0], pair[1], "zh"), 1.0, pair)
+        self.assertEqual(C.break_penalty("看", "看", None), 1.0)
+        # two different ideographs keep their ordinary score
+        self.assertLess(C.break_penalty("看", "这", "zh"), 1.0)
+        # the atomiser keeps the pair together, as it already keeps a katakana run together
+        self.assertIn("想想", [a for a, _sp in C._atoms("我想想办法")])
+        self.assertIn("看看", [a for a, _sp in C._atoms("你先看看这个")])
+        self.assertIn("试试", [a for a, _sp in C._atoms("我们试试吧")])
+        # end to end, at every width that wraps the cue at all, in both modes
+        self._assert_pair_never_torn("你先看看这个再说吧", "看", "zh", range(3, 13))
+        self._assert_pair_never_torn("我们试试这个新办法吧", "试", "zh", range(3, 13))
+
+    def test_chinese_phrase_wrap_keeps_common_words_and_punctuation(self):
+        C = self.caption
+        cases = (
+            ("我们一起来看看这个视频的效果吧", ("看看", "视频", "效果"), (None, "zh-CN")),
+            ("你可以试试这个新的功能看看效果如何呢", ("试试", "功能", "看看", "效果"), (None, "zh-CN")),
+            ("我們來看看「視頻」的效果，試試新的功能吧！", ("看看", "視頻", "效果", "試試", "功能"), ("zh-TW",)),
+            ("这是段原声音频请认真听听", ("声音", "音频", "听听"), (None, "zh-CN")),
+        )
+        for cue, words, langs in cases:
+            for lang in langs:
+                for width in range(6, 11):
+                    with self.subTest(cue=cue, lang=lang, width=width):
+                        wrapped, greedy, measured = C.wrap_variants(cue, width, lang=lang)
+                        self.assertEqual(wrapped, C.wrap_text(cue, width, lang=lang))
+                        self.assertEqual(measured, C.wrap_text(cue, width, mode="measured", lang=lang))
+                        self.assertEqual(len(wrapped), len(greedy))
+                        for lines in (wrapped, greedy):
+                            self.assertEqual("".join(lines), cue)
+                            self.assertTrue(all(C.text_width_em(line) <= width for line in lines), lines)
+                            for word in words:
+                                self.assertTrue(any(word in line for line in lines), (word, lines))
+                            for line in lines:
+                                self.assertNotIn(line[0], "，。！？、」", lines)
+                                self.assertNotIn(line[-1], "「", lines)
+
+    def test_reduplication_merge_is_capped_at_two(self):
+        """An uncapped merge made any run of one ideograph a single atom, so 哈哈哈哈哈哈 in a
+        caption could not be wrapped except by a hard slice at the column edge. The merge
+        stops at two: a longer run is pairs, and a lone last character when it is odd."""
+        C = self.caption
+
+        def atoms(s):
+            return [a for a, _sp in C._atoms(s)]
+
+        self.assertEqual(atoms("人人人"), ["人人", "人"])
+        self.assertEqual(atoms("哈" * 8), ["哈哈"] * 4)
+        self.assertEqual(atoms("哈" * 9), ["哈哈"] * 4 + ["哈"])
+        self.assertEqual(atoms("哈" * 10), ["哈哈"] * 5)
+        # the break between two pairs is still scored as inside a word (a cost, not a wall)
+        self.assertEqual(C.break_penalty("哈", "哈", "zh"), 1.0)
+
+    def test_long_run_of_one_ideograph_still_wraps(self):
+        """8-10 identical ideographs at narrow widths: wrap_text returns (terminates), keeps
+        the text, and breaks only between pair atoms. Every line but the last holds an even
+        count; a run kept as one atom would be hard-sliced at 3 or 5 em into odd lines."""
+        C = self.caption
+        for n in (8, 9, 10):
+            text = "哈" * n
+            for max_em in (3.0, 5.0):
+                for mode in ("phrase", "measured"):
+                    lines = C.wrap_text(text, max_em, mode=mode, lang="zh")
+                    self.assertEqual("".join(lines), text, (n, max_em, mode))
+                    self.assertGreater(len(lines), 1, (lines, n, max_em, mode))
+                    for line in lines[:-1]:
+                        self.assertEqual(len(line) % 2, 0, (lines, n, max_em, mode))
+
+    def test_three_run_is_a_pair_and_one(self):
+        """人人人: the cap makes it 人人 + 人, so the only break inside the run is after the pair."""
+        C = self.caption
+        self.assertEqual([a for a, _sp in C._atoms("大家人人人都有")].count("人人"), 1)
+        self._assert_pair_never_torn("大家人人人都有", "人", "zh", range(2, 9))
+
+    def test_reduplication_inside_brackets(self):
+        """A reduplicated pair inside brackets ("（看看）") is never torn.
+
+        Guarantees differ by mode, and the assertions are scoped to match:
+
+        - Both modes: the wrap is lossless (joined lines == input), and the
+          pair "看看" always sits intact on a single line.
+        - Phrase mode only: the brackets stay attached to the pair, so the
+          whole "（看看）" lands on one line and no line starts with a
+          closing bracket (break_penalty("看", "」", "zh") is 1.0, and
+          phrase mode honours kinsoku via _greedy_chunks).
+
+        Measured mode runs _greedy_chunks with kinsoku=False and is pinned
+        to 1.15's behaviour exactly: no one-character orphan line, a break
+        chosen only to minimise the widest line, and the greedy fill's line
+        count never changes. It protects the pair itself, but the brackets
+        can separate from it. Verified layouts for "他说（看看）这个吧":
+            phrase   max_em=4/5 -> ['他说', '（看看）', '这个吧']
+            measured max_em=4   -> ['他说（', '看看）这', '个吧']
+            measured max_em=5   -> ['他说（看看', '）这个吧']
+        So no bracket-attachment or line-start assertion is made for
+        measured mode. Do not "fix" that here without changing the
+        measured-mode contract.
+        """
+        C = self.caption
+        text = "他说（看看）这个吧"
+        # Breaking between 看 and a closing 」 is forbidden outright.
+        self.assertEqual(C.break_penalty("看", "」", "zh"), 1.0)
+        for max_em in (4, 5):
+            for mode in ("phrase", "measured"):
+                with self.subTest(mode=mode, max_em=max_em):
+                    lines = C.wrap_text(text, float(max_em), mode=mode, lang="zh")
+                    # Both modes: lossless, and the pair is never torn.
+                    self.assertEqual("".join(lines), text)
+                    self.assertTrue(
+                        any("看看" in line for line in lines),
+                        f"pair torn in {mode} mode: {lines!r}",
+                    )
+                    if mode == "phrase":
+                        self.assertTrue(
+                            any("（看看）" in line for line in lines),
+                            f"brackets split from pair in phrase mode: {lines!r}",
+                        )
+                        for line in lines:
+                            self.assertFalse(
+                                line.startswith("」"),
+                                f"line starts with 」 in phrase mode: {lines!r}",
+                            )
+
+    def test_reduplication_kept_whatever_the_cue_language(self):
+        """The cue's declared language does not change it: a Chinese line tagged ja, or with
+        no language at all, keeps 看看 together end to end."""
+        C = self.caption
+        for lang in (None, "ja"):
+            self.assertEqual(C.break_penalty("看", "看", lang), 1.0, lang)
+            self._assert_pair_never_torn("你先看看这个再说吧", "看", lang, range(3, 13))
+
+
+class FitCropLossTests(unittest.TestCase):
+    """Crop measurements on a 32x18 grey frame and controlled decoder responses."""
+    W, H = 32, 18
+    WINDOW = (0.35, 0.65)  # a centred crop keeping 30%
+
+    @classmethod
+    def setUpClass(cls):
+        import os
+        import sys
+        scripts = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts"))
+        if scripts not in sys.path:
+            sys.path.insert(0, scripts)
+        import fit
+        cls.fit = fit
+
+    def frame(self, x0, x1, y0, y1, fill=0):
+        buf = bytearray([fill]) * (self.W * self.H)
+        for y in range(y0, y1):
+            buf[y * self.W + x0:y * self.W + x1] = b"\xff" * (x1 - x0)
+        return bytes(buf)
+
+    def moving(self, x0, x1, y0, y1, dx=1, dy=0, n=3):
+        return [(self.frame(x0, x1, y0, y1), self.frame(x0 + dx, x1 + dx, y0 + dy, y1 + dy))] * n
+
+    def test_crop_check_does_not_decode_past_a_short_trim(self):
+        from unittest.mock import patch
+        with patch.object(self.fit, "run_analysis") as decode:
+            check = self.fit.check_crop("clip.mp4", [], 32, 18, ("x", *self.WINDOW), 1.0, 0.1)
+        decode.assert_not_called()
+        self.assertEqual((check["verdict"], check["samples"]), ("unmeasured", 0))
+
+    def test_crop_check_timeout_is_advisory(self):
+        from unittest.mock import patch
+        from _common import runner
+        with patch.object(self.fit, "require_tool", return_value="ffmpeg"), \
+             patch.object(runner.subprocess, "run", side_effect=subprocess.TimeoutExpired("ffmpeg", 1)), \
+             patch.object(self.fit, "note") as note:
+            check = self.fit.check_crop("clip.mp4", [], 32, 18, ("x", *self.WINDOW), 0.0, 2.0)
+        self.assertEqual((check["verdict"], check["samples"]), ("unmeasured", 0))
+        self.assertIn("timed out", note.call_args.args[0])
+
+    def test_crop_check_reports_an_outlier_even_when_most_motion_survives(self):
+        from unittest.mock import patch
+
+        outside, = self.moving(2, 7, 6, 13, n=1)
+        inside, = self.moving(14, 19, 2, 16, n=1)
+        samples = [(4.5, outside), (5.0, inside), (5.5, inside)]
+        with patch.object(self.fit, "sample_crop_frames", return_value=(samples, self.W, self.H)), \
+             patch.object(self.fit, "warn") as warn:
+            result = self.fit.check_crop("clip.mp4", [], self.W, self.H, ("x", *self.WINDOW), 4, 2,
+                                         speed=2, output_video={"duration": 1, "fps": 25})
+        self.assertLess(result["motion_outside"], 0.5)
+        self.assertEqual(result["verdict"], "review")
+        first, = result["review_points"]
+        self.assertEqual((first["source_time"], first["output_time_estimate"]), (4.5, 0.25))
+        self.assertEqual(first["signal"], "motion")
+        self.assertGreaterEqual(first["motion_outside"], 0.5)
+        self.assertEqual(warn.call_args.kwargs["review_points"], result["review_points"])
+
+        # At 1 fps, a 4-second video has no frame to seek to after 3.0.
+        with patch.object(self.fit, "sample_crop_frames",
+                          return_value=([(2.7, outside), (3.7, outside)], self.W, self.H)), \
+             patch.object(self.fit, "warn"):
+            result = self.fit.check_crop("clip.mp4", [], self.W, self.H, ("x", *self.WINDOW), 0, 4,
+                                         output_video={"duration": 4, "fps": 1})
+        self.assertEqual([p["output_time_estimate"] for p in result["review_points"]], [2.7, None])
+
+    def test_left_heavy_motion_is_review_anchor_near_0(self):
+        c = self.fit.crop_loss(self.moving(2, 7, 6, 13), self.W, self.H, self.WINDOW, "x")
+        self.assertEqual(c["verdict"], "review", c)
+        self.assertEqual(c["axis"], "x")
+        self.assertEqual(c["basis"], "luma_motion_proxy")
+        self.assertAlmostEqual(c["discarded_fraction"], 0.7, places=4)
+        self.assertGreaterEqual(c["motion_outside"], 0.99)
+        self.assertLess(c["centroid"], 0.25)
+        self.assertLessEqual(c["suggested_anchor"], 0.1)
+        self.assertEqual(c["samples"], 3)
+
+    def test_right_heavy_motion_is_review_anchor_near_1(self):
+        c = self.fit.crop_loss(self.moving(25, 30, 6, 13), self.W, self.H, self.WINDOW, "x")
+        self.assertEqual(c["verdict"], "review", c)
+        self.assertGreater(c["centroid"], 0.75)
+        self.assertGreaterEqual(c["suggested_anchor"], 0.9)
+
+    def test_centred_motion_is_ok(self):
+        c = self.fit.crop_loss(self.moving(14, 19, 6, 13), self.W, self.H, self.WINDOW, "x")
+        self.assertEqual(c["verdict"], "ok", c)
+        self.assertLess(c["motion_outside"], 0.5)
+        self.assertAlmostEqual(c["suggested_anchor"], 0.5, delta=0.1)
+
+    def bars(self, xs, shift=0):
+        buf = bytearray(self.W * self.H)
+        for y in range(4, 14):
+            for x in xs:
+                buf[y * self.W + x + shift] = 255
+        return bytes(buf)
+
+    def test_motion_spread_over_the_frame_is_not_off_centre(self):
+        """#630: a 16:9 to 9:16 crop cuts 68% of the width, so motion spread evenly over the frame
+        (a pan, handheld footage, testsrc2) has more than half of it outside. That is the area
+        share, not content off centre: ok. Motion at both edges is review, and the remedy does not
+        name the centred anchor the run already used."""
+        from unittest.mock import patch
+
+        spread = list(range(0, 31, 3))
+        c = self.fit.crop_loss([(self.bars(spread), self.bars(spread, 1))] * 3, self.W, self.H, self.WINDOW, "x")
+        self.assertGreater(c["motion_outside"], 0.5, c)
+        self.assertEqual(c["verdict"], "ok", c)
+        edges = [1, 2, 3, 28, 29, 30]
+        pair = (self.bars(edges), self.bars([0, 1, 2, 29, 30, 31]))  # both move outward: centred
+        c = self.fit.crop_loss([pair] * 3, self.W, self.H, self.WINDOW, "x")
+        self.assertEqual((c["verdict"], c["suggested_anchor"]), ("review", 0.5), c)
+        with patch.object(self.fit, "sample_crop_frames", return_value=([(1.0, pair)], self.W, self.H)), \
+             patch.object(self.fit, "warn") as warn:
+            self.fit.check_crop("clip.mp4", [], self.W, self.H, ("x", *self.WINDOW), 0, 2)
+        message = warn.call_args.args[0]
+        self.assertNotIn("--crop-x", message)
+        self.assertIn("--fit pad", message)
+
+    def test_flat_frames_are_unmeasured_without_division_by_zero(self):
+        for fill in (0, 128):
+            flat = self.frame(0, 0, 0, 0, fill=fill)
+            c = self.fit.crop_loss([(flat, flat)] * 3, self.W, self.H, self.WINDOW, "x")
+            self.assertEqual(c["verdict"], "unmeasured", c)
+            self.assertIsNone(c["centroid"])
+            self.assertIsNone(c["suggested_anchor"])
+            self.assertIsNone(c["motion_outside"])
+        # no frames at all, and frames of the wrong size, are unmeasured too
+        c = self.fit.crop_loss([], self.W, self.H, self.WINDOW, "x")
+        self.assertEqual((c["verdict"], c["samples"]), ("unmeasured", 0))
+        c = self.fit.crop_loss([(b"\x00" * 5, b"\x00" * 5)], self.W, self.H, self.WINDOW, "x")
+        self.assertEqual((c["verdict"], c["samples"]), ("unmeasured", 0))
+
+    def test_static_detail_off_centre_is_review_by_the_detail_rule(self):
+        f = self.frame(2, 7, 6, 13)
+        c = self.fit.crop_loss([(f, f)] * 3, self.W, self.H, self.WINDOW, "x")
+        self.assertEqual(c["verdict"], "review", c)
+        self.assertGreaterEqual(c["detail_outside"] - c["discarded_fraction"], 0.15)
+        self.assertLessEqual(c["suggested_anchor"], 0.1)
+        f = self.frame(14, 19, 6, 13)
+        c = self.fit.crop_loss([(f, f)] * 3, self.W, self.H, self.WINDOW, "x")
+        self.assertEqual(c["verdict"], "ok", c)
+
+    def test_y_axis_profiles_rows(self):
+        c = self.fit.crop_loss(self.moving(12, 20, 13, 16, dx=0, dy=1), self.W, self.H, self.WINDOW, "y")
+        self.assertEqual((c["axis"], c["verdict"]), ("y", "review"), c)
+        self.assertGreaterEqual(c["suggested_anchor"], 0.9)
+
 class FitSizeTests(unittest.TestCase):
     """1.17: the caption size is fitted to the cue before the cue is split (eval 17).
 
@@ -4898,6 +6434,2583 @@ class WhisperDefaultModelTests(unittest.TestCase):
             script("caption.py", clip, "--transcribe", "-o", Path(d, "out.mp4"), env=env)
             args = seen.read_text(encoding="utf-8").split("\n")
             self.assertEqual(args[args.index("-m") + 1], str(model))
+
+
+class GeometryAuditPictureTests(unittest.TestCase):
+    """Issue #411 (audit H) for the text-drawing tools: graphics title / lower-third / chapter
+    wrap with the shared wrapped() helper, overlay --text wraps to the frame, the non-square-pixel
+    source is drawn on in square pixels, and grid labels pick a font by script and keep their
+    start. Every fixture is a short lavfi clip built here."""
+
+    @classmethod
+    def setUpClass(cls):
+        if not shutil.which("ffmpeg"):
+            if os.environ.get("CI"):
+                raise AssertionError("ffmpeg not on PATH -- in CI this is a broken install step")
+            raise unittest.SkipTest("ffmpeg not on PATH")
+        OUT.mkdir(parents=True, exist_ok=True)
+        cls.src = tiny_clip(OUT / "g411p_src.mp4", "testsrc2=s=640x360:r=30", seconds=2, audio=True)
+        cls.black = tiny_clip(OUT / "g411p_black.mp4", "color=c=black:s=320x180:r=30", seconds=1)
+        cls.sar = sar_clip(OUT / "g411p_sar.mp4", seconds=1, audio=True)
+        cls.white = tiny_clip(OUT / "g411p_white.mp4", "color=c=white:s=320x180:r=30", seconds=1)
+
+    def _ass_lines(self, doc):
+        """The text of every Dialogue line of the template's ASS, one list of \\N-lines each."""
+        ass = Path(doc["ass"]).read_text(encoding="utf-8-sig")
+        out = []
+        for line in ass.splitlines():
+            if line.startswith("Dialogue:"):
+                out.append(re.sub(r"\{[^}]*\}", "", line.split(",", 9)[-1]).split("\\N"))
+        return out
+
+    def _graphics(self, name, *args):
+        out = OUT / f"g411p_{name}.mp4"
+        return json.loads(script("graphics.py", self.src, *args, "--text-render", "ass", "-o", out, "--json").stdout)
+
+    def test_graphics_title_wraps_a_long_title_and_subtitle(self):
+        from _common import text_width_em
+        title = "This episode title is far too long to fit across one line of the frame"
+        doc = self._graphics("title", "--template", "title", "--title", title,
+                             "--subtitle", "and its subtitle is long enough to run past both edges of the frame at this size, too")
+        lines = self._ass_lines(doc)
+        self.assertGreater(len(lines[0]), 1, lines)
+        self.assertGreater(len(lines[1]), 1, lines)
+        h1 = int(360 * 0.11)
+        for line in lines[0]:
+            self.assertLessEqual(text_width_em(line) * h1, 640 * 0.9 + 1e-6, lines[0])
+        self.assertFalse(any("taller than" in n for n in doc.get("notes") or []), doc.get("notes"))
+
+    def test_graphics_title_says_when_the_wrapped_block_is_taller_than_the_frame(self):
+        """#416 review: the title wraps with no line limit, and a block taller than the frame lost
+        its first and last lines off the edges without a word."""
+        doc = json.loads(script("graphics.py", self.src, "--template", "title", "--title", " ".join(["a long title"] * 30),
+                                "--text-render", "ass", "--dry-run", "-o", OUT / "g416p_tall.mp4", "--json").stdout)
+        self.assertTrue(any("taller than the 360 px frame" in n for n in doc.get("notes") or []), doc.get("notes"))
+
+    def test_graphics_lower_third_wraps_inside_the_margins_and_widens_its_bar(self):
+        from _common import text_width_em
+        name = "Maximiliana Alexandrovna Konstantinopolskaya-Wittgenstein"
+        doc = self._graphics("lt", "--template", "lower-third", "--name", name, "--title", "Analyst")
+        name_lines = self._ass_lines(doc)[0]
+        self.assertGreater(len(name_lines), 1, name_lines)
+        h1, margin, pad = int(360 * 0.055), 48, int(360 * 0.035)
+        for line in name_lines:
+            self.assertLessEqual(text_width_em(line) * h1, 640 - 2 * margin - 2 * pad + 1e-6, name_lines)
+
+    def test_graphics_lower_third_bar_stays_inside_the_margins_at_a_large_scale(self):
+        """#416 review: the bar's 62 % floor of the short side won over the room between the
+        margins: at --scale 3 on 640x360 it was 669 px wide from x=48, past the right margin."""
+        doc = json.loads(script("graphics.py", self.src, "--template", "lower-third", "--name", "Ann", "--scale", "3",
+                                "--text-render", "ass", "--dry-run", "-o", OUT / "g416p_lt_bar.mp4", "--json").stdout)
+        bar_w = int(re.findall(r"color=c=[^:]+:s=(\d+)x\d+", " ".join(doc["commands"]))[0])
+        self.assertLessEqual(bar_w, 640 - 2 * 48)
+
+    def test_graphics_chapter_chip_wraps_between_the_margins(self):
+        doc = self._graphics("chapter", "--template", "chapter", "--scale", "2",
+                             "--title", "Part 2 — Setting up the whole studio from scratch")
+        self.assertGreater(len(self._ass_lines(doc)[0]), 1, self._ass_lines(doc))
+
+    def test_graphics_places_a_png_emoji_on_its_own_wrapped_line(self):
+        """#416 review: a wrapped label was measured as one line, so an emoji on its last line kept
+        the first line's y and an x that counted every earlier line's width (clamped to the edge)."""
+        title = "\U0001F389 This episode title is far too long to fit across one line of the frame \U0001F44D"
+        out = OUT / "g416p_title_emoji.mp4"
+        doc = json.loads(script("graphics.py", self.src, "--template", "title", "--title", title,
+                                "--emoji", "png", "--emoji-assets", _emoji_assets(), "--text-render", "ass",
+                                "-o", out, "--dry-run", "--json").stdout)
+        graph = [c for c in doc["commands"] if "overlay=" in c][-1]
+        (x1, y1), (x2, y2) = [(int(x), int(y)) for x, y in re.findall(r"overlay=x=(\d+):y=(\d+)", graph)[-2:]]
+        h1 = int(360 * 0.11)
+        self.assertGreater(y2 - y1, h1, (x1, y1, x2, y2))  # a line or more below the first emoji
+        self.assertLess(x2, 640 - int(round(h1)) - 1, (x1, y1, x2, y2))  # not pinned to the right edge
+
+    def test_overlay_text_wraps_to_the_frame(self):
+        """drawtext never wraps: through 3.1.3 a long --text ran off the right edge silently."""
+        out = OUT / "g411p_ov_wrap.mp4"
+        doc = json.loads(script("overlay.py", self.black, "--text", "A long overlay line that runs past the edge",
+                                "--font-size", "24", "--position", "top-left", "--border", "0",
+                                "-o", out, "--json").stdout)
+        self.assertTrue(any("wrapped to" in n for n in doc.get("notes") or []), doc.get("notes"))
+        # nothing drawn in the right margin
+        for y in range(20, 90, 4):
+            self.assertLess(max(frame_rgb(out, 0.5, 316, y)), 60, y)
+
+    def test_overlay_text_says_when_it_still_does_not_fit(self):
+        """#416 review: the wrap checked only the width, so a block taller than the frame lost
+        lines without a word, and a position too near the edge to wrap in was drawn off it."""
+        def notes(*argv):
+            doc = json.loads(script("overlay.py", self.black, "--text", *argv, "--border", "0", "--dry-run",
+                                    "-o", OUT / "g416p_ov_fit.mp4", "--json").stdout)
+            return " ".join(doc.get("notes") or [])
+        long = " ".join(["many words that will wrap"] * 8)
+        self.assertIn("taller", notes(long, "--font-size", "40", "--position", "bottom-left"))
+        self.assertIn("does not fit", notes("Edge", "--font-size", "24", "--position", "300,10"))
+        self.assertNotIn("fit", notes("Fits", "--font-size", "24", "--position", "top-left"))
+
+    def test_text_tools_draw_on_square_pixels(self):
+        """caption, overlay --text and graphics drew on the 180x180 storage of a SAR 16:9 source,
+        so the player stretched every glyph 1.78x wide; they now draw on the 320x180 picture."""
+        srt = OUT / "g411p.srt"
+        srt.write_text("1\n00:00:00,000 --> 00:00:01,000\nHello\n", encoding="utf-8")
+        runs = {
+            "caption": ("caption.py", self.sar, "--srt", srt),
+            "overlay": ("overlay.py", self.sar, "--text", "Hello"),
+            "graphics": ("graphics.py", self.sar, "--template", "bug", "--title", "LIVE"),
+        }
+        for name, (tool, *args) in runs.items():
+            with self.subTest(tool=name):
+                out = OUT / f"g411p_sq_{name}.mp4"
+                script(tool, *args, "-o", out)
+                v = probe(str(out))["video"]
+                self.assertEqual((v["width"], v["height"], v["sample_aspect_ratio"]), (320, 180, "1:1"))
+
+    def test_grid_squares_a_non_square_pixel_cell(self):
+        out = OUT / "g411p_grid_sar.mp4"
+        script("grid.py", self.sar, self.sar, "--cols", "2", "--rows", "1", "--cell-width", "320",
+               "--cell-height", "180", "--label", "none", "-o", out)
+        rgb = frame_rgb(out, 0.5, 6, 90)  # the left edge of the first cell: picture, not a pad bar
+        self.assertGreater(rgb[0], 180, rgb)
+
+    def test_grid_keeps_the_start_of_a_long_label(self):
+        """A right-aligned label wider than its cell lost its start off the left edge; it is now
+        shortened from the end, so the cell's bottom-left corner stays clear."""
+        long = OUT / "g411p_an_extremely_long_camera_filename_A001_C002_20261105_take_three.mp4"
+        shutil.copyfile(self.white, long)
+        out = OUT / "g411p_grid_long.mp4"
+        doc = json.loads(script("grid.py", long, self.white, "--cols", "2", "--rows", "1", "--cell-width", "320",
+                                "--cell-height", "180", "-o", out, "--json").stdout)
+        self.assertTrue(any("shortened" in n for n in doc.get("notes") or []), doc.get("notes"))
+        self.assertGreater(min(frame_rgb(out, 0.5, 2, 170)), 200)
+
+    def test_grid_shortens_a_label_in_a_cell_with_room_for_one_em(self):
+        """#416 review: when the cell left an em or less, the whole filename came back unshortened
+        and, right-aligned, lost its start (and the note did not count it)."""
+        sys.path.insert(0, str(SCRIPTS))
+        from grid import _fit_label
+        self.assertEqual(_fit_label("camera_A001", 40, 16), "c")
+        self.assertEqual(_fit_label("A", 40, 16), "A")
+
+    def test_grid_label_font_covers_its_script(self):
+        from _common import script_font_status
+        if script_font_status("ja") != "available":
+            raise unittest.SkipTest("no font on this machine covers Japanese; tests never install fonts")
+        named = OUT / "東京.mp4"
+        shutil.copyfile(self.white, named)
+        out = OUT / "g411p_grid_ja.mp4"
+        doc = json.loads(script("grid.py", named, named, "--cols", "2", "--rows", "1", "-o", out, "--json").stdout)
+        self.assertEqual(doc["font_used"]["how"], "script", doc["font_used"])
+
+
+class UserReportTests(unittest.TestCase):
+    """Bugs reported from outside the repository, each pinned by what was measured."""
+
+    def _bright_box(self, video):
+        """Bounding box (x1, x2, y1, y2) of the bright pixels of the frame at 0.5 s."""
+        proc = subprocess.run(
+            ["ffmpeg", "-v", "error", "-ss", "0.5", "-i", str(video), "-frames:v", "1",
+             "-vf", "format=gray,lut='if(gt(val,150),255,0)',bbox=min_val=128,metadata=print:file=-", "-f", "null", "-"],
+            capture_output=True, text=True)
+        found = dict(re.findall(r"lavfi\.bbox\.(x1|x2|y1|y2)=(\d+)", proc.stdout))
+        self.assertEqual(len(found), 4, proc.stdout + proc.stderr)
+        return tuple(int(found[k]) for k in ("x1", "x2", "y1", "y2"))
+
+    def test_caption_srt_position_lands_where_it_says(self):
+        """#436: the SRT burn passed the v4+ numpad Alignment to libass's force_style, which reads
+        the legacy SSA numbering, so --position top landed mid-left, center top-left and top-left
+        top-right; only the bottom row (the same numbers in both) was right."""
+        filters = subprocess.run(["ffmpeg", "-hide_banner", "-filters"], capture_output=True, text=True).stdout
+        if not re.search(r"\bsubtitles\b", filters):
+            self.skipTest("this ffmpeg build has no subtitles filter (libass)")
+        OUT.mkdir(parents=True, exist_ok=True)
+        clip, srt = OUT / "pos436.mp4", OUT / "pos436.srt"
+        sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=0x1d2433:s=1080x1920:r=30:d=1",
+           "-f", "lavfi", "-i", "sine=d=1", "-shortest", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", clip)
+        srt.write_text("1\n00:00:00,000 --> 00:00:03,000\nCentered?\n", encoding="utf-8")
+        W, H = 1080, 1920
+        where = {}
+        for pos in ("bottom", "top", "center", "top-left", "top-right", "bottom-left", "bottom-right"):
+            out = OUT / f"pos436_{pos}.mp4"
+            script("caption.py", clip, "--srt", srt, "--position", pos, "-o", out, "--overwrite")
+            x1, x2, y1, y2 = self._bright_box(out)
+            where[pos] = ((x1 + x2) / 2 / W, (y1 + y2) / 2 / H)
+        for pos, (cx, cy) in where.items():
+            with self.subTest(position=pos):
+                row = "top" if pos.startswith("top") else "bottom" if pos.startswith("bottom") else "center"
+                col = "left" if pos.endswith("left") else "right" if pos.endswith("right") else "center"
+                self.assertTrue({"top": cy < 0.33, "center": 0.4 < cy < 0.6, "bottom": cy > 0.67}[row], (pos, cx, cy))
+                self.assertTrue({"left": cx < 0.45, "center": 0.45 <= cx <= 0.55, "right": cx > 0.55}[col], (pos, cx, cy))
+
+    def test_insert_takes_an_odd_sized_jpeg(self):
+        """#437: a 4:2:0 JPEG with an odd width or height (a phone screenshot) failed with
+        "Invalid odd size": the BT.601 -> BT.709 colorspace filter came first in the graph and
+        refuses odd frames. The same picture as a PNG worked."""
+        OUT.mkdir(parents=True, exist_ok=True)
+        odd = OUT / "odd437.jpg"
+        sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=640x1408",
+           "-vf", "scale=629:1401,format=yuvj420p", "-frames:v", "1", "-update", "1", odd)
+        m = probe(str(odd))
+        self.assertEqual((m["video"]["width"], m["video"]["height"], m["video"]["pix_fmt"]), (629, 1401, "yuvj420p"),
+                         "the fixture has to be the odd 4:2:0 JPEG the report is about")
+        for extra in ([], ["--zoom", "in"]):
+            with self.subTest(extra=extra):
+                out = OUT / "odd437.mp4"
+                doc = json.loads(script("insert.py", odd, "--duration", "2", "--width", "1080", "--height", "1920",
+                                        *extra, "-o", out, "--overwrite", "--json").stdout)
+                self.assertEqual((doc["status"], doc["verified"]), ("completed", True), doc)
+                self.assertEqual((doc["probe"]["video"]["width"], doc["probe"]["video"]["height"]), (1080, 1920))
+        # the conversion keeps the frame's own size: padded for the filter, cropped back after it,
+        # so a rectangle that ends on the last column still means that column
+        from _common.color import bt709_matrix_filter
+        conv = bt709_matrix_filter(m)
+        self.assertTrue(conv.startswith("pad=") and conv.endswith(",crop=iw-1:ih-1:0:0:exact=1"), conv)
+        kept = OUT / "odd437_kept.png"
+        sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", odd, "-vf", conv, "-frames:v", "1", "-update", "1", kept)
+        k = probe(str(kept))
+        self.assertEqual((k["video"]["width"], k["video"]["height"]), (629, 1401))
+        rotated = dict(m, video=dict(m["video"], width=1400, height=629, rotation=90))
+        self.assertTrue(bt709_matrix_filter(rotated).endswith(",crop=iw-1:ih-0:0:0:exact=1"), "the odd axis after FFmpeg's rotation")
+
+
+    def test_an_odd_sized_clip_is_captioned_and_stabilized(self):
+        """#438, found by sweeping the class behind #437: on a 629x1401 clip caption.py retried
+        with the even scale at the head of its chain, where a later filter made the frame odd
+        again (the encoder refused it twice), and stabilize.py let vid.stab abort on its own
+        assertion. Both now write an even frame and say so."""
+        OUT.mkdir(parents=True, exist_ok=True)
+        odd = OUT / "odd438.mov"
+        sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=640x1408:r=30:d=2",
+           "-f", "lavfi", "-i", "sine=d=2", "-vf", "scale=629:1401,format=yuvj420p", "-c:v", "mjpeg", "-q:v", "3",
+           "-c:a", "aac", odd)
+        m = probe(str(odd))
+        self.assertEqual((m["video"]["width"], m["video"]["height"]), (629, 1401), "the fixture has to be odd on both axes")
+        cues = OUT / "odd438.txt"
+        cues.write_text("0-1.5 Odd\n", encoding="utf-8")
+        runs = {"caption.py": ["--text", cues]}
+        filters = subprocess.run(["ffmpeg", "-hide_banner", "-filters"], capture_output=True, text=True).stdout
+        if re.search(r"\bvidstabdetect\b", filters):
+            runs["stabilize.py"] = []
+        if not re.search(r"\bsubtitles\b", filters):
+            runs.pop("caption.py")
+        if not runs:
+            self.skipTest("this ffmpeg build has neither libass nor vid.stab")
+        for tool, extra in runs.items():
+            with self.subTest(tool=tool):
+                out = OUT / f"odd438_{tool[:-3]}.mp4"
+                doc = json.loads(script(tool, odd, *extra, "-o", out, "--overwrite", "--json").stdout)
+                self.assertEqual((doc["status"], doc["verified"]), ("completed", True), doc)
+                v = doc["probe"]["video"]
+                self.assertEqual((v["width"] % 2, v["height"] % 2), (0, 0), v)
+                codes = [f["code"] for f in (doc.get("diagnostics") or {}).get("fallbacks", [])]
+                self.assertIn("odd_dimensions_scaled_even", codes, doc)
+
+
+class CaptionTextFidelityTests(unittest.TestCase):
+    """The words a viewer reads are the words handed in: no text symbol taken for an emoji and cut
+    out, no space lost when a wrap pass moves a break, no SRT tag drawn as text. Each test iterates
+    the class, not the one reported input."""
+
+    def setUp(self):
+        sys.path.insert(0, str(SCRIPTS))
+        import importlib
+        self.caption = importlib.import_module("caption")
+
+    # ------------------------------------------------------------ text symbols are not emoji
+    def test_text_symbols_are_drawn_by_the_font_not_counted_as_emoji(self):
+        """♪ ✓ ★ are not emoji in Unicode's emoji-data, and ♥ ✔ ☺ are emoji only with VS16:
+        counting the whole Misc Symbols/Dingbats block made SDH music notes "emoji", and an
+        `--emoji none` run (auto on macOS, or on Linux without a colour face) cut them out."""
+        from _common import char_script, emoji_clusters, emoji_codepoint_name, has_emoji
+
+        def names(text):
+            return [emoji_codepoint_name(cl) for _i, cl in emoji_clusters(text)]
+
+        # never emoji: not in emoji-data at all, or text-default with nothing asking for the picture
+        for text in ("♪", "♫", "✓", "★", "☆", "→", "♥", "✔",
+                     "☺", "❤", "☀", "⬆", "\U0001F0A1", "♥︎",
+                     "🌡", "🍽", "🏳", "🖥", "🛳", "🌡\ufe0e"):
+            with self.subTest(text=text):
+                self.assertEqual(names(text), [])
+                self.assertEqual(names("a %s b" % text), [])
+                self.assertNotEqual(char_script(text[0]), "emoji")
+        self.assertFalse(has_emoji("♪ La la la ♪ / Done ✓ / ★★★"))
+        # emoji: presentation by default, or asked for with VS16 / a skin tone / inside a ZWJ sequence
+        for text, want in (("✅", ["2705"]), ("✨", ["2728"]), ("⭐", ["2b50"]),
+                           ("⚡", ["26a1"]), ("\U0001F004", ["1f004"]),
+                           ("❤️", ["2764-fe0f"]), ("♥️", ["2665-fe0f"]),
+                           ("✔️", ["2714-fe0f"]), ("🌡️", ["1f321-fe0f"]),
+                           ("🍽️", ["1f37d-fe0f"]), ("🖥️", ["1f5a5-fe0f"]),
+                           ("🛳️", ["1f6f3-fe0f"]), ("☝\U0001F3FD", ["261d-1f3fd"]),
+                           ("\U0001F3C3‍♀️", ["1f3c3-200d-2640-fe0f"]),
+                           ("\U0001F469‍❤️‍\U0001F468", ["1f469-200d-2764-fe0f-200d-1f468"]),
+                           ("⛹️‍♂️", ["26f9-fe0f-200d-2642-fe0f"])):
+            with self.subTest(text=text):
+                self.assertEqual(names(text), want)
+
+    def test_emoji_none_keeps_the_text_symbols_in_the_drawn_text(self):
+        """The reported run: mode none (no face draws emoji here) on an SDH cue. The emoji goes,
+        the music notes and the check mark stay, and only the emoji is counted."""
+        caption = self.caption
+        support = {"mode": "none", "libass_color": False, "libass_glyph": False, "detail": "no face",
+                   "assets": None, "color_font": None, "color_font_file": None, "fix": ""}
+        args = argparse.Namespace(emoji="auto", emoji_assets=None, fonts_dir=None)
+        with unittest.mock.patch.object(caption, "emoji_support", return_value=support), \
+                unittest.mock.patch.object(caption, "resolve_emoji_assets", return_value=None), \
+                unittest.mock.patch.object(caption, "warn", lambda *a, **k: None), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(caption.plan_emoji([(0.0, 2.0, "♪ La la la ♪"),
+                                                 (2.0, 4.0, "Done ✓")], args, 640, 360),
+                             ([(0.0, 2.0, "♪ La la la ♪"), (2.0, 4.0, "Done ✓")], None))
+            cues, plan = caption.plan_emoji([(0.0, 2.0, "♪ Party \U0001F389 ★ 🌡")], args, 640, 360)
+        self.assertEqual(cues[0][2], "♪ Party ★ 🌡")
+        self.assertEqual((plan["count"], plan["clusters"]), (1, ["1f389"]))
+
+    # ------------------------------------------------------------ a moved break keeps its space
+    @staticmethod
+    def _round_trips(original, lines):
+        """Do `lines` read back as `original`, each break either a space that stood there or a
+        break between two characters written together? Spaces are compared, not stripped."""
+        norm = re.sub(r"\s+", " ", original.strip())
+        pos = 0
+        for k, line in enumerate(lines):
+            if k and norm.startswith(" ", pos) and not norm.startswith(line, pos):
+                pos += 1
+            if not norm.startswith(line, pos):
+                return False
+            pos += len(line)
+        return pos == len(norm)
+
+    def test_wrap_keeps_every_space_through_every_pass_in_every_script(self):
+        """The greedy fill knows whether a space stood at each break; the orphan, weak-line and
+        rebalance passes used to guess it from the script, so a moved break in Korean (spaced, but
+        counted as unspaced) or in Japanese/Chinese written with spaces ran two words together:
+        `늦지마세요`, `したよろしく`, `谢谢大家` -- and the result still said text_unchanged."""
+        C = self.caption
+        corpus = [
+            "오늘 회의는 오후 세시에 시작합니다 "
+            "늦지 마세요 감사합니다",
+            "그럼 내일 다시 이야기해요 네",
+            "はい そうです それでは また あした "
+            "よろしく おねがいします",
+            "我 爱 你 我们 明天 见 好的 谢谢 大家",
+            "Hello 世界 good 你好 morning 早上好 everyone 大家",
+            "A third line the tool times for me",
+            "Done ✓ now \U0001F389 party \U0001F44D yes ok fine",
+        ]
+        for text in corpus:
+            for mode in ("phrase", "measured"):
+                for max_em in [x / 2 for x in range(6, 50)]:
+                    with self.subTest(text=text[:10], mode=mode, max_em=max_em):
+                        lines = C.wrap_text(text, max_em, mode=mode)
+                        self.assertTrue(self._round_trips(text, lines), lines)
+                        wrapped, _greedy, measured = C.wrap_variants(text, max_em, mode=mode)
+                        self.assertTrue(self._round_trips(text, wrapped), wrapped)
+                        self.assertTrue(self._round_trips(text, measured), measured)
+
+    def test_korean_breaks_only_between_words(self):
+        """Korean is written with spaces: a break goes at one, never inside a word (eojeol), unless
+        the word alone is wider than the line (the slice escape hatch, counted as such)."""
+        C = self.caption
+        text = ("오늘 회의는 오후 세시에 시작합니다 "
+                "늦지 마세요 감사합니다")
+        words = text.split(" ")
+        for mode in ("phrase", "measured"):
+            for max_em in (5.0, 6.075, 9.0, 12.0, 19.2):
+                with self.subTest(mode=mode, max_em=max_em):
+                    lines = C.wrap_text(text, max_em, mode=mode, lang="ko")
+                    self.assertEqual(" ".join(lines).split(" "), words, lines)
+        stats = C.layout_cues([(0.0, 4.0, text)], max_em=19.2, max_lines=2, min_duration=0, offset=0,
+                              lang="ko")[1]
+        self.assertNotIn("broken_inside_word", stats)
+
+    # ------------------------------------------------------------ SRT markup is markup on every route
+    def test_srt_markup_becomes_ass_overrides_not_text(self):
+        """What ffmpeg's SRT reader writes for the same cue (`ffmpeg -i tags.srt -f ass -`), with
+        the one difference kept on purpose: other `{\\...}` blocks stay escaped text."""
+        from _ass_overlay import ass_escape_markup, strip_srt_markup
+        cases = {
+            "<i>Hello there</i>": "{\\i1}Hello there{\\i0}",
+            "<B>bold</B> <u>u</u> <s>s</s>": "{\\b1}bold{\\b0} {\\u1}u{\\u0} {\\s1}s{\\s0}",
+            '{\\an8}<font color="#ffff00">Top</font>': "{\\an8}{\\c&H00FFFF&}Top{\\c}",
+            "<font color=red>r</font>": "{\\c&H0000FF&}r{\\c}",
+            "I <3 you {curly} {\\pos(1,1)}p": "I <3 you \\{curly\\} \\{\\pos(1,1)\\}p",
+            "<i>a\nb</i>": "{\\i1}a\\Nb{\\i0}",
+        }
+        for src, want in cases.items():
+            with self.subTest(src=src):
+                self.assertEqual(ass_escape_markup(src), want)
+        self.assertEqual(ass_escape_markup('<font color="#ffff00">k</font>', colour=False), "k")
+        self.assertEqual(strip_srt_markup('{\\an8}<font color="#ff0000">Top</font> <b>bold</b>'), "Top bold")
+
+    def test_layout_measures_the_words_and_keeps_the_tags_with_them(self):
+        """The tags take no width (a tagged cue wraps where the plain one does), a break never
+        lands inside `<font color=...>`, and a cue split in two keeps its italics and its {\\anN}
+        on both halves."""
+        C = self.caption
+        plain = "Hello there my good friend how are you today"
+        for src in ("<i>%s</i>" % plain, '{\\an8}<font color="#ffff00">%s</font>' % plain,
+                    "<b>Hello</b> there my <i>good friend</i> how are you <u>today</u>"):
+            for max_em in (6.075, 9.0, 12.96):
+                with self.subTest(src=src[:14], max_em=max_em):
+                    want = C.layout_cues([(0.0, 4.0, plain)], max_em=max_em, max_lines=9,
+                                         min_duration=0, offset=0)[0]
+                    got = C.layout_cues([(0.0, 4.0, src)], max_em=max_em, max_lines=9,
+                                        min_duration=0, offset=0)[0]
+                    self.assertEqual([C.strip_srt_markup(t) for _s, _e, t in got],
+                                     [t for _s, _e, t in want])
+                    self.assertEqual(C.strip_srt_markup(got[0][2]).count("\n"), want[0][2].count("\n"))
+                    for line in got[0][2].split("\n"):
+                        self.assertEqual(line.count("<"), line.count(">"), line)
+        split = C.layout_cues([(0.0, 4.0, "{\\an8}<i>%s</i>" % plain)], max_em=8.0, max_lines=1,
+                              min_duration=0, offset=0)[0]
+        self.assertGreater(len(split), 1)
+        for _s, _e, text in split:
+            self.assertTrue(text.startswith("{\\an8}<i>") and text.endswith("</i>"), text)
+
+    def test_markup_around_whitespace_only_keeps_its_place(self):
+        """A tag pair that encloses no visible character has nothing to anchor to: it stays where
+        the source has it, around the whitespace. Through 3.6.1 the closing tag went after A and
+        the opening one before B, so `A<font color=red> </font>B` coloured B. Tags that enclose a
+        character are anchored as before."""
+        from _ass_overlay import ass_escape_markup, reinsert_srt_markup
+        cases = [
+            ("A<font color=red> </font>B", ["A B"], ["A<font color=red> </font>B"]),
+            ("A<i> </i>B", ["A B"], ["A<i> </i>B"]),
+            ("A<i><b> </b></i>B", ["A B"], ["A<i><b> </b></i>B"]),
+            ('A<font color=blue><font color=red> </font>B</font>', ["A B"],
+             ['A<font color=blue><font color=red> </font>B</font>']),
+            ("A<i></i>B", ["AB"], ["A<i></i>B"]),
+            # the whitespace became the break: the pair goes to the start of the next line, whole
+            ("A<font color=red> </font>B", ["A", "B"], ["A", "<font color=red></font>B"]),
+            # unchanged: each tag anchored to the character it encloses
+            ("<i>A</i> <b>B</b>", ["A B"], ["<i>A</i> <b>B</b>"]),
+            ("<i>A</i> <b>B</b>", ["A", "B"], ["<i>A</i>", "<b>B</b>"]),
+            ("A <font color=red>B</font>", ["A B"], ["A <font color=red>B</font>"]),
+        ]
+        for marked, lines, want in cases:
+            with self.subTest(marked=marked, lines=lines):
+                self.assertEqual(reinsert_srt_markup(marked, lines), want)
+        # the drawn result: B keeps the default colour (the reset comes before it)
+        drawn = ass_escape_markup(reinsert_srt_markup("A<font color=red> </font>B", ["A B"])[0])
+        self.assertTrue(drawn.endswith("{\\c}B"), drawn)
+
+    def test_a_split_cue_takes_its_alignment_from_any_piece(self):
+        """A cue's {\\anN} places the whole cue: a piece cut before the tag is placed by it too.
+        Through 3.6.1 an {\\an8} first met in the second piece was given to that piece only."""
+        from _ass_overlay import carry_srt_markup, srt_alignment
+        for chunks in (["one two", "three {\\an8}four"], ["{\\an8}one", "two"], ["<i>one", "two</i>{\\an7}", "six"]):
+            with self.subTest(chunks=chunks):
+                want = srt_alignment("".join(chunks))
+                out = carry_srt_markup(chunks)
+                self.assertEqual([srt_alignment(p) for p in out], [want] * len(chunks), out)
+        self.assertEqual(carry_srt_markup(["one", "two"]), ["one", "two"])
+        C = self.caption
+        plain = "Hello there my good friend how are you today"
+        split = C.layout_cues([(0.0, 4.0, "%s {\\an8}" % plain)], max_em=8.0, max_lines=1,
+                              min_duration=0, offset=0)[0]
+        self.assertGreater(len(split), 1)
+        for _s, _e, text in split:
+            self.assertEqual(C.srt_alignment(text), 8, text)
+
+    def test_the_generated_ass_route_draws_no_srt_tag(self):
+        """The reported run, on the routes where caption.py writes its own ASS: --animate fade,
+        --karaoke (sweep and word) with --animate pop (the tiktok/reels/shorts templates' pair).
+        No Dialogue carries `<i>`, `<font` or an escaped `\\{\\an8\\}`, the italic and the
+        position are real overrides, and the result still says the text is unchanged."""
+        if not shutil.which("ffmpeg"):
+            self.skipTest("ffmpeg not on PATH")
+        OUT.mkdir(parents=True, exist_ok=True)
+        src = tiny_clip(OUT / "markup_src.mp4", "testsrc2=size=320x180:rate=25", seconds=2, audio=True)
+        srt = OUT / "markup.srt"
+        srt.write_text("1\n00:00:00,000 --> 00:00:01,000\n<i>Hello there</i>\n\n"
+                       "2\n00:00:01,000 --> 00:00:02,000\n{\\an8}<font color=\"#ffff00\">Top</font> <b>bold</b>\n\n",
+                       encoding="utf-8")
+        routes = {"fade": ["--animate", "fade"],
+                  "sweep": ["--karaoke", "--karaoke-timing", "even", "--animate", "pop"],
+                  "word": ["--karaoke", "--karaoke-style", "word", "--karaoke-timing", "even"]}
+        for name, extra in routes.items():
+            with self.subTest(route=name):
+                ass = OUT / ("markup_%s.ass" % name)
+                doc = json.loads(script("caption.py", src, "--srt", srt, *extra, "--write-ass", ass,
+                                        "--preset", "ultrafast", "-o", OUT / ("markup_%s.mp4" % name),
+                                        "--overwrite", "--json").stdout)
+                self.assertTrue(doc["caption"]["text_unchanged"], doc["caption"])
+                dialogue = [l for l in ass.read_text(encoding="utf-8-sig").splitlines()
+                            if l.startswith("Dialogue:")]
+                body = "\n".join(dialogue)
+                for literal in ("<i>", "</i>", "<b>", "<font", "\\{\\an8\\}"):
+                    self.assertNotIn(literal, body)
+                self.assertIn("{\\i1}", body)
+                self.assertIn("{\\an8}", body)
+                self.assertIn("Hello", body)
+                if name == "fade":
+                    self.assertIn("{\\c&H00FFFF&}Top", body)
+
+
+class HdrLevelsAndDepthTests(unittest.TestCase):
+    """3.6.1, three defects that leave a run `verified: true` with a wrong picture.
+
+    * --to-sdr (and look.py's HDR sheet) linearised with zscale npl=--peak, while the tonemap filter
+      reads linear 1.0 as 100 nits: no HDR pixel reached SDR white (PQ 1000 nits and HLG 100 % ->
+      Y 151 of 235) and a higher --peak darkened everything.
+    * overlay --video --opacity below 1 scaled the alpha with colorchannelmixer (RGB only), so the
+      whole main picture went through RGB and came back BT.601 under its BT.709 tag.
+    * every overlay onto a 10-bit HDR main (broll, redact blur/pixelate, graphics layers, overlay
+      --video / --image) ran at overlay's 8-bit default (or 8-bit RGB for --image): the whole
+      picture lost its two low bits before the Main10 encoder.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        if not shutil.which("ffmpeg"):
+            raise unittest.SkipTest("ffmpeg not on PATH")
+        OUT.mkdir(parents=True, exist_ok=True)
+
+    # ------------------------------------------------------------------ fixtures and readers
+    @staticmethod
+    def _patches(name, trc, codes):
+        """256x64 10-bit BT.2020 clip, four 64 px stripes at the limited-range luma `codes`, grey chroma."""
+        path = OUT / name
+        a, b, c, d = codes
+        sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+           f"color=black:s=256x64:r=10:d=1,format=yuv420p10le,"
+           f"geq=lum='if(lt(X,64),{a},if(lt(X,128),{b},if(lt(X,192),{c},{d})))':cb=512:cr=512",
+           "-c:v", "libx265", "-preset", "ultrafast", "-tag:v", "hvc1",
+           "-x265-params", f"lossless=1:colorprim=bt2020:transfer={trc}:colormatrix=bt2020nc:log-level=error", path)
+        return path
+
+    @staticmethod
+    def _yuv_at(video, t, points, depth=8):
+        """[(Y, Cb, Cr)] at each (x, y) of the frame at `t`, as stored (limited-range codes)."""
+        fmt, n = ("yuv420p10le", 2) if depth > 8 else ("yuv420p", 1)
+        size = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                               "stream=width,height", "-of", "csv=p=0", str(video)],
+                              stdout=subprocess.PIPE, text=True).stdout.strip().split(",")
+        w, h = int(size[0]), int(size[1])
+        raw = subprocess.run(["ffmpeg", "-v", "error", "-ss", str(t), "-i", str(video), "-frames:v", "1",
+                              "-f", "rawvideo", "-pix_fmt", fmt, "-"], stdout=subprocess.PIPE).stdout
+
+        def at(offset):
+            return int.from_bytes(raw[offset * n:offset * n + n], "little")
+        out = []
+        for x, y in points:
+            cw = w // 2
+            out.append((at(y * w + x), at(w * h + (y // 2) * cw + x // 2), at(w * h + w * h // 4 + (y // 2) * cw + x // 2)))
+        return out
+
+    STRIPES = [(32, 32), (96, 32), (160, 32), (224, 32)]
+
+    # ------------------------------------------------------------------ tone map levels
+    def test_to_sdr_takes_the_source_peak_to_sdr_white(self):
+        # PQ 100 / 203 / 1000 / 4000 nits; HLG 50 % / 75 % (BT.2408 reference white) / 100 %
+        pq = self._patches("tm_pq_patches.mp4", "smpte2084", (509, 573, 723, 855))
+        hlg = self._patches("tm_hlg_patches.mp4", "arib-std-b67", (502, 721, 940, 940))
+        self.assertTrue(probe(str(pq))["video"]["hdr"] and probe(str(hlg))["video"]["hdr"], "fixtures are HDR")
+
+        def levels(src, *flags):
+            out = OUT / f"{src.stem}_sdr{'_'.join(flags).replace('-', '')}.mp4"
+            doc = json.loads(script("color.py", src, "--to-sdr", "--fast", "--json", *flags, "-o", out).stdout)
+            self.assertTrue(doc["verified"], doc)
+            return [p[0] for p in self._yuv_at(out, 0.5, self.STRIPES)]
+
+        y = levels(pq)  # --peak 1000
+        self.assertGreaterEqual(y[2], 230, f"a 1000-nit pixel at --peak 1000 is SDR white: {y}")
+        self.assertGreater(y[0], 110, f"100 nits is no longer pushed to the bottom of the range (was Y 73): {y}")
+        y4 = levels(pq, "--peak", "4000")
+        self.assertGreaterEqual(y4[3], 230, f"a 4000-nit pixel at --peak 4000 is SDR white: {y4}")
+        self.assertLess(y4[2], y[2], "a brighter master leaves room above 1000 nits")
+        h = levels(hlg)
+        self.assertGreaterEqual(h[2], 230, f"HLG 100 % is SDR white: {h}")
+        self.assertGreater(h[1], 150, f"HLG reference white is well up the range (was Y 91): {h}")
+        # --peak is a PQ setting: HLG's linear peak is 1000 nits whatever it says
+        self.assertEqual(h, levels(hlg, "--peak", "4000"))
+
+    def test_look_shows_an_hdr_sheet_at_the_to_sdr_levels(self):
+        hlg = self._patches("tm_hlg_look.mp4", "arib-std-b67", (502, 721, 940, 940))
+        png = OUT / "tm_hlg_look.png"
+        script("look.py", hlg, "--at", "0.5", "--width", "256", "--no-timecode", "-o", png)
+        rgb = frame_rgb(png, 0, 160, 32)
+        self.assertGreaterEqual(min(rgb), 240, f"HLG 100 % shows as white on the sheet (was 157): {rgb}")
+
+    def test_look_compare_converts_each_input_by_its_own_tags(self):
+        """`look.py pq.mp4 --compare sdr.mp4`: the PQ picture is tone-mapped and the BT.709 SDR one
+        is shown as it is. Through 3.6.1 the first input's tone map ran on both, so the SDR grey
+        was decoded as PQ and came out near black; the other order kept the PQ picture raw."""
+        pq = self._patches("tm_pq_cmp.mp4", "smpte2084", (509, 573, 723, 855))
+        sdr = OUT / "tm_sdr_cmp.mp4"
+        sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=0x808080:s=256x64:r=10:d=1",
+           "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p", "-c:v", "libx264", "-preset", "ultrafast",
+           "-qp", "0", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", sdr)
+        self.assertFalse(probe(str(sdr))["video"].get("bt2020_or_hdr"), "fixture is SDR")
+        for first, second, pq_x, sdr_x in ((pq, sdr, 80, 192), (sdr, pq, 208, 64)):
+            with self.subTest(first=first.name):
+                png = OUT / f"tm_cmp_{first.stem}.png"
+                proc = script("look.py", first, "--compare", second, "--at", "0.5", "--width", "256",
+                              "--no-timecode", "-o", png)
+                grey = frame_rgb(png, 0, sdr_x, 16)
+                self.assertTrue(all(abs(c - 128) <= 6 for c in grey), f"the SDR grey is shown as it is: {grey}")
+                white = frame_rgb(png, 0, pq_x, 16)
+                self.assertGreaterEqual(min(white), 230, f"PQ 1000 nits is tone-mapped to white: {white}")
+                self.assertEqual(proc.stderr.count("tone-mapped to SDR for display"), 1, proc.stderr)
+
+    # ------------------------------------------------------------------ PiP opacity colour
+    def test_a_pip_with_opacity_leaves_the_main_picture_alone(self):
+        main = OUT / "op_main709.mp4"
+        sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=0xC03028:s=320x180:r=30:d=1",
+           "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p", "-c:v", "libx264", "-preset", "ultrafast",
+           "-qp", "0", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", main)
+        pip = tiny_clip(OUT / "op_pip.mp4", "color=0x30B050:s=96x54:r=30")
+        src = self._yuv_at(main, 0.5, [(300, 170)])[0]
+        for opacity in ("1", "0.9", "0.5"):
+            with self.subTest(opacity=opacity):
+                out = OUT / f"op_pip_{opacity}.mp4"
+                proc = script("overlay.py", main, "--video", pip, "--position", "top-left", "--scale", "80",
+                              "--opacity", opacity, "--json", "-o", out)
+                self.assertNotIn("colorchannelmixer", " ".join(json.loads(proc.stdout)["commands"]))
+                got = self._yuv_at(out, 0.5, [(300, 170)])[0]
+                self.assertLessEqual(max(abs(a - b) for a, b in zip(got, src)), 1, f"main away from the PiP: {got} vs {src}")
+        # the PiP is blended at the stated alpha, in YUV: half way between its colour and the main's
+        half = self._yuv_at(OUT / "op_pip_0.5.mp4", 0.5, [(60, 40)])[0]
+        full = self._yuv_at(OUT / "op_pip_1.mp4", 0.5, [(60, 40)])[0]
+        for h, f, m in zip(half, full, src):
+            self.assertLessEqual(abs(h - (f + m) / 2), 3, (half, full, src))
+
+    # ------------------------------------------------------------------ 10-bit through an overlay
+    def test_an_overlay_onto_a_10_bit_main_keeps_its_low_bits(self):
+        """A flat 10-bit PQ picture at Y 402 / Cb 602 / Cr 422 (none a multiple of 4): an 8-bit
+        composite turns them into 400 / 603 / 423 (or, through RGB, 399 / 608 / 418)."""
+        flat = OUT / "d10_flat.mp4"
+        sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+           "color=black:s=320x180:r=30:d=1,format=yuv420p10le,geq=lum=402:cb=602:cr=422",
+           "-f", "lavfi", "-i", "sine=f=440:d=1:sample_rate=48000", "-c:v", "libx265", "-preset", "ultrafast",
+           "-x265-params", "colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:log-level=error",
+           "-tag:v", "hvc1", "-c:a", "aac", "-shortest", flat)
+        v = probe(str(flat))["video"]
+        self.assertEqual((v["bit_depth"], v["bt2020_or_hdr"]), (10, True))
+        want = self._yuv_at(flat, 0.1, [(300, 170)], depth=10)[0]
+        self.assertEqual(want, (402, 602, 422), "fixture")
+        pip = tiny_clip(OUT / "d10_pip8.mp4", "color=0x30B050:s=96x54:r=30")
+        logo = OUT / "d10_logo.png"
+        sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=red@0.8:s=60x30,format=rgba",
+           "-frames:v", "1", logo)
+        # (tool, arguments, a point the layer does not cover)
+        runs = [
+            ("broll.py", ["--insert", pip, "--at", "0.6", "--duration", "0.3"], (300, 170)),
+            ("broll.py", ["--insert", flat, "--at", "0.6", "--duration", "0.3"], (300, 170)),
+            ("redact.py", ["--x", "10", "--y", "10", "--width", "40", "--height", "40"], (300, 170)),
+            ("redact.py", ["--x", "10", "--y", "10", "--width", "40", "--height", "40", "--mode", "pixelate"], (300, 170)),
+            ("graphics.py", ["--template", "progress", "--start", "0", "--end", "1"], (300, 20)),
+            ("graphics.py", ["--template", "lower-third", "--name", "Name", "--start", "0", "--end", "1"], (300, 20)),
+            ("overlay.py", ["--video", pip, "--position", "top-left", "--scale", "80"], (300, 170)),
+            ("overlay.py", ["--video", pip, "--position", "top-left", "--scale", "80", "--opacity", "0.9"], (300, 170)),
+            ("overlay.py", ["--image", logo, "--position", "top-left"], (300, 170)),
+        ]
+        for i, (tool, args, point) in enumerate(runs):
+            with self.subTest(tool=tool, args=" ".join(map(str, args))):
+                out = OUT / f"d10_{i}_{tool[:-3]}.mp4"
+                doc = json.loads(script(tool, flat, *args, "--json", "-o", out).stdout)
+                self.assertTrue(doc["verified"], doc)
+                self.assertEqual(probe(str(out))["video"]["bit_depth"], 10)
+                got = self._yuv_at(out, 0.1, [point], depth=10)[0]
+                self.assertLessEqual(max(abs(a - b) for a, b in zip(got, want)), 1, f"{tool}: {got} vs {want}")
+
+
+class CaptionDrawingAuditTests(unittest.TestCase):
+    """Audit #457 (captions and text drawing) and #505: what the caption route draws, measured on
+    the rendered frame where the defect is in the pixels, one test per class."""
+
+    W, H = 640, 360
+
+    @classmethod
+    def setUpClass(cls):
+        if not shutil.which("ffmpeg"):
+            if os.environ.get("CI"):
+                raise AssertionError("ffmpeg not on PATH -- in CI this is a broken install step")
+            raise unittest.SkipTest("ffmpeg not on PATH")
+        filters = subprocess.run(["ffmpeg", "-hide_banner", "-filters"], capture_output=True, text=True).stdout
+        if not re.search(r"\bass\b", filters):
+            raise unittest.SkipTest("this ffmpeg build has no ass filter (libass)")
+        OUT.mkdir(parents=True, exist_ok=True)
+        cls.src = OUT / "a457_src.mp4"
+        if not cls.src.exists():
+            sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi",
+               "-i", f"color=c=black:s={cls.W}x{cls.H}:r=25:d=3", "-f", "lavfi", "-i", "sine=f=440:d=3",
+               "-shortest", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", cls.src)
+
+    def _frame(self, ass, t, pix_fmt="gray"):
+        """The frame at `t` s of `ass` rendered over black, as bytes (gray or rgb24)."""
+        proc = subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"color=c=black:s={self.W}x{self.H}:d=3",
+                               "-ss", f"{t:.3f}", "-vf", "ass=%s" % escape_filter_path(str(ass)), "-frames:v", "1",
+                               "-f", "rawvideo", "-pix_fmt", pix_fmt, "-"], stdout=subprocess.PIPE)
+        return proc.stdout
+
+    def _ink_box(self, ass, t, threshold=60):
+        """(x1, x2, y1, y2) of the drawn pixels at `t`, or None for a blank frame."""
+        data, w = self._frame(ass, t), self.W
+        lit = [(i % w, i // w) for i, v in enumerate(data) if v > threshold]
+        if not lit:
+            return None
+        xs, ys = [p[0] for p in lit], [p[1] for p in lit]
+        return min(xs), max(xs), min(ys), max(ys)
+
+    def _ink_sum(self, ass, t):
+        return sum(self._frame(ass, t))
+
+    def test_animate_slide_ends_where_the_line_is_drawn_without_it(self):
+        """A56: the slide's \\move always ended at the bottom centre, so --position top slid into the
+        bottom of the frame and a left/right line jumped to the middle; it ends on the anchor libass
+        draws the same line at, for every position and with a platform's uneven side margins."""
+        cues = OUT / "a457_slide.txt"
+        cues.write_text("0:00-0:02 hello world\n", encoding="utf-8")
+        for pos in ("bottom", "top", "center", "top-left", "top-right", "bottom-left", "bottom-right"):
+            for extra in ([], ["--platform", "tiktok"]):
+                with self.subTest(position=pos, extra=extra):
+                    boxes = {}
+                    for anim in ("fade", "slide"):
+                        ass = OUT / f"a457_slide_{pos}_{anim}_{len(extra)}.ass"
+                        script("caption.py", self.src, "--text", cues, "--animate", anim, "--position", pos, *extra,
+                               "--write-ass", ass, "--fast", "-o", ass.with_suffix(".mp4"))
+                        boxes[anim] = self._ink_box(ass, 1.0)
+                    self.assertIsNotNone(boxes["fade"])
+                    for a, b in zip(boxes["fade"], boxes["slide"]):
+                        self.assertLessEqual(abs(a - b), 2, boxes)
+
+    def test_word_karaoke_takes_one_envelope_across_its_word_events(self):
+        """A57: with --karaoke-style word each word is its own event, and --animate's \\fad sat on the
+        first one only, so the whole caption faded out at the end of the first word and came back
+        at the second; slide and pop started over or jumped. The fade-out is at the cue's end."""
+        srt = OUT / "a457_k57.srt"
+        srt.write_text("1\n00:00:01,000 --> 00:00:02,600\nMOVE WITH ME\n", encoding="utf-8")
+        srt.with_suffix(".words.json").write_text(json.dumps({"words": [
+            {"word": "MOVE", "start": 1.0, "end": 1.6}, {"word": "WITH", "start": 1.6, "end": 2.0},
+            {"word": "ME", "start": 2.0, "end": 2.6}]}), encoding="utf-8")
+        for anim in ("fade", "pop", "slide"):
+            with self.subTest(animate=anim):
+                ass = OUT / f"a457_k57_{anim}.ass"
+                script("caption.py", self.src, "--srt", srt, "--karaoke", "--karaoke-style", "word",
+                       "--karaoke-timing", "even", "--animate", anim, "--write-ass", ass, "--fast",
+                       "-o", ass.with_suffix(".mp4"))
+                mid = self._ink_sum(ass, 1.8)
+                self.assertGreater(mid, 0)
+                # just before the first word ends, and just after: the caption is fully drawn
+                for t in (1.56, 1.62):
+                    self.assertGreater(self._ink_sum(ass, t), 0.8 * mid, f"t={t}")
+                # and it fades out at the cue's end, as a whole-cue animation does
+                self.assertLess(self._ink_sum(ass, 2.57), 0.5 * mid)
+                box_mid, box_first = self._ink_box(ass, 1.8), self._ink_box(ass, 1.3)
+                for a, b in zip(box_first[2:], box_mid[2:]):
+                    self.assertLessEqual(abs(a - b), 2, f"the line moves between word events: {box_first} {box_mid}")
+
+    def test_karaoke_waits_for_the_first_word_and_moves_with_offset(self):
+        """A59: with real word timings the highlight started at the cue's start, so every word led
+        the speech by the silence before the first one. #505: --offset moved the cues and left the
+        word timings where they were. Nothing is highlighted before the first word is spoken."""
+        srt = OUT / "a457_k59.srt"
+        srt.write_text("1\n00:00:00,500 --> 00:00:02,900\nMOVE WITH ME\n", encoding="utf-8")
+        srt.with_suffix(".words.json").write_text(json.dumps({"words": [
+            {"word": "MOVE", "start": 1.5, "end": 2.0}, {"word": "WITH", "start": 2.0, "end": 2.4},
+            {"word": "ME", "start": 2.4, "end": 2.9}]}), encoding="utf-8")
+
+        def yellow(ass, t):
+            data = self._frame(ass, t, "rgb24")
+            return sum(1 for i in range(0, len(data), 3) if data[i] > 200 and data[i + 1] > 200 and data[i + 2] < 80)
+        for style in ("sweep", "word"):
+            for offset in ("0", "0.1"):
+                with self.subTest(style=style, offset=offset):
+                    ass = OUT / f"a457_k59_{style}_{offset}.ass"
+                    script("caption.py", self.src, "--srt", srt, "--karaoke", "--karaoke-style", style,
+                           "--karaoke-timing", "even", "--highlight-color", "FFFF00", "--min-duration", "0",
+                           "--offset", offset, "--write-ass", ass, "--fast", "-o", ass.with_suffix(".mp4"))
+                    shift = float(offset)
+                    self.assertEqual(yellow(ass, 1.2 + shift), 0, "a word is highlighted before it is spoken")
+                    self.assertGreater(yellow(ass, 1.8 + shift), 0, "the first word is not highlighted while spoken")
+
+    def test_the_size_fit_measures_the_word_karaoke_budget(self):
+        """A58: --karaoke-style word wraps to a budget narrowed by --karaoke-scale, and the size fit
+        measured the full width: a cue reported as fitting (fit_exhausted false) was split anyway."""
+        cues = OUT / "a457_fit.txt"
+        cues.write_text("0:00-0:03 this is a fairly long caption line that needs to fit into two lines on screen "
+                        "for sure today\n", encoding="utf-8")
+        for style in ("sweep", "word"):
+            with self.subTest(style=style):
+                doc = json.loads(script("caption.py", self.src, "--text", cues, "--karaoke", "--karaoke-style", style,
+                                        "--karaoke-timing", "even", "--dry-run", "--json",
+                                        "-o", OUT / f"a457_fit_{style}.mp4").stdout)
+                cap = doc["caption"]
+                self.assertTrue(cap["shrunk"], cap)
+                self.assertFalse(cap["fit_exhausted"], cap)
+                self.assertEqual(cap["split"], 0, cap)
+
+    def test_a_soft_subtitle_is_not_wrapped_at_the_burn_in_size(self):
+        """A55: --mode mux wrapped and split the SRT at the burn-in size, which on a portrait video
+        turned one cue into three; a soft track keeps its cues, and a layout flag is refused."""
+        vert = OUT / "a457_vert.mp4"
+        if not vert.exists():
+            tiny_clip(vert, "color=c=black:s=360x640:r=25", seconds=4)
+        srt = OUT / "a457_soft.srt"
+        text = "this is a fairly long caption line for a soft subtitle track"
+        srt.write_text(f"1\n00:00:00,500 --> 00:00:03,500\n{text}\n", encoding="utf-8")
+        out = OUT / "a457_soft.mkv"
+        doc = json.loads(script("caption.py", vert, "--mode", "mux", "--srt", srt, "-o", out, "--json").stdout)
+        self.assertEqual(doc["tracks"][0]["cues"], 1, doc)
+        muxed = sh("ffmpeg", "-v", "error", "-i", out, "-map", "0:s:0", "-f", "srt", "-").stdout
+        self.assertIn(text, muxed)
+        for flag in (["--max-lines", "3"], ["--wrap", "measured"]):
+            with self.subTest(flag=flag):
+                proc = script("caption.py", vert, "--mode", "mux", "--srt", srt, *flag, "-o", out, "--json",
+                              expect_fail=True)
+                err = json.loads(proc.stdout)["error"]
+                self.assertEqual(err["kind"], "input", err)
+                self.assertIn(flag[0], err["message"])
+
+    def test_language_is_a_track_tag_only_where_there_is_a_track(self):
+        """A71: a burn read --language as the --srt track's tag and refused 'ja_JP' as `--srt: ... is
+        not a language code`; in a mux the refusal names --language, the flag that was given."""
+        srt = OUT / "a457_lang.srt"
+        srt.write_text("1\n00:00:00,500 --> 00:00:02,000\nhello\n", encoding="utf-8")
+        doc = json.loads(script("caption.py", self.src, "--srt", srt, "--language", "ja_JP", "--dry-run", "--json",
+                                "-o", OUT / "a457_lang.mp4").stdout)
+        self.assertEqual(doc["status"], "completed", doc)
+        # and the wrap reads the hint as the font pick does: `pt_BR` is Portuguese, not unknown
+        from _common import wrap as wrap_mod
+        self.assertEqual(wrap_mod._function_words("pt_BR"), wrap_mod._function_words("pt"))
+        self.assertNotEqual(wrap_mod._function_words("pt"), wrap_mod._function_words(None))
+        cue_file = OUT / "a457_lang.txt"
+        cue_file.write_text("0:00-0:01 hello\n", encoding="utf-8")
+        for source in (["--srt", srt], ["--text", cue_file]):
+            with self.subTest(source=source[0]):
+                proc = script("caption.py", self.src, "--mode", "mux", *source, "--language", "ja_JP", "--dry-run",
+                              "--json", "-o", OUT / "a457_lang.mkv", expect_fail=True)
+                err = json.loads(proc.stdout)["error"]
+                self.assertEqual(err["kind"], "input", err)
+                self.assertTrue(err["message"].startswith("--language:"), err)
+
+    @unittest.skipIf(_no_fontconfig() or shutil.which("fc-match") is None,
+                     "no fc-match here: the bold face cannot be resolved")
+    def test_font_used_names_the_bold_face_libass_draws(self):
+        """A70: under --bold libass draws the family's bold face, and font_used.file named the
+        regular one."""
+        bold = subprocess.run(["fc-match", "--format=%{file}", "DejaVu Sans:bold"], capture_output=True, text=True).stdout
+        regular = subprocess.run(["fc-match", "--format=%{file}", "DejaVu Sans"], capture_output=True, text=True).stdout
+        if not bold or bold == regular:
+            self.skipTest("DejaVu Sans has no separate bold face here")
+        srt = OUT / "a457_bold.srt"
+        srt.write_text("1\n00:00:00,500 --> 00:00:02,000\nhello\n", encoding="utf-8")
+        for flags, want in (([], regular), (["--bold"], bold)):
+            with self.subTest(flags=flags):
+                doc = json.loads(script("caption.py", self.src, "--srt", srt, "--font", "DejaVu Sans", *flags,
+                                        "--dry-run", "--json", "-o", OUT / "a457_bold.mp4").stdout)
+                self.assertEqual(doc["font_used"]["file"], want, doc["font_used"])
+
+    def test_an_srt_burn_draws_the_text_in_braces(self):
+        """A68: ffmpeg's SRT reader hands `{curly}` to libass, which takes it for an override block
+        and draws nothing, while the generated-ASS route draws it; the burn reported
+        text_unchanged all the same. The braced words are drawn on every route."""
+        widths = {}
+        for name, line in (("braces", "use {curly} braces"), ("parens", "use (curly) braces"),
+                           ("none", "use braces")):
+            srt = OUT / f"a457_br_{name}.srt"
+            srt.write_text(f"1\n00:00:00,000 --> 00:00:02,000\n{line}\n", encoding="utf-8")
+            out = OUT / f"a457_br_{name}.mp4"
+            doc = json.loads(script("caption.py", self.src, "--srt", srt, "--fast", "-o", out, "--json").stdout)
+            self.assertTrue(doc["caption"]["text_unchanged"])
+            data = subprocess.run(["ffmpeg", "-v", "error", "-ss", "1", "-i", str(out), "-frames:v", "1", "-f", "rawvideo",
+                                   "-pix_fmt", "gray", "-"], stdout=subprocess.PIPE).stdout
+            cols = [x for x in range(self.W) if any(data[y * self.W + x] > 100 for y in range(self.H))]
+            widths[name] = cols[-1] - cols[0]
+        self.assertGreater(widths["braces"], widths["none"] + 30, widths)
+        self.assertLess(abs(widths["braces"] - widths["parens"]), 20, widths)
+
+    def test_the_emoji_placeholder_keeps_the_lines_own_animation(self):
+        """A69: the placeholder ended in `{\\r}`, which reset the pop's \\fscx/\\t (and a per-cue \\fs)
+        for the text after an emoji: mid-pop the words before it were small, the words after full
+        size."""
+        cues = OUT / "a457_pop.txt"
+        cues.write_text("0:00-0:02 HHHH \U0001F389 HHHH\n", encoding="utf-8")
+        ass = OUT / "a457_pop.ass"
+        script("caption.py", self.src, "--text", cues, "--animate", "pop", "--size", "40", "--emoji-assets",
+               _emoji_assets(), "--write-ass", ass, "--fast", "-o", ass.with_suffix(".mp4"))
+        for t in (0.03, 1.0):
+            with self.subTest(t=t):
+                data = self._frame(ass, t)
+                cols = [x for x in range(self.W) if any(data[y * self.W + x] > 60 for y in range(self.H))]
+                self.assertTrue(cols)
+                mid = (cols[0] + cols[-1]) // 2
+
+                def height(c0, c1):
+                    rows = [y for y in range(self.H) if any(data[y * self.W + x] > 60 for x in range(c0, c1))]
+                    return rows[-1] - rows[0]
+                self.assertLessEqual(abs(height(cols[0], mid) - height(mid, cols[-1] + 1)), 1)
+
+    def test_a_left_or_right_emoji_png_sits_in_its_gap(self):
+        """A62: the PNG of a left- or right-aligned caption was placed from --margin (the vertical
+        distance), not the Style's MarginL/MarginR libass lays the line out from: on the left it
+        covered the first words, on the right it floated before its gap."""
+        cues = OUT / "a457_emo.txt"
+        cues.write_text("0:00-0:02 \U0001F389 Hello world\n", encoding="utf-8")
+        for pos in ("bottom-left", "bottom", "bottom-right", "top-left", "top-right"):
+            with self.subTest(position=pos):
+                out = OUT / f"a457_emo_{pos}.mp4"
+                doc = json.loads(script("caption.py", self.src, "--text", cues, "--position", pos, "--margin", "60",
+                                        "--emoji-assets", _emoji_assets(), "--fast", "-o", out, "--json").stdout)
+                graph = [c for c in doc["commands"] if "overlay=" in c][-1]
+                x = int(re.search(r"overlay=x=(\d+)", graph).group(1))
+                box = doc["emoji"].get("box_px") or 30
+                ink = sorted(_ass_ink_columns(out.with_suffix(".ass"), self.W, self.H))
+                self.assertTrue(ink)
+                self.assertEqual([c for c in range(x + 2, x + box - 2) if c in ink], [], "the PNG covers the text")
+                # the emoji leads the line, so the first drawn word follows its box: a space away on
+                # the left, and on the right as far as the averaged em table misjudges the line's width
+                # (the documented bound of the emoji position, docs/design-decisions.md)
+                self.assertLess(ink[0] - (x + box), 2 * box, f"x={x}, text from {ink[0]}")
+
+
+class CompositingAuditPictureTests(unittest.TestCase):
+    """Issue #460 (audit 2026-11): a gradient at any angle, a rectangle at an odd position, the
+    sticker's pop on both routes and a file name's label. Fixtures are small lavfi clips."""
+
+    @classmethod
+    def setUpClass(cls):
+        if not shutil.which("ffmpeg"):
+            if os.environ.get("CI"):
+                raise AssertionError("ffmpeg not on PATH -- in CI this is a broken install step")
+            raise unittest.SkipTest("ffmpeg not on PATH")
+        OUT.mkdir(parents=True, exist_ok=True)
+
+    @staticmethod
+    def _gray(path, t=0.0):
+        w, h = (int(n) for n in subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0",
+             str(path)], stdout=subprocess.PIPE, text=True, check=True).stdout.strip().split(","))
+        # the Y plane as stored (extractplanes), not a conversion to gray: swscale's yuv->gray is a
+        # range/matrix conversion whose result depends on the file's colour tags and the FFmpeg
+        raw = subprocess.run(["ffmpeg", "-v", "error", "-ss", str(t), "-i", str(path), "-frames:v", "1",
+                              "-vf", "extractplanes=y", "-f", "rawvideo", "-pix_fmt", "gray", "-"],
+                             stdout=subprocess.PIPE, check=True).stdout
+        return raw, w, h
+
+    @staticmethod
+    def _colour(path):
+        return subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                               "stream=codec_name,pix_fmt,color_range,color_space,color_transfer,color_primaries",
+                               "-of", "csv=p=0", str(path)], stdout=subprocess.PIPE, text=True).stdout.strip()
+
+    def test_background_gradient_runs_corner_to_corner_at_any_angle(self):
+        """A169: --angle outside 0-90 failed as kind ffmpeg (`gradients` refuses a point below -1),
+        and inside it the far point lay past the frame, which `gradients` replaces with a seeded
+        random one. C1 is now on the corner the direction starts from and C2 on the opposite one,
+        at every angle; the other two corners lie between them."""
+        corners = {"tl": (2, 2), "tr": (157, 2), "bl": (2, 87), "br": (157, 87)}
+        # angle -> (the C1 corner(s), the C2 corner(s)); at 45-degree steps the others are mixed
+        cases = {"0": (("tl", "bl"), ("tr", "br")), "90": (("tl", "tr"), ("bl", "br")),
+                 "135": (("tr",), ("bl",)), "180": (("tr", "br"), ("tl", "bl")),
+                 "270": (("bl", "br"), ("tl", "tr")), "-45": (("bl",), ("tr",))}
+        for angle, (red, blue) in cases.items():
+            with self.subTest(angle=angle):
+                out = OUT / "a460_grad.mp4"
+                script("background.py", "--duration", "0.2", "--width", "160", "--height", "90", "--gradient",
+                       "0xff0000:0x0000ff", "--angle", angle, "--fast", "-o", out)
+                px = {n: frame_rgb(out, 0, x, y) for n, (x, y) in corners.items()}
+                for n in red:
+                    self.assertGreater(px[n][0], 200, (n, px))
+                for n in blue:
+                    self.assertGreater(px[n][2], 200, (n, px))
+                for n in set(corners) - set(red) - set(blue):
+                    self.assertTrue(40 < px[n][0] < 215 and 40 < px[n][2] < 215, (n, px))
+
+    def test_an_odd_rectangle_is_taken_and_redacted_where_it_was_asked(self):
+        """A170: crop rounds an odd --x/--y down to the chroma grid of a 4:2:0 frame unless told
+        exact, and overlay always does, so redact.py took and put back its rectangle one pixel up
+        and left (the last column and row left as they were, one outside changed) and crop.py cut
+        the rectangle one pixel left of / above the asked one. Lossless in and out, so every luma
+        sample is compared."""
+        src = OUT / "a460_odd_src.mkv"
+        # one picture held for ten frames and tagged BT.709: the comparison is of stored luma, so it
+        # must not depend on which frame a read at 0 returns or on what an untagged file is read as
+        sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=320x240:r=25:d=0.4",
+           "-vf", "loop=loop=9:size=1:start=0,setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709",
+           "-frames:v", "10", "-c:v", "ffv1", "-pix_fmt", "yuv420p", src)
+        before, w, _h = self._gray(src)
+        x, y, rw, rh = 11, 13, 40, 40
+        for mode in ("pixelate", "blur"):
+            with self.subTest(mode=mode):
+                out = OUT / f"a460_odd_{mode}.mkv"
+                script("redact.py", src, "--x", str(x), "--y", str(y), "--width", str(rw), "--height", str(rh),
+                       "--mode", mode, "--block-size", "40", "--quality", "0", "--fast", "-o", out)
+                after, _w, _h = self._gray(out)
+                inside = lambda i: x <= i % w < x + rw and y <= i // w < y + rh  # noqa: E731
+                outside = [i for i in range(len(before)) if not inside(i) and before[i] != after[i]]
+                self.assertEqual(len(outside), 0,
+                                 f"luma outside the rectangle changed at {[(i % w, i // w) for i in outside[:4]]}, "
+                                 f"largest step {max((abs(before[i] - after[i]) for i in outside), default=0)}; "
+                                 f"source {self._colour(src)}; written {self._colour(out)}")
+                self.assertTrue(any(before[i] != after[i] for i in range(len(before)) if inside(i)),
+                                f"{mode} did not change the rectangle")
+                if mode == "pixelate":  # one block: the whole rectangle is one value, its last column and row included
+                    vals = {after[i] for i in range(len(after)) if inside(i)}
+                    self.assertEqual(len(vals), 1, sorted(vals)[:8])
+        out = OUT / "a460_odd_crop.mkv"
+        script("crop.py", src, "--x", str(x), "--y", str(y), "--width", str(rw), "--height", str(rh), "--quality", "0",
+               "-o", out)
+        got, cw, _ch = self._gray(out)
+        want = bytes(before[(y + r) * w + x + c] for r in range(rh) for c in range(rw))
+        self.assertEqual(cw, rw)
+        self.assertEqual(got == want, True, "crop.py must cut the rectangle at the odd position asked for: "
+                         f"{sum(1 for g, x_ in zip(got, want) if g != x_)} of {len(want)} samples differ; "
+                         f"source {self._colour(src)}; written {self._colour(out)}")
+
+    def test_sticker_rises_into_place_on_both_routes(self):
+        """A177: on the drawtext route a bottom sticker started above its rest and dropped into
+        place, while the ASS route (and the top positions) rise from below."""
+        flat = tiny_clip(OUT / "a460_flat.mp4", "color=c=0x202020:s=640x360:r=25", seconds=2)
+        for route in ("drawtext", "ass"):
+            for position in ("bottom-right", "top-left"):
+                with self.subTest(route=route, position=position):
+                    out = OUT / "a460_sticker.mp4"
+                    script("graphics.py", flat, "--template", "sticker", "--text", "NEW", "--position", position,
+                           "--start", "0.5", "--text-render", route, "--fast", "-o", out)
+                    tops = []
+                    for t in (0.62, 1.2):
+                        raw, w, _h = self._gray(out, t)
+                        rows = [i // w for i in range(len(raw)) if abs(raw[i] - 0x20) > 30]
+                        self.assertTrue(rows, f"no sticker at {t}s")
+                        tops.append(min(rows))
+                    self.assertGreater(tops[0], tops[1], f"the chip must start below its rest and rise: tops {tops}")
+
+    def test_grid_label_keeps_an_apostrophe_and_a_percent_sign(self):
+        """A178: grid.py drew a cell label through escape_drawtext (a font name's escape), which
+        drops ' and %: a cell named p'%.mp4 was labelled `p`, like p.mp4. The label now goes through
+        drawtext's text file, as every other drawn text does."""
+        if not shutil.which("ffmpeg") or "drawtext" not in subprocess.run(
+                ["ffmpeg", "-hide_banner", "-filters"], stdout=subprocess.PIPE, text=True).stdout:
+            self.skipTest("this ffmpeg build has no drawtext filter")
+        flat = tiny_clip(OUT / "a460_cell.mp4", "color=c=0x202020:s=320x180:r=25", seconds=1)
+        plain, odd = OUT / "p.mp4", OUT / "p'%.mp4"
+        shutil.copyfile(flat, plain)
+        shutil.copyfile(flat, odd)
+        out = OUT / "a460_grid.mp4"
+        script("grid.py", plain, odd, "--cols", "2", "--rows", "1", "--fast", "-o", out)
+        raw, w, _h = self._gray(out, 0.5)
+        ink = [sum(1 for i in range(len(raw)) if raw[i] > 120 and (i % w >= w // 2) == half) for half in (False, True)]
+        self.assertGreater(ink[1], ink[0] * 1.5, f"the p'% label must draw more than p's: {ink}")
+
+
+class LeanBuildTests(unittest.TestCase):
+    """#393-#396: what a build without libass/drawtext, or a file handed to the wrong flag, says.
+    The lean build is a mocked filter list: every runner has the filters, so the refusals are
+    pinned where they are decided."""
+
+    def setUp(self):
+        from _common import runner
+        self.runner = runner
+        self.saved = runner._FILTERS
+
+    def tearDown(self):
+        self.runner._FILTERS = self.saved
+
+    def _refusal(self, fn):
+        calls = []
+
+        def fake_die(msg, code=1, kind="input", **extra):
+            calls.append((msg, kind, extra))
+            raise SystemExit(code)
+
+        with unittest.mock.patch.object(self.runner, "die", fake_die), self.assertRaises(SystemExit):
+            fn()
+        return calls[0]
+
+    def test_require_filter_refuses_a_filter_the_build_lacks_with_the_runtime_reason(self):
+        self.runner._FILTERS = {"scale", "tile"}
+        msg, kind, extra = self._refusal(lambda: self.runner.require_filter("subtitles", "burning captions"))
+        self.assertEqual(kind, "ffmpeg")
+        self.assertEqual(extra["error_extra"], {"reason": "filter_missing", "details": {"name": "subtitles"}})
+        self.assertIn("doctor", extra["hint"])
+        self.assertIn("subtitles", msg)
+
+    def test_an_unreadable_filter_list_refuses_nothing(self):
+        self.runner._FILTERS = set()
+        self.runner.require_filter("subtitles", "burning captions")  # no SystemExit
+
+    def test_the_filter_list_is_read_from_this_build(self):
+        if not shutil.which("ffmpeg"):
+            self.skipTest("ffmpeg not on PATH")
+        self.runner._FILTERS = None
+        names = self.runner.ffmpeg_filters()
+        self.assertIn("scale", names)
+        self.assertIn("anull", names)
+
+    def test_caption_names_the_subtitle_file_as_an_option(self):
+        """subtitles=<path> (positional) fails at parse time on a build without the filter, with a
+        message that names no filter; subtitles=filename=<path> gets "No such filter" (#393)."""
+        if not shutil.which("ffmpeg"):
+            self.skipTest("ffmpeg not on PATH")
+        OUT.mkdir(parents=True, exist_ok=True)
+        srt = OUT / "lean_subs.srt"
+        srt.write_text("1\n00:00:00,500 --> 00:00:01,500\nHello\n", encoding="utf-8")
+        src = OUT / "lean_src.mp4"
+        if not src.exists():
+            sh("ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:d=2", "-c:v", "libx264", str(src))
+        proc = script("caption.py", str(src), "--srt", str(srt), "-o", str(OUT / "lean_out.mp4"), "--dry-run", "--json")
+        self.assertIn("subtitles=filename=", proc.stderr + proc.stdout)
+
+    def test_an_srt_given_as_a_cue_file_is_refused_with_a_pointer_to_srt(self):
+        """#396: read as a cue file, an SRT's numbers and timing lines are burned in as captions."""
+        OUT.mkdir(parents=True, exist_ok=True)
+        srt = OUT / "as_text.srt"
+        srt.write_text("1\n00:00:00,500 --> 00:00:02,500\nHello\n\n2\n00:00:03,000 --> 00:00:05,000\nWorld\n",
+                       encoding="utf-8")
+        proc = script("caption.py", "--text", str(srt), "--write-srt", str(OUT / "as_text_out.srt"), "--json", expect_fail=True)
+        doc = json.loads(proc.stdout)
+        self.assertEqual(doc["status"], "failed")
+        self.assertEqual(doc["error"]["kind"], "input")
+        self.assertIn("--srt", doc["error"]["message"])
+        dropf = OUT / "drop_frame.txt"
+        dropf.write_text("00:01:00;00 --> 00:01:02;00 Hello\n", encoding="utf-8")
+        proc = script("caption.py", "--text", str(dropf), "--write-srt", str(OUT / "drop_frame_out.srt"), "--json",
+                      expect_fail=True)
+        self.assertIn("drop-frame", json.loads(proc.stdout)["error"]["message"])
+        # a cue file with its text on the line of its times is unchanged
+        cues = OUT / "same_line.txt"
+        cues.write_text("00:00:00,500 --> 00:00:02,500 Hello\n0:03-0:05 World\n", encoding="utf-8")
+        script("caption.py", "--text", str(cues), "--write-srt", str(OUT / "same_line_out.srt"))
+        self.assertIn("Hello", (OUT / "same_line_out.srt").read_text(encoding="utf-8"))
+
+    def test_drop_frame_labels_convert_and_refuse_skipped_frames(self):
+        from caption import parse_text_cues
+        OUT.mkdir(parents=True, exist_ok=True)
+        cues = OUT / "drop_frame_valid.txt"
+        for fps, first, second in ((29.97, "02", "03"), (59.94, "04", "06")):
+            with self.subTest(fps=fps):
+                cues.write_text(f"00:01:00;{first}@{fps} --> 00:01:00;{second}@{fps} First minute\n"
+                                f"00:10:00;00 --> 00:10:01;00 Tenth minute\n", encoding="utf-8")
+                result = parse_text_cues(str(cues), 3, 0, fps)
+                self.assertAlmostEqual(result[0][0], 60.06, places=6)
+                self.assertAlmostEqual(result[1][0], 599.9994, places=6)
+                self.assertAlmostEqual(result[1][1] - result[1][0], 1.001, places=6)
+        cues.write_text("00:01:00;00 --> 00:01:02;00 Invalid\n", encoding="utf-8")
+        proc = script("caption.py", "--text", cues, "--fps", "29.97", "--json",
+                      "--write-srt", OUT / "invalid_drop.srt", expect_fail=True)
+        self.assertIn("not a valid label", json.loads(proc.stdout)["error"]["message"])
+        cues.write_text("0-00:00:02;00@oops Malformed endpoint\n", encoding="utf-8")
+        proc = script("caption.py", "--text", cues, "--fps", "29.97", "--json",
+                      "--write-srt", OUT / "invalid_drop.srt", expect_fail=True)
+        self.assertIn("malformed drop-frame timing", json.loads(proc.stdout)["error"]["message"])
+        ordinary_text = "2019-2020; text"
+        cues.write_text(ordinary_text + "\n", encoding="utf-8")
+        self.assertEqual(parse_text_cues(str(cues), 3, 0, 29.97), [(0, 3, ordinary_text)])
+
+    def test_look_draws_the_sheet_without_timecodes_on_a_build_without_drawtext(self):
+        """#394: the default sheet needs drawtext only for its stamps; without it the step every
+        picture change ends with must still give a sheet, and say what it left out."""
+        if not shutil.which("ffmpeg"):
+            self.skipTest("ffmpeg not on PATH")
+        OUT.mkdir(parents=True, exist_ok=True)
+        src = OUT / "lean_src.mp4"
+        if not src.exists():
+            sh("ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:d=2", "-c:v", "libx264", str(src))
+        import look
+        from _common import STATE
+        real = self.runner.ffmpeg_filters()
+        self.runner._FILTERS = set(real) - {"drawtext"}
+        sheet = OUT / "lean_sheet.png"
+        out = io.StringIO()
+        argv = ["look.py", str(src), "-o", str(sheet), "--tiles", "2x1", "--overwrite", "--json"]
+        try:
+            with unittest.mock.patch.object(sys, "argv", argv), contextlib.redirect_stdout(out), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                try:
+                    look.main()
+                except SystemExit as e:
+                    self.assertEqual(e.code or 0, 0, out.getvalue()[-800:])
+        finally:
+            STATE.reset()
+        doc = json.loads(out.getvalue())
+        self.assertEqual(doc["status"], "completed")
+        self.assertIn("look_no_drawtext", [f["code"] for f in doc["diagnostics"]["fallbacks"]])
+        self.assertNotIn("drawtext", " ".join(doc["commands"]))
+        self.assertTrue(sheet.exists())
+
+
+class LeanBuildSheetTests(unittest.TestCase):
+    """#394's shape in grid.py (--label auto) and scenes.py (--sheet): drawtext is needed only for
+    the labels/stamps, so a build without it still gets the picture, and is told what was left out."""
+
+    def setUp(self):
+        from _common import runner
+        self.runner = runner
+        self.saved = runner._FILTERS
+        if not shutil.which("ffmpeg"):
+            self.skipTest("ffmpeg not on PATH")
+        OUT.mkdir(parents=True, exist_ok=True)
+        self.src = OUT / "lean_sheet_src.mp4"
+        if not self.src.exists():
+            sh("ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:d=4", "-c:v", "libx264", str(self.src))
+        self.runner._FILTERS = set(self.runner.ffmpeg_filters()) - {"drawtext"}
+
+    def tearDown(self):
+        self.runner._FILTERS = self.saved
+
+    def _run(self, module, argv):
+        from _common import STATE
+        mod = __import__(module)
+        out = io.StringIO()
+        try:
+            with unittest.mock.patch.object(sys, "argv", argv), contextlib.redirect_stdout(out), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                try:
+                    mod.main()
+                except SystemExit as e:
+                    self.assertEqual(e.code or 0, 0, out.getvalue()[-800:])
+        finally:
+            STATE.reset()
+        return json.loads(out.getvalue())
+
+    def test_grid_draws_unlabelled_cells(self):
+        doc = self._run("grid", ["grid.py", str(self.src), str(self.src), "--cols", "2", "--rows", "1",
+                                 "-o", str(OUT / "lean_grid.mp4"), "--overwrite", "--json"])
+        self.assertEqual(doc["status"], "completed")
+        self.assertIn("grid_no_drawtext", [f["code"] for f in doc["diagnostics"]["fallbacks"]])
+        self.assertNotIn("drawtext", " ".join(doc["commands"]))
+
+    def test_scenes_sheet_has_no_stamps(self):
+        doc = self._run("scenes", ["scenes.py", str(self.src), "--sheet", str(OUT / "lean_scenes.png"),
+                                   "--overwrite", "--json"])
+        self.assertIn("scenes_sheet_no_drawtext", [f["code"] for f in doc["diagnostics"]["fallbacks"]])
+        self.assertNotIn("drawtext", " ".join(doc["commands"]))
+        # --json-brief goes through emit() too, so the fallback is in that document as well
+        brief = self._run("scenes", ["scenes.py", str(self.src), "--sheet", str(OUT / "lean_scenes.png"),
+                                     "--overwrite", "--json-brief"])
+        self.assertIn("scenes_sheet_no_drawtext", json.dumps(brief))
+
+
+class EmojiGlyphProbeTests(unittest.TestCase):
+    """#395: "no colour pixels" is a monochrome glyph OR the empty .notdef box; the probe tells
+    them apart by comparing the emoji with a code point no font has."""
+
+    def setUp(self):
+        import _common
+        self.c = _common
+        _common._EMOJI_SUPPORT_CACHE.clear()
+
+    def tearDown(self):
+        self.c._EMOJI_SUPPORT_CACHE.clear()
+
+    def _support(self, emoji_frame, nothing_frame, fonts_dir=None):
+        from _common import emoji as emoji_mod
+        frames = {"\U0001F389": emoji_frame, "\U0010FFFD": nothing_frame}
+        seen = self.seen = []
+        with unittest.mock.patch.object(emoji_mod, "_libass_color_probe", return_value=False), \
+                unittest.mock.patch.object(emoji_mod, "_libass_render", side_effect=lambda exe, ch, fd=None: (seen.append(fd), frames[ch])[1]), \
+                unittest.mock.patch.object(emoji_mod, "_emoji_color_font", return_value=("Apple Color Emoji", "/x.ttc", True)), \
+                unittest.mock.patch.object(emoji_mod, "ffmpeg_exe", return_value=("ffmpeg",)):
+            return emoji_mod.emoji_support(probe=True, fonts_dir=fonts_dir)
+
+    def test_a_render_that_matches_the_missing_glyph_is_no_glyph(self):
+        box = bytes([0]) * 100 + bytes([255]) * 50 + bytes([0]) * 100
+        s = self._support(box, box)
+        self.assertIs(s["libass_glyph"], False)
+        self.assertEqual(s["mode"], "none")
+        self.assertIn("no emoji glyph", s["detail"])
+
+    def test_a_blank_render_is_no_glyph(self):
+        blank = bytes(300)
+        self.assertIs(self._support(blank, blank)["libass_glyph"], False)
+
+    def test_a_glyph_from_a_face_that_is_not_a_listed_colour_family_is_mono(self):
+        """Audit A64 (#457): with no colour family listed, a glyph libass does draw (libass_glyph:
+        true) was answered mode `none`, against the docstring's `mono` -- and an auto caption run
+        then left the emoji out of the text it could draw."""
+        from _common import emoji as emoji_mod
+        glyph = bytes([0]) * 120 + bytes([200]) * 30 + bytes([0]) * 100
+        frames = {"\U0001F389": glyph, "\U0010FFFD": bytes(250)}
+        with unittest.mock.patch.object(emoji_mod, "_libass_color_probe", return_value=False), \
+                unittest.mock.patch.object(emoji_mod, "_libass_render", side_effect=lambda exe, ch, fd=None: frames[ch]), \
+                unittest.mock.patch.object(emoji_mod, "_emoji_color_font", return_value=(None, None, True)), \
+                unittest.mock.patch.object(emoji_mod, "ffmpeg_exe", return_value=("ffmpeg",)):
+            s = emoji_mod.emoji_support(probe=True)
+        self.assertIs(s["libass_glyph"], True)
+        self.assertEqual(s["mode"], "mono")
+        self.assertIn("monochrome", s["detail"])
+        self.c._EMOJI_SUPPORT_CACHE.clear()
+        with unittest.mock.patch.object(emoji_mod, "_libass_color_probe", return_value=False), \
+                unittest.mock.patch.object(emoji_mod, "_libass_render", side_effect=lambda exe, ch, fd=None: bytes(250)), \
+                unittest.mock.patch.object(emoji_mod, "_emoji_color_font", return_value=(None, None, True)), \
+                unittest.mock.patch.object(emoji_mod, "ffmpeg_exe", return_value=("ffmpeg",)):
+            self.assertEqual(emoji_mod.emoji_support(probe=True)["mode"], "none")
+
+    def test_a_render_that_differs_is_a_monochrome_glyph(self):
+        glyph = bytes([0]) * 120 + bytes([200]) * 30 + bytes([0]) * 100
+        s = self._support(glyph, bytes(250))
+        self.assertIs(s["libass_glyph"], True)
+        self.assertEqual(s["mode"], "mono")
+
+    def test_the_probe_searches_the_callers_fonts_dir(self):
+        glyph = bytes([0]) * 120 + bytes([200]) * 30 + bytes([0]) * 100
+        self._support(glyph, bytes(250), fonts_dir="/my/fonts")
+        self.assertEqual(self.seen, ["/my/fonts", "/my/fonts"])
+
+    def _plan_refusal(self, want, assets):
+        import caption
+        support = {"mode": "png" if assets else "none", "libass_color": False, "libass_glyph": False,
+                   "detail": "Apple Color Emoji: no glyph", "assets": assets, "color_font": "Apple Color Emoji",
+                   "color_font_file": None, "fix": ""}
+        calls = []
+
+        def fake_die(msg, code=1, kind="input", **extra):
+            calls.append((msg, kind))
+            raise SystemExit(code)
+
+        args = argparse.Namespace(emoji=want, emoji_assets=assets, fonts_dir=None)
+        with unittest.mock.patch.object(caption, "emoji_support", return_value=support), \
+                unittest.mock.patch.object(caption, "resolve_emoji_assets", return_value=assets), \
+                unittest.mock.patch.object(caption, "die", fake_die):
+            try:
+                caption.plan_emoji([(0.0, 2.0, "Emoji \U0001F3AC")], args, 0, 0)
+            except SystemExit:
+                return calls[0]
+        return None
+
+    def test_mono_refuses_even_with_assets_and_auto_with_assets_does_not(self):
+        self.assertIsNotNone(self._plan_refusal("mono", "/assets"))
+        self.assertIsNone(self._plan_refusal("auto", "/assets"))
+
+    def test_caption_auto_leaves_undrawable_emoji_out_and_says_so(self):
+        """#395: an auto run burns no empty boxes; it drops the emoji, as with no emoji face at
+        all, and records why. --emoji mono asked for the glyph and is refused."""
+        import caption
+        support = {"mode": "none", "libass_color": False, "libass_glyph": False, "detail": "Apple Color Emoji: no glyph",
+                   "assets": None, "color_font": "Apple Color Emoji", "color_font_file": None, "fix": ""}
+        warned = []
+        args = argparse.Namespace(emoji="auto", emoji_assets=None, fonts_dir=None)
+        with unittest.mock.patch.object(caption, "emoji_support", return_value=support), \
+                unittest.mock.patch.object(caption, "resolve_emoji_assets", return_value=None), \
+                unittest.mock.patch.object(caption, "warn", lambda msg, code, **k: warned.append(code)), \
+                contextlib.redirect_stderr(io.StringIO()):
+            cues, plan = caption.plan_emoji([(0.0, 2.0, "Emoji \U0001F3AC\u2705")], args, 640, 360)
+        self.assertEqual(plan["mode"], "none")
+        self.assertEqual(cues[0][2], "Emoji")
+        self.assertEqual(warned, ["emoji_not_drawn"])
+        self.assertIsNotNone(self._plan_refusal("mono", None))
+
+
+class BuildComponentPreflightTests(unittest.TestCase):
+    """#402: an encoder or a filter the command names and this ffmpeg build lacks is refused before
+    ffmpeg runs, dry runs included, with the kind and reason ffmpeg's own failure got. The lean
+    build is a mocked list (every runner has the components), as in LeanBuildTests."""
+
+    @classmethod
+    def setUpClass(cls):
+        if not shutil.which("ffmpeg"):
+            raise unittest.SkipTest("ffmpeg not on PATH")
+        OUT.mkdir(parents=True, exist_ok=True)
+        cls.sdr = OUT / "pre_sdr.mp4"
+        cls.hevc = OUT / "pre_hevc.mp4"
+        cls.hdr = OUT / "pre_hdr.mp4"
+        base = ["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=2", "-f", "lavfi", "-i", "sine=f=440:d=2"]
+        if not cls.sdr.exists():
+            sh(*base, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", cls.sdr)
+        cls.x265 = "libx265" in sh("ffmpeg", "-hide_banner", "-encoders").stdout
+        if cls.x265 and not cls.hevc.exists():
+            sh(*base, "-c:v", "libx265", "-x265-params", "log-level=error", "-pix_fmt", "yuv420p", "-tag:v", "hvc1",
+               "-c:a", "aac", "-shortest", cls.hevc)
+        if cls.x265 and not cls.hdr.exists():
+            sh(*base, "-c:v", "libx265", "-pix_fmt", "yuv420p10le", "-tag:v", "hvc1", "-color_primaries", "bt2020",
+               "-color_trc", "smpte2084", "-colorspace", "bt2020nc",
+               "-x265-params", "colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:log-level=error",
+               "-c:a", "aac", "-shortest", cls.hdr)
+
+    def setUp(self):
+        from _common import runner
+        self.runner = runner
+        self.saved = (runner._FILTERS, runner._ENCODERS)
+        runner._FILTERS = runner._ENCODERS = None
+        self.filters, self.encoders = set(runner.ffmpeg_filters()), set(runner.ffmpeg_encoders())
+
+    def tearDown(self):
+        self.runner._FILTERS, self.runner._ENCODERS = self.saved
+
+    def _run(self, module, argv):
+        """(exit code, the --json document) of one tool's main(), in this process."""
+        from _common import STATE
+        mod = __import__(module)
+        out, code = io.StringIO(), 0
+        try:
+            with unittest.mock.patch.object(sys, "argv", [module + ".py"] + [str(a) for a in argv]), \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                try:
+                    code = mod.main() or 0
+                except SystemExit as e:
+                    code = e.code or 0
+        finally:
+            STATE.reset()
+        return code, json.loads(out.getvalue())
+
+    def test_a_missing_encoder_or_filter_is_refused_before_ffmpeg_runs_dry_runs_included(self):
+        # --no-hw on the missing-encoder cases: on Apple Silicon a build without libx265 but with
+        # hevc_videotoolbox encodes on VideoToolbox instead (_vt_in_place_of, decided), and these
+        # cases are about a missing CPU encoder
+        cases = [  # tool, arguments, the hidden component, its list, the reason, needs libx265 to build the input
+            ("overlay", [self.sdr, "--text", "Hello"], "drawtext", "filters", "filter_missing", False),
+            ("reverse", [self.sdr, "--codec", "hevc", "--no-hw"], "libx265", "encoders", "encoder_missing", False),
+            ("crop", [self.hdr, "--x", "0", "--y", "0", "--width", "80", "--height", "44", "--no-hw"], "libx265", "encoders", "encoder_missing", True),
+            ("export", [self.hdr, "--preset", "youtube-hdr", "--no-hw"], "libx265", "encoders", "encoder_missing", True),
+            ("cut", [self.hevc, "--start", "0.5", "--end", "1.5", "--accurate", "--no-hw"], "libx265", "encoders", "encoder_missing", True),
+            ("color", [self.hdr, "--to-sdr"], "zscale", "filters", "filter_missing", True),
+            ("stabilize", [self.sdr], "vidstabdetect", "filters", "filter_missing", False),
+        ]
+        for tool, args, name, which, reason, needs_x265 in cases:
+            for dry in (["--dry-run"], []):
+                with self.subTest(tool=tool, dry_run=bool(dry)):
+                    if needs_x265 and not self.x265:
+                        self.skipTest("this build has no libx265 to make the HEVC input with")
+                    if name not in (self.filters if which == "filters" else self.encoders):
+                        self.skipTest(f"this build has no {name} to hide")
+                    self.runner._FILTERS = self.filters - ({name} if which == "filters" else set())
+                    self.runner._ENCODERS = self.encoders - ({name} if which == "encoders" else set())
+                    out = OUT / f"pre_{tool}_{'dry' if dry else 'real'}.mp4"
+                    out.unlink(missing_ok=True)
+                    code, doc = self._run(tool, args + ["-o", out, "--json"] + dry)
+                    self.assertEqual((code, doc["status"]), (1, "failed"), doc)
+                    err = doc["error"]
+                    self.assertEqual((err["kind"], err["reason"], err["details"]), ("ffmpeg", reason, {"name": name}), err)
+                    self.assertIn("doctor", err["hint"])
+                    self.assertFalse(out.exists(), "a refused run writes nothing")
+
+    def test_an_hdr_contact_sheet_without_zscale_is_refused(self):
+        """#510, decided: look.py has no HDR path without zscale (the other PQ/HLG-capable filters
+        a build may have are GPU ones: libplacebo, tonemap_opencl, tonemap_vaapi), so an HDR sheet
+        on such a build is refused, dry and real, with filter_missing, and nothing is written."""
+        if not self.x265:
+            self.skipTest("this build has no libx265 to make the HDR input with")
+        if "zscale" not in self.filters:
+            self.skipTest("this build has no zscale to hide")
+        for dry in (["--dry-run"], []):
+            with self.subTest(dry_run=bool(dry)):
+                self.runner._FILTERS = self.filters - {"zscale"}
+                self.runner._ENCODERS = self.encoders
+                out = OUT / f"pre_look_hdr_{'dry' if dry else 'real'}.png"
+                out.unlink(missing_ok=True)
+                code, doc = self._run("look", [self.hdr, "-o", out, "--json"] + dry)
+                self.assertEqual((code, doc["status"]), (1, "failed"), doc)
+                err = doc["error"]
+                self.assertEqual((err["kind"], err["reason"], err["details"]), ("ffmpeg", "filter_missing", {"name": "zscale"}), err)
+                self.assertFalse(out.exists(), "a refused run writes nothing")
+
+    def test_an_encoder_for_a_stream_the_output_does_not_have_is_not_required(self):
+        """ffmpeg opens an encoder per output stream, after stream selection: cut.py --accurate names
+        -c:a aac for a video-only source too, and a build without AAC encodes that source; with sound
+        it is still refused. -an drops the sound an input has, so it needs no audio encoder either."""
+        if "aac" not in self.encoders:
+            self.skipTest("this build has no aac to hide")
+        from _common import STATE
+        silent = OUT / "pre_silent.mp4"
+        if not silent.exists():
+            sh("ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=2", "-c:v", "libx264",
+               "-pix_fmt", "yuv420p", silent)
+        r = self.runner
+        r._ENCODERS, r._FILTERS = self.encoders - {"aac"}, self.filters
+        for src, refused in ((silent, False), (self.sdr, True)):
+            with self.subTest(source=src.name):
+                out = OUT / f"pre_cut_{src.stem}.mp4"
+                out.unlink(missing_ok=True)
+                code, doc = self._run("cut", [src, "--start", "0.5", "--end", "1.5", "--accurate", "--no-hw", "-o", out, "--json", "--dry-run"])
+                if refused:
+                    self.assertEqual((code, doc["error"]["reason"], doc["error"]["details"]), (1, "encoder_missing", {"name": "aac"}), doc)
+                else:
+                    self.assertEqual((code, doc["status"]), (0, "completed"), doc)
+        r._check_build_components(["ffmpeg", "-i", str(self.sdr), "-c:v", "libx264", "-an", "-c:a", "aac", "out.mp4"])
+        try:
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), \
+                    self.assertRaises(SystemExit):
+                r._check_build_components(["ffmpeg", "-i", str(self.sdr), "-c:v", "libx264", "-c:a", "aac", "out.mp4"])
+        finally:
+            STATE.reset()
+
+    def test_only_what_the_build_list_lacks_is_refused(self):
+        """A decoder named before an input, a stream copy, a VideoToolbox encoder (left to --hw's
+        checks) and a list that could not be read refuse nothing; text inside a quoted or escaped
+        filter option is not a filter name."""
+        r = self.runner
+        names = r.graph_filter_names
+        self.assertEqual(names("[0:v]scale=2:2,drawtext=text='a,zscale=1;b':x=1[v];[v]null[o]"), ["scale", "drawtext", "null"])
+        self.assertEqual(names("sws_flags=bicubic;[0:v]format=yuv420p,select=gt(scene\\,0.3),fps=30"), ["format", "select", "fps"])
+        self.assertEqual(names("subtitles=filename=/a/b\\,c.srt:force_style='FontName=X,Bold=1'"), ["subtitles"])
+        self.assertEqual(names("[1:v]setpts=PTS-STARTPTS[b0];[a][b0]overlay=0:0:enable='between(t,1,2)'"), ["setpts", "overlay"])
+        r._ENCODERS, r._FILTERS = {"aac"}, {"scale"}
+        r._check_build_components(["ffmpeg", "-c:v", "libvpx-vp9", "-i", "a.webm", "-vf", "scale=2:2", "-c:v", "h264_videotoolbox",
+                                   "-c:a", "copy", "out.mp4"])
+        r._ENCODERS, r._FILTERS = set(), set()
+        saved = dict(r._PREFLIGHT_LISTS)
+        r._PREFLIGHT_LISTS.clear()
+        try:
+            with unittest.mock.patch.object(r, "_read_ff_list", return_value=set()):
+                r._ENCODERS = r._FILTERS = None  # nothing read yet, and the quiet read finds nothing
+                r._check_build_components(["ffmpeg", "-i", "a.mp4", "-vf", "nosuchfilter", "-c:v", "nosuchencoder", "out.mp4"])
+        finally:
+            r._PREFLIGHT_LISTS.clear()
+            r._PREFLIGHT_LISTS.update(saved)
+
+    def test_a_tool_that_writes_its_own_failure_message_keeps_the_cause(self):
+        """cut.py's re-encode and the measurement passes die with their own message; the reason,
+        details and hint of the cause ffmpeg named ride along (ffmpeg_failure_extra()), and
+        waveform.py passes its stage's on."""
+        r = self.runner
+        calls = []
+
+        def fake_die(msg, code=1, kind="input", **extra):
+            calls.append((msg, kind, extra))
+            raise SystemExit(code)
+
+        for stderr, reason, details in (("x\nUnknown encoder 'libx265'\n", "encoder_missing", {"name": "libx265"}),
+                                        ("[out#0] Error writing trailer: No space left on device\n", "disk_full", {}),
+                                        ("something else\n", None, None)):
+            with self.subTest(stderr=stderr):
+                extra = r.ffmpeg_failure_extra(stderr)
+                self.assertEqual(extra.get("error_extra"), {"reason": reason, "details": details} if reason else None)
+                self.assertEqual(bool(extra.get("hint")), bool(reason))
+        # the wiring: each pass that writes its own message dies through its own module's die()
+        import loudness
+        probe_mod = sys.modules["_common.probe"]
+        missing = "[AVFilterGraph @ 0x1] No such filter: 'silencedetect'\n"
+        passes = (("silencedetect", probe_mod, lambda: probe_mod.detect_silences("in.mp4", -30.0, 0.5), False),
+                  ("content", probe_mod, lambda: probe_mod.detect_content("in.mp4", 3.0, video=False), False),
+                  ("dropouts", probe_mod, lambda: probe_mod._detect_dropouts("in.mp4", 3.0), False),
+                  ("decode pcm", probe_mod, lambda: probe_mod.decode_pcm_mono("in.mp4", 22050, check=True), True),
+                  ("loudness", loudness, lambda: loudness.measure("in.mp4", -16.0, -1.0, 11.0), False))
+        for label, module, call, binary in passes:
+            with self.subTest(measurement=label):
+                calls.clear()
+                failed = subprocess.CompletedProcess(["ffmpeg"], 1, b"" if binary else "",
+                                                     missing.encode() if binary else missing)
+                with unittest.mock.patch.object(module, "run_analysis", return_value=failed), \
+                        unittest.mock.patch.object(module, "die", fake_die), self.assertRaises(SystemExit):
+                    call()
+                msg, kind, extra = calls[-1]
+                self.assertEqual((kind, extra.get("error_extra")),
+                                 ("ffmpeg", {"reason": "filter_missing", "details": {"name": "silencedetect"}}), msg)
+        import waveform
+        child = {"status": "failed", "exit_code": 1, "commands": [],
+                 "error": {"kind": "ffmpeg", "message": "this ffmpeg build has no drawtext filter", "hint": "see doctor",
+                           "reason": "filter_missing", "details": {"name": "drawtext"}}}
+        proc = subprocess.CompletedProcess(["graphics.py"], 1, json.dumps(child), "")
+        calls.clear()
+        with unittest.mock.patch.object(waveform, "run_tool", return_value=proc), \
+                unittest.mock.patch.object(waveform, "die", fake_die), contextlib.redirect_stderr(io.StringIO()), \
+                self.assertRaises(SystemExit):
+            waveform._child("graphics.py", ["in.mp4"])
+        msg, kind, extra = calls[-1]
+        self.assertEqual((kind, extra["error_extra"], extra["hint"]),
+                         ("ffmpeg", {"reason": "filter_missing", "details": {"name": "drawtext"}}, "see doctor"))
+
+    def test_arabic_and_hebrew_are_refused_for_this_build_not_for_every_build(self):
+        """#402: without fribidi, drawtext cannot order or join Arabic and Hebrew; a build with it
+        can, so the refusal names this build. The harfbuzz scripts stay "any ffmpeg build"."""
+        from _common import STATE, drawtext
+        self.assertIn("any ffmpeg build", drawtext.shaping_refusal("hi"))
+        saved = dict(drawtext._SHAPING_BUILD_CACHE)
+        drawtext._SHAPING_BUILD_CACHE.clear()
+        drawtext._SHAPING_BUILD_CACHE.update({"fribidi": False, "harfbuzz": False})
+        try:
+            for tool, args in (("overlay", [self.sdr, "--text", "مرحبا"]),
+                               ("graphics", [self.sdr, "--template", "title", "--title", "שלום", "--text-render", "drawtext"])):
+                with self.subTest(tool=tool):
+                    out = OUT / f"pre_bidi_{tool}.mp4"
+                    out.unlink(missing_ok=True)
+                    code, doc = self._run(tool, args + ["-o", out, "--json", "--dry-run"])
+                    self.assertEqual((code, doc["error"]["kind"]), (1, "input"), doc)
+                    self.assertIn("on this ffmpeg build", doc["error"]["message"])
+                    self.assertIn("libfribidi", doc["error"]["message"])
+                    self.assertNotIn("any ffmpeg build", doc["error"]["message"])
+                    self.assertFalse(out.exists())
+        finally:
+            drawtext._SHAPING_BUILD_CACHE.clear()
+            drawtext._SHAPING_BUILD_CACHE.update(saved)
+            STATE.reset()
+
+
+class WrongFormatFileTests(unittest.TestCase):
+    """#404: a file in another format than the flag reads is refused by name, saying what it is
+    and what takes it, instead of being read as something else or failing inside ffmpeg."""
+
+    @classmethod
+    def setUpClass(cls):
+        if not shutil.which("ffmpeg"):
+            raise unittest.SkipTest("ffmpeg not on PATH")
+        cls.dir = OUT / "wrong_format"
+        cls.dir.mkdir(parents=True, exist_ok=True)
+        cls.src = cls.dir / "src.mp4"
+        if not cls.src.exists():
+            sh("ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=3", "-f", "lavfi", "-i", "sine=f=440:d=3",
+               "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", cls.src)
+        cls.gif = cls.dir / "one_frame.gif"
+        if not cls.gif.exists():
+            sh("ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "color=red:s=64x64", "-frames:v", "1", cls.gif)
+
+    def write(self, name, text):
+        p = self.dir / name
+        p.write_text(text, encoding="utf-8")
+        return p
+
+    def test_a_file_in_the_wrong_format_is_refused_by_name(self):
+        srt = self.write("subs.srt", "1\n00:00:00,500 --> 00:00:01,500\nHello\n")
+        cases = [  # label, tool, arguments, the file the message must name, words it must hold
+            ("WebVTT without hours as cues", "caption.py", ["--text", self.write("mmss.vtt", "WEBVTT\n\n00:01.000 --> 00:02.000\nHello\n")], "mmss.vtt", ["WebVTT", "--srt"]),
+            ("WebVTT with cue settings as cues", "caption.py",
+             ["--text", self.write("set.vtt", "WEBVTT\n\n00:00:01.000 --> 00:00:02.000 align:start position:0%\nHello\n")], "set.vtt", ["WebVTT", "--srt"]),
+            ("headerless mm:ss timing lines as cues", "caption.py", ["--text", self.write("bare.txt", "00:01.000 --> 00:02.000\nHello\n")], "bare.txt", ["subtitle file", "--srt"]),
+            ("ASS as cues", "caption.py", ["--text", self.write("x.ass", "[Script Info]\nScriptType: v4.00+\n\n[Events]\nDialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,Hi\n")], "x.ass", ["ASS", "--ass"]),
+            ("JSON as cues", "caption.py", ["--text", self.write("cues.json", '[{"start": 1.0, "end": 2.0, "text": "Hello"}]\n')], "cues.json", ["JSON"]),
+            ("SRT as chapters", "metadata.py", [self.src, "--chapters", srt], "subs.srt", ["subtitle", "chapter list"]),
+            ("WebVTT as chapters", "metadata.py", [self.src, "--chapters", self.write("ch.vtt", "WEBVTT\n\n00:01.000 --> 00:02.000\nHello\n")],
+             "ch.vtt", ["WebVTT header", "chapter list"]),
+            ("a concat directive in a list", "join.py", ["--list", self.write("parts.ffconcat", f"ffconcat version 1.0\nfile '{self.src}'\ninpoint 1\nfile '{self.src}'\n")], "parts.ffconcat", ["inpoint 1", "directive"]),
+            ("the argument-free stream directive in a list", "join.py",
+             ["--list", self.write("streams.ffconcat", f"ffconcat version 1.0\nfile '{self.src}'\nstream\nfile '{self.src}'\n")],
+             "streams.ffconcat", ["`stream`", "directive"]),
+            ("a .cube with no LUT", "color.py", [self.src, "--lut", self.write("bad.cube", "not a cube\n")], "bad.cube", ["LUT_3D_SIZE"]),
+            ("a .cube cut short", "color.py", [self.src, "--lut", self.write("short.cube", "LUT_3D_SIZE 2\n0 0 0\n1 1 1\n")], "short.cube", ["2 rows", "has 8"]),
+            ("a 1D .cube", "color.py", [self.src, "--lut", self.write("one.cube", "LUT_1D_SIZE 2\n0 0 0\n1 1 1\n")], "one.cube", ["1D"]),
+            ("text as a beat source", "cut.py", [self.src, "--start", "1", "--end", "2", "--snap", "beats", "--snap-source", srt], "subs.srt", ["no audio could be decoded"]),
+            ("a JSON list as a beat source", "cut.py", [self.src, "--start", "1", "--end", "2", "--snap", "beats", "--snap-source", self.write("list.json", "[1, 2]\n")], "list.json", ["not a scenes.py document"]),
+            ("a video as an overlay image", "overlay.py", [self.src, "--image", self.src], "src.mp4", ["not a still image", "--image"]),
+            ("a video as a waveform plate", "waveform.py", [self.src, "--image", self.src], "src.mp4", ["not a still image", "--image"]),
+            ("a video as a waveform plate, dry run", "waveform.py", [self.src, "--image", self.src, "--dry-run"], "src.mp4", ["not a still image"]),
+            ("a GIF as an overlay image", "overlay.py", [self.src, "--image", self.gif], "one_frame.gif", ["GIF", "PNG"]),
+            ("a GIF as a waveform plate", "waveform.py", [self.src, "--image", self.gif], "one_frame.gif", ["GIF", "PNG"]),
+        ]
+        for label, tool, args, named, words in cases:
+            with self.subTest(case=label):
+                out = self.dir / ("out_" + re.sub(r"\W+", "_", label) + (".srt" if tool == "caption.py" else ".mp4"))
+                out.unlink(missing_ok=True)
+                flag = "--write-srt" if tool == "caption.py" else "-o"
+                proc = script(tool, *args, flag, out, "--json", expect_fail=True)
+                doc = json.loads(proc.stdout)
+                self.assertEqual((proc.returncode, doc["status"], doc["error"]["kind"]), (1, "failed", "input"), doc)
+                for word in [named] + words:
+                    self.assertIn(word, doc["error"]["message"])
+                self.assertNotEqual(doc["error"].get("reason"), "input_unreadable", "the video was not the unreadable file")
+                self.assertFalse(out.exists(), "a refused run writes nothing")
+
+    def test_what_these_flags_do_read_is_still_read(self):
+        """The refusals above are narrow: a cue file whose first cue is in brackets, a concat list
+        with its header, a 3D .cube and a chapter list are read as before; a chapter title's
+        `- ` separator, a WebVTT file's inline tags and Noto's asset names are no longer text."""
+        cues = self.write("ok_cues.txt", "[Music]\n0:03-0:05 World\n")
+        out = self.dir / "ok_cues.srt"
+        script("caption.py", "--text", cues, "--write-srt", out)
+        self.assertIn("[Music]", out.read_text(encoding="utf-8"))
+        lst = self.write("ok.ffconcat", f"ffconcat version 1.0\n# two parts\nfile '{self.src}'\nfile '{self.src}'\n")
+        doc = json.loads(script("join.py", "--list", lst, "-o", self.dir / "ok_join.mp4", "--dry-run", "--json").stdout)
+        self.assertEqual(doc["status"], "completed")
+        self.assertEqual((doc.get("diagnostics") or {}).get("skipped", []), [])
+        # a line that names a file that is there is a path, even when its name is a directive's
+        named = self.dir / "named"  # its own folder: the refusal case's list must not find this file
+        named.mkdir(exist_ok=True)
+        shutil.copyfile(self.src, named / "stream")
+        lst = named / "ok_named.txt"
+        lst.write_text(f"stream\n{self.src}\n", encoding="utf-8")
+        doc = json.loads(script("join.py", "--list", lst, "-o", self.dir / "ok_join_named.mp4", "--dry-run", "--json").stdout)
+        self.assertEqual(doc["status"], "completed", doc)
+        cube = self.write("ok.cube", "LUT_3D_SIZE 2\n" + "".join(f"{r} {g} {b}\n" for b in (0, 1) for g in (0, 1) for r in (0, 1)))
+        graded = self.dir / "ok_lut.mp4"
+        self.assertTrue(json.loads(script("color.py", self.src, "--lut", cube, "-o", graded, "--json").stdout)["verified"])
+        ch = self.write("ok_ch.txt", "0:00 - Intro\n0:01 – Part two\n0:02 Plain - kept\n")
+        tagged = self.dir / "ok_ch.mp4"
+        script("metadata.py", self.src, "--chapters", ch, "-o", tagged)
+        self.assertEqual([c["title"] for c in probe(str(tagged))["chapters"]], ["Intro", "Part two", "Plain - kept"])
+        from _common import asr, emoji
+        vtt = self.write("yt.vtt", "WEBVTT\nKind: captions\n\n00:00:01.000 --> 00:00:03.000 align:start position:0%\n"
+                                   "hello<00:00:01.500><c> world</c> <i>kept</i>\n")
+        self.assertEqual(asr.parse_srt(str(vtt)), [(1.0, 3.0, "hello world <i>kept</i>")])
+        plain = self.write("tags.srt", "1\n00:00:01,000 --> 00:00:03,000\na <c>b</c>\n")
+        self.assertEqual(asr.parse_srt(str(plain))[0][2], "a <c>b</c>", "an SRT's text is not WebVTT")
+        noto = self.dir / "noto"
+        noto.mkdir(exist_ok=True)
+        for name in ("emoji_u1f600.png", "emoji_u1f469_200d_1f4bb.png", "emoji_u0031_20e3.png"):
+            (noto / name).write_bytes(b"png")
+        self.assertEqual(os.path.basename(emoji.emoji_asset_for("\U0001F600", str(noto))), "emoji_u1f600.png")
+        self.assertEqual(os.path.basename(emoji.emoji_asset_for("\U0001F469‍\U0001F4BB", str(noto))), "emoji_u1f469_200d_1f4bb.png")
+        # a keycap: Noto pads each code point to four digits (0031), Twemoji does not (31-20e3.png)
+        self.assertEqual(os.path.basename(emoji.emoji_asset_for("1\ufe0f\u20e3", str(noto))), "emoji_u0031_20e3.png")
+        twemoji = self.dir / "twemoji"
+        twemoji.mkdir(exist_ok=True)
+        (twemoji / "31-20e3.png").write_bytes(b"png")
+        self.assertEqual(os.path.basename(emoji.emoji_asset_for("1\ufe0f\u20e3", str(twemoji))), "31-20e3.png")
+
+    def failed_input(self, tool, *args):
+        proc = script(tool, *args, "--json", expect_fail=True)
+        doc = json.loads(proc.stdout)
+        self.assertEqual((proc.returncode, doc["status"], doc["error"]["kind"]), (1, "failed", "input"), doc)
+        return doc["error"]
+
+    def test_a_font_file_that_is_not_a_font_is_refused(self):
+        """#510: drawtext that cannot load its fontfile= asks fontconfig for a default face and exits
+        0, and libass finds no face in the brand font's folder and does the same: a text file named
+        .ttf drew DejaVu Sans with font_used.substituted false. Every tool that draws with a named
+        font file, from the flag and from a brand file, refuses one that is not there or not a font."""
+        fake = self.write("fake.ttf", "this is not a font\n")
+        missing = self.dir / "missing.ttf"
+        brand = self.dir / "fake_font_brand.json"
+        brand.write_text(json.dumps({"font_file": fake.name}), encoding="utf-8")
+        srt = self.write("font.srt", "1\n00:00:00,500 --> 00:00:01,500\nHello\n")
+        cases = [  # label, tool, arguments, the name the message gives the file
+            ("overlay --font-file", "overlay.py", [self.src, "--text", "Hi", "--font-file", fake], "--font-file"),
+            ("overlay --font-file missing", "overlay.py", [self.src, "--text", "Hi", "--font-file", missing], "--font-file"),
+            ("overlay brand", "overlay.py", [self.src, "--text", "Hi", "--brand", brand], "font_file"),
+            ("graphics --font-file, drawtext", "graphics.py", [self.src, "--template", "title", "--title", "Hi", "--font-file", fake,
+                                                              "--text-render", "drawtext"], "--font-file"),
+            ("graphics brand, libass", "graphics.py", [self.src, "--template", "title", "--title", "Hi", "--brand", brand,
+                                                       "--text-render", "ass"], "font_file"),
+            ("caption brand", "caption.py", [self.src, "--srt", srt, "--brand", brand], "font_file"),
+        ]
+        for label, tool, args, named in cases:
+            for dry in ([], ["--dry-run"]):
+                with self.subTest(case=label, dry_run=bool(dry)):
+                    out = self.dir / ("font_" + re.sub(r"\W+", "_", label) + ".mp4")
+                    out.unlink(missing_ok=True)
+                    err = self.failed_input(tool, *args, "-o", out, *dry)
+                    self.assertIn(named, err["message"])
+                    self.assertFalse(out.exists())
+        # a real font is drawn with as before, and a brand font is not read where nothing is drawn
+        real = default_font_file("DejaVu Sans")
+        if real and os.path.isfile(real):
+            doc = json.loads(script("overlay.py", self.src, "--text", "Hi", "--font-file", real, "-o", self.dir / "font_ok.mp4",
+                                    "--dry-run", "--json").stdout)
+            self.assertEqual((doc["status"], doc["font_used"]["how"]), ("completed", "font_file"))
+        plate = self.dir / "font_plate.png"
+        if not plate.exists():
+            sh("ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "color=red:s=32x32", "-frames:v", "1", plate)
+        doc = json.loads(script("overlay.py", self.src, "--image", plate, "--brand", brand, "-o", self.dir / "font_img.mp4",
+                                "--dry-run", "--json").stdout)
+        self.assertEqual(doc["status"], "completed", doc)
+        # nor by a template that draws no text (progress), nor where only an SRT is written (no
+        # input video): review of #532
+        doc = json.loads(script("graphics.py", self.src, "--template", "progress", "--brand", brand, "-o",
+                                self.dir / "font_progress.mp4", "--dry-run", "--json").stdout)
+        self.assertEqual(doc["status"], "completed", doc)
+        cues = self.write("font_cues.txt", "0:00-0:01 Hello\n")
+        srt_only = self.dir / "font_only.srt"
+        srt_only.unlink(missing_ok=True)
+        proc = script("caption.py", "--text", cues, "--write-srt", srt_only, "--brand", brand)
+        self.assertTrue(srt_only.exists(), proc.stderr)
+        # nor where a soft subtitle track is muxed: nothing is drawn
+        doc = json.loads(script("caption.py", self.src, "--srt", srt, "--brand", brand, "--mode", "mux",
+                                "-o", self.dir / "font_mux.mkv", "--dry-run", "--json").stdout)
+        self.assertEqual(doc["status"], "completed", doc)
+        from _common import fonts
+        for magic in (b"\x00\x01\x00\x00", b"OTTO", b"ttcf", b"wOF2"):
+            with self.subTest(magic=magic):
+                f = self.dir / "magic.bin"
+                f.write_bytes(magic + b"\x00" * 12)
+                self.assertEqual(fonts.require_font_file(str(f)), str(f))
+
+    def test_a_brand_key_no_tool_reads_is_refused(self):
+        """#510: a misspelt brand key ("safe_margn", "colours", "styles.caption.colr") was dropped and
+        the default drawn, as a project's was until review 9. Every block is checked; a key the
+        shipped example carries is still read, and `loudness`, which no tool reads, gets a note."""
+        for label, doc, where in (("top level", {"safe_margn": 10}, "safe_margn"),
+                                  ("a whole block", {"colours": {"primary": "FF0000"}}, "colours"),
+                                  ("colors", {"colors": {"primay": "FF0000"}}, "colors.primay"),
+                                  ("caption", {"caption": {"sise": 30}}, "caption.sise"),
+                                  ("styles", {"styles": {"captions": {}}}, "styles.captions"),
+                                  ("styles.caption", {"styles": {"caption": {"colr": "00FF00"}}}, "styles.caption.colr"),
+                                  # the caller's key is quoted as JSON: a line break stays on the message's one line
+                                  ("a line break", {"safe\nmargin": 10}, "safe\\nmargin")):
+            for tool, args in (("graphics.py", [self.src, "--template", "title", "--title", "Hi"]),
+                               ("caption.py", [self.src, "--text", self.write("brand_cues.txt", "0:00-0:01 Hello\n")])):
+                with self.subTest(case=label, tool=tool):
+                    brand = self.dir / "unknown_key_brand.json"
+                    brand.write_text(json.dumps(doc), encoding="utf-8")
+                    err = self.failed_input(tool, *args, "--brand", brand, "-o", self.dir / "brand_key.mp4", "--dry-run")
+                    self.assertIn(f'unknown key "{where}"', err["message"])
+        example = json.loads((SCRIPTS.parent / "examples" / "brand.json").read_text(encoding="utf-8"))
+        example["logo"] = None
+        example["loudness"] = {"lufs": -14}
+        brand = self.dir / "example_brand.json"
+        brand.write_text(json.dumps(example), encoding="utf-8")
+        doc = json.loads(script("graphics.py", self.src, "--template", "title", "--title", "Hi", "--brand", brand,
+                                "-o", self.dir / "brand_ok.mp4", "--dry-run", "--json").stdout)
+        self.assertEqual(doc["status"], "completed", doc)
+        self.assertTrue(any('"loudness" is read by no tool' in n for n in doc.get("notes", [])), doc.get("notes"))
+
+    def test_report_pack_takes_only_the_pack_table(self):
+        """#510: report.py --pack took the first Markdown table of any file, and every table after
+        it, and reported the HTML verified. It takes the table render.py --template all writes."""
+        row = "| youtube | a.mp4 | 1.0 MB | 2.00 s | pass |\n"
+        pack = self.write("talk_pack.md", "# Social pack \u2014 talk\n\n| platform | file | size | duration | check |\n"
+                                          "|---|---|---|---|---|\n" + row + "\n| other | table |\n|---|---|\n| 1 | 2 |\n")
+        doc = json.loads(script("report.py", "--pack", pack, "-o", self.dir / "pack.html", "--json").stdout)
+        self.assertEqual([r["platform"] for r in doc["pack"]], ["youtube"], "a later table is not part of the pack")
+        for label, text in (("any table", "# Notes\n\n| a | b |\n|---|---|\n| 1 | 2 |\n"),
+                            ("columns renamed", "| platform | file | size | length | check |\n|---|---|---|---|---|\n" + row),
+                            ("a short row", "| platform | file | size | duration | check |\n|---|---|---|---|---|\n| youtube | a.mp4 |\n"),
+                            ("no table", "just prose\n"),
+                            # review of #532: a header and a row with no delimiter line is no Markdown
+                            # table, and a row of empty cells after a good row is a row, not a delimiter
+                            ("no delimiter", "| platform | file | size | duration | check |\n" + row),
+                            ("an empty row", "| platform | file | size | duration | check |\n|---|---|---|---|---|\n"
+                                             + row + "| | |\n")):
+            with self.subTest(case=label):
+                out = self.dir / "not_pack.html"
+                out.unlink(missing_ok=True)
+                err = self.failed_input("report.py", "--pack", self.write("not_pack.md", text), "-o", out)
+                self.assertIn("not_pack.md", err["message"])
+                self.assertFalse(out.exists())
+        import report
+        render_src = (SCRIPTS / "render.py").read_text(encoding="utf-8")
+        self.assertIn('"| ' + " | ".join(report.PACK_HEADER) + ' |"', render_src, "report.py reads the header render.py writes")
+
+
+class EmojiClaimTests(unittest.TestCase):
+    """#403: what an emoji diagnostic and the result's emoji block say is what the route draws."""
+
+    def _support(self, **over):
+        base = {"mode": "mono", "libass_color": False, "libass_glyph": True, "detail": "the probe's detail", "assets": None,
+                "color_font": "Noto Color Emoji", "color_font_file": None, "fix": ""}
+        base.update(over)
+        return base
+
+    def _plan(self, want, support, assets=None, text="Emoji \U0001F3AC"):
+        import caption
+        warned = []
+        args = argparse.Namespace(emoji=want, emoji_assets=assets, fonts_dir=None, size=14, margin=20, position="bottom",
+                                  animate="none", emoji_scale=1.0, emoji_max=None)
+        with unittest.mock.patch.object(caption, "emoji_support", return_value=support), \
+                unittest.mock.patch.object(caption, "resolve_emoji_assets", return_value=assets), \
+                unittest.mock.patch.object(caption, "warn", lambda msg, code, **k: warned.append((code, msg))), \
+                contextlib.redirect_stderr(io.StringIO()):
+            _cues, plan = caption.plan_emoji([(0.0, 2.0, text)], args, 640, 360)
+        return plan, warned
+
+    def test_caption_mono_on_a_colour_build_says_colour(self):
+        plan, warned = self._plan("mono", self._support(mode="color", libass_color=True))
+        self.assertEqual(plan["mode"], "color")
+        self.assertEqual([c for c, _m in warned], ["emoji_mono_drawn_in_colour"])
+        self.assertNotIn("no colour path", warned[0][1])
+        plan, warned = self._plan("mono", self._support())
+        self.assertEqual((plan["mode"], [c for c, _m in warned]), ("mono", ["emoji_monochrome"]))
+
+    def test_a_cluster_with_no_png_is_not_said_to_be_drawn_when_libass_draws_no_glyph(self):
+        assets = OUT / "emoji_claim_assets"
+        assets.mkdir(parents=True, exist_ok=True)
+        for glyph, words in ((False, "empty box"), (True, "for libass to draw")):
+            with self.subTest(libass_glyph=glyph):
+                plan, warned = self._plan("png", self._support(mode="png", libass_glyph=glyph, assets=str(assets)), assets=str(assets))
+                self.assertEqual(plan["missing"], ["1f3ac"])
+                msg = dict(warned)["emoji_assets_missing"]
+                self.assertIn(words, msg)
+                self.assertNotIn("drawn by the text font", msg)
+
+    def _graphics(self, support, *extra):
+        import graphics
+        from _common import STATE
+        src = OUT / "emoji_claim_src.mp4"
+        if not src.exists():
+            OUT.mkdir(parents=True, exist_ok=True)
+            sh("ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=2", "-c:v", "libx264", "-pix_fmt", "yuv420p", src)
+        out = io.StringIO()
+        argv = ["graphics.py", str(src), "--template", "title", "--title", "Party \U0001F389", "-o", str(OUT / "emoji_claim_out.mp4"),
+                "--overwrite", "--dry-run", "--json", *extra]
+        try:
+            with unittest.mock.patch.object(graphics, "emoji_support", return_value=support), \
+                    unittest.mock.patch.object(sys, "argv", argv), contextlib.redirect_stdout(out), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                try:
+                    graphics.main()
+                except SystemExit as e:
+                    self.assertEqual(e.code or 0, 0, out.getvalue()[-600:])
+        finally:
+            STATE.reset()
+        return json.loads(out.getvalue())
+
+    def test_graphics_reports_the_route_that_draws_the_emoji(self):
+        if not shutil.which("ffmpeg"):
+            self.skipTest("ffmpeg not on PATH")
+        # a colour-capable libass: the text goes through libass, not the drawtext route that draws a box
+        doc = self._graphics(self._support(mode="color", libass_color=True))
+        self.assertEqual(doc["emoji"]["mode"], "color")
+        self.assertNotIn("drawtext=", " ".join(doc["commands"]))
+        # drawtext pinned: nothing draws the emoji, which is said, and counted before it is removed
+        doc = self._graphics(self._support(mode="color", libass_color=True), "--text-render", "drawtext")
+        self.assertEqual((doc["emoji"]["mode"], doc["emoji"]["count"], doc["emoji"]["clusters"]), ("none", 1, ["1f389"]))
+        self.assertIn("emoji_not_drawn", [w["code"] for w in doc["diagnostics"]["warnings"]])
+        # auto on a machine that draws none: the same record, not "(--emoji none)"
+        doc = self._graphics(self._support(mode="none", libass_glyph=False))
+        self.assertEqual((doc["emoji"]["mode"], doc["emoji"]["count"]), ("none", 1))
+        warn = [w for w in doc["diagnostics"]["warnings"] if w["code"] == "emoji_not_drawn"]
+        self.assertEqual([w["count"] for w in warn], [1])
+        # --emoji none asked for: no warning
+        doc = self._graphics(self._support(mode="mono"), "--emoji", "none")
+        self.assertNotIn("emoji_not_drawn", [w["code"] for w in (doc.get("diagnostics") or {}).get("warnings", [])])
+        # --emoji mono on a colour build is drawn in colour, and says so
+        doc = self._graphics(self._support(mode="color", libass_color=True), "--emoji", "mono")
+        self.assertEqual(doc["emoji"]["mode"], "color")
+        self.assertIn("emoji_mono_drawn_in_colour", [w["code"] for w in doc["diagnostics"]["warnings"]])
+        # ... unless drawtext is pinned: then nothing draws them, and no warning says they are drawn in colour
+        doc = self._graphics(self._support(mode="color", libass_color=True), "--emoji", "mono", "--text-render", "drawtext")
+        codes = [w["code"] for w in doc["diagnostics"]["warnings"]]
+        self.assertEqual(doc["emoji"]["mode"], "none")
+        self.assertIn("emoji_not_drawn", codes)
+        self.assertNotIn("emoji_mono_drawn_in_colour", codes)
+
+    def test_overlay_says_drawtext_has_one_font_and_no_fallback(self):
+        if not shutil.which("ffmpeg"):
+            self.skipTest("ffmpeg not on PATH")
+        src = OUT / "emoji_claim_src.mp4"
+        if not src.exists():
+            OUT.mkdir(parents=True, exist_ok=True)
+            sh("ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=2", "-c:v", "libx264", "-pix_fmt", "yuv420p", src)
+        doc = json.loads(script("overlay.py", src, "--text", "Hi \U0001F389", "-o", OUT / "emoji_claim_ov.mp4", "--dry-run", "--json").stdout)
+        msg = [w["message"] for w in doc["diagnostics"]["warnings"] if w["code"] == "emoji_monochrome"][0]
+        self.assertIn("no fallback", msg)
+        self.assertIn("empty box", msg)
+        self.assertNotIn("drawn by the text font", msg)
+
+
+
+class RgbStabilizeAndFontsDirTests(unittest.TestCase):
+    """#531: stabilize.py on an RGB source, and caption.py --fonts-dir without the asked face."""
+
+    @classmethod
+    def setUpClass(cls):
+        if not shutil.which("ffmpeg"):
+            if os.environ.get("CI"):
+                raise AssertionError("ffmpeg not on PATH -- in CI this is a broken install step")
+            raise unittest.SkipTest("ffmpeg not on PATH")
+        cls.dir = OUT / "rgb_stab_fonts_dir"
+        cls.dir.mkdir(parents=True, exist_ok=True)
+
+    def test_stabilize_takes_an_rgb_source(self):
+        """vid.stab aborts on an RGB picture (libvidstab 1.1: the assertion `fi->planes==1`), so
+        pass 1 failed as kind ffmpeg for a PNG still, an RGB .mov and a gbrp file. Both passes now
+        see YUV 4:4:4; the output is the encoder line's format and the colour is kept."""
+        if "vidstabdetect" not in subprocess.run(["ffmpeg", "-hide_banner", "-filters"], capture_output=True, text=True).stdout:
+            self.skipTest("this ffmpeg build has no vid.stab")
+        red = "color=c=0xC03028:s=160x120:r=25:d=1"
+        sources = {
+            "rgb24 qtrle .mov": (self.dir / "red_rgb24.mov", [red + ",format=rgb24"], ["-c:v", "qtrle"]),
+            "gbrp ffv1 .mkv": (self.dir / "red_gbrp.mkv", [red + ",format=gbrp"], ["-c:v", "ffv1"]),
+            "rgb24 .png still": (self.dir / "red.png", [red + ",format=rgb24"], ["-frames:v", "1"]),
+        }
+        for name, (path, graph, codec) in sources.items():
+            if not path.exists():
+                sh("ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", graph[0], *codec, path)
+            self.assertRegex(probe(str(path))["video"]["pix_fmt"], r"^(rgb|bgr|gbr)", "fixture: the source is RGB")
+            for codec_flags, ext, pix in (([], ".mp4", "yuv420p"), (["--codec", "prores"], ".mov", "yuv422p10le")):
+                with self.subTest(source=name, line=ext):
+                    out = self.dir / f"stab_{path.stem}_{path.suffix[1:]}{ext}"
+                    doc = json.loads(script("stabilize.py", path, *codec_flags, "-o", out, "--json").stdout)
+                    self.assertEqual(doc["status"], "completed", doc.get("error"))
+                    self.assertEqual(doc["probe"]["video"]["pix_fmt"], pix, "the output's format is stated")
+                    self.assertTrue(any("the source is RGB" in n for n in doc.get("notes") or []), doc.get("notes"))
+                    if not codec_flags:
+                        # the BT.709 conversion every other RGB re-encode makes: C03028 comes back C03028
+                        got = frame_rgb(out, 0, 80, 60)
+                        self.assertEqual(len(got), 3, "a pixel was read")  # zip() of an empty read passes
+                        for channel, want in zip(got, (0xC0, 0x30, 0x28)):
+                            self.assertLessEqual(abs(channel - want), 4)
+
+    def test_a_fonts_dir_miss_reports_no_established_face(self):
+        """A directory miss cannot establish which face libass selects through fontconfig."""
+        if _no_fontconfig() or not shutil.which("fc-scan") or platform.system() == "Windows":
+            self.skipTest("needs fontconfig's fc-scan and fc-match")
+        face = default_font_file("DejaVu Sans")
+        if not face or "dejavu" not in os.path.basename(face).lower():
+            self.skipTest("DejaVu Sans is not installed")
+        with_face, empty = self.dir / "with_face", self.dir / "empty"
+        for d in (with_face, empty):
+            d.mkdir(exist_ok=True)
+        shutil.copy(face, with_face / os.path.basename(face))
+        (empty / "brand.ttf").write_text("not a font\n", encoding="utf-8")
+        src = self.dir / "black.mp4"
+        if not src.exists():
+            sh("ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "color=black:s=320x180:r=25:d=1", "-c:v", "libx264",
+               "-pix_fmt", "yuv420p", src)
+        cues = self.dir / "cues.txt"
+        cues.write_text("0-1 Hello there\n", encoding="utf-8")
+
+        def burn(fonts_dir, font, name):
+            out = self.dir / f"{name}.mp4"
+            doc = json.loads(script("caption.py", src, "--text", cues, "--fonts-dir", fonts_dir, "--font", font,
+                                    "-o", out, "--json").stdout)
+            self.assertEqual(doc["status"], "completed")
+            frame = subprocess.run(["ffmpeg", "-v", "error", "-ss", "0.5", "-i", str(out), "-frames:v", "1", "-f", "md5", "-"],
+                                   capture_output=True, text=True, check=True).stdout
+            return doc, frame
+
+        for fonts_dir in (with_face, empty):
+            with self.subTest(fonts_dir=fonts_dir.name):
+                doc, frame = burn(fonts_dir, "No Such Family 531", f"missing_{fonts_dir.name}")
+                used = doc["font_used"]
+                self.assertEqual((used["file"], used["how"], used["family"]), (None, "fonts_dir", "No Such Family 531"))
+                self.assertEqual(used["fonts_dir"], str(fonts_dir))
+                self.assertTrue(any("alias" in n for n in doc.get("notes", [])))
+        # the face that is in the folder is the one reported, by its file
+        doc, _ = burn(with_face, "DejaVu Sans", "in_dir")
+        used = doc["font_used"]
+        self.assertEqual((used["how"], used["substituted"], used["file"]), ("fonts_dir", False, str(with_face / os.path.basename(face))))
+        # even an installed family missing from the folder is not claimed as measured
+        doc, _ = burn(empty, "DejaVu Sans", "installed_not_in_dir")
+        used = doc["font_used"]
+        self.assertEqual((used["how"], used["substituted"], used["fonts_dir"]), ("fonts_dir", None, str(empty)), used)  # no file, so not measured (#663)
+        self.assertIsNone(used["file"])
+
+    def test_a_fonts_dir_face_is_matched_as_libass_matches_it(self):
+        """--fonts-dir names a file only where libass's pick is certain. A face libass does not match
+        in the folder draws nothing when fontconfig is given no fonts, so each name rule is checked
+        by drawing: a face in a subfolder (fc-scan recursed), a TrueType face by its PostScript
+        name, a CFF face by its full name and a typographic family (name ID 16) are no match; a face
+        whose family is only in Macintosh name records is one. A face of the asked family in exactly
+        the asked style is named, checked against the face libass logs it selected; a folder that
+        holds the family only in another style names no file (libass chose installed DejaVu Sans,
+        not the folder's Bold, for a regular burn, where the report named the Bold)."""
+        if _no_fontconfig() or not shutil.which("fc-scan") or platform.system() == "Windows":
+            self.skipTest("needs fontconfig's fc-scan and fc-match")
+        import struct
+        from _common.fonts import _sfnt_names, fonts_dir_face
+
+        def fc_face(pattern, family, weight):
+            # fontconfig answers every pattern with some font: the face is taken only when it is
+            # the asked family at the asked weight (80 regular, 200 bold), upright
+            got = subprocess.run(["fc-match", "--format", "%{file}\t%{family[0]}\t%{weight}\t%{slant}", pattern],
+                                 capture_output=True, text=True).stdout.split("\t")
+            ok = len(got) == 4 and os.path.isfile(got[0]) and got[1] == family and got[2] == str(weight) and got[3] == "0"
+            return got[0] if ok else None
+
+        regular, bold = fc_face("DejaVu Sans", "DejaVu Sans", 80), fc_face("DejaVu Sans:bold", "DejaVu Sans", 200)
+        serif, mono_bold = fc_face("DejaVu Serif", "DejaVu Serif", 80), fc_face("Liberation Mono:bold", "Liberation Mono", 200)
+        if not (regular and bold and serif and mono_bold):
+            self.skipTest("DejaVu Sans (regular and bold), DejaVu Serif and Liberation Mono Bold are needed")
+        base = self.dir / "match"
+        shutil.rmtree(base, ignore_errors=True)
+        conf_dir = base / "fontconfig"
+        conf_dir.mkdir(parents=True)
+        conf = conf_dir / "fonts.conf"
+        conf.write_text('<?xml version="1.0"?><!DOCTYPE fontconfig SYSTEM "fonts.dtd"><fontconfig>'
+                        f'<cachedir>{conf_dir / "cache"}</cachedir></fontconfig>\n', encoding="utf-8")
+
+        def folder(name, *files, nested=()):
+            d = base / name
+            (d / "nested").mkdir(parents=True)
+            for f in files:
+                shutil.copy(f, d / os.path.basename(f))
+            for f in nested:
+                shutil.copy(f, d / "nested" / os.path.basename(f))
+            return d
+
+        def burn(fonts_dir, family, is_bold=False, no_fonts=True):
+            ass = base / "probe.ass"
+            ass.write_text("[Script Info]\nScriptType: v4.00+\nPlayResX: 320\nPlayResY: 120\n\n[V4+ Styles]\n"
+                           "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
+                           "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, "
+                           "Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
+                           f"Style: Default,{family},40,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,{-1 if is_bold else 0},"
+                           "0,0,0,100,100,0,0,1,0,0,5,10,10,10,1\n\n[Events]\n"
+                           "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+                           "Dialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,Hello Wg\n", encoding="utf-8")
+            vf = f"ass={escape_filter_path(str(ass))}:fontsdir={escape_filter_path(str(fonts_dir))}"
+            env = dict(os.environ, FONTCONFIG_FILE=str(conf)) if no_fonts else None
+            return subprocess.run(["ffmpeg", "-v", "debug", "-f", "lavfi", "-i", "color=black:320x120:d=0.04", "-vf", vf,
+                                   "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "gray", "-"],
+                                  env=env, capture_output=True, check=True)
+
+        # DejaVu Sans with its Microsoft-platform family, full and typographic names renumbered, so
+        # only its Macintosh records name the family (the name table's checksum recomputed)
+        data = bytearray(Path(regular).read_bytes())
+        for i in range(struct.unpack(">H", data[4:6])[0]):
+            rec = 12 + 16 * i
+            tag, _sum, off, length = struct.unpack(">4sIII", data[rec:rec + 16])
+            if tag == b"name":
+                for j in range(struct.unpack(">H", data[off + 2:off + 4])[0]):
+                    r = off + 6 + 12 * j
+                    pid, _enc, _lang, nid = struct.unpack(">4H", data[r:r + 8])
+                    if pid == 3 and nid in (1, 4, 16):
+                        struct.pack_into(">H", data, r + 6, 0x7F00 + nid)
+                table = bytes(data[off:off + length]) + b"\0" * (-length % 4)
+                struct.pack_into(">I", data, rec + 4, sum(struct.unpack(f">{len(table) // 4}I", table)) & 0xFFFFFFFF)
+        mac_dir = folder("mac_names")
+        (mac_dir / "DejaVuSans.ttf").write_bytes(bytes(data))
+        self.assertEqual(_sfnt_names(str(mac_dir / "DejaVuSans.ttf"), 0)[0], [], "fixture: no Microsoft family record")
+
+        cases = [  # (folder, asked, the file named, found)
+            (folder("nested", nested=[serif]), "DejaVu Serif", None, False),
+            (folder("truetype", mono_bold), "Liberation Mono", None, True),  # the family, but bold only
+            (folder("truetype_full", mono_bold), "Liberation Mono Bold", os.path.basename(mono_bold), True),
+            (folder("truetype_ps", mono_bold), "LiberationMono-Bold", None, False),
+            (mac_dir, "DejaVu Sans", "DejaVuSans.ttf", True),
+        ]
+        # a CFF face whose full name is neither its PostScript name nor a family, and a face with a
+        # typographic family (ID 16) that is not its family (ID 1), where this machine has them
+        listed = subprocess.run(["fc-list", "--format", "%{file}\t%{index}\t%{family}\t%{postscriptname}\t%{fontformat}\n"],
+                                capture_output=True, text=True).stdout.splitlines()
+        cff = typographic = None
+        for line in sorted(listed):
+            cells = line.split("\t")
+            if len(cells) < 5 or cells[1] != "0" or not cells[0].endswith((".otf", ".ttf")):
+                continue
+            names = _sfnt_names(cells[0], 0)
+            if not names or not names[0] or not names[1]:
+                continue
+            families = {n.lower() for n in names[0]}
+            if not cff and cells[4] == "CFF" and names[1][0].lower() not in families | {cells[3].lower()}:
+                cff = (cells[0], names[1][0], cells[3])
+            extra = [f for f in cells[2].split(",") if f.strip() and f.strip().lower() not in families]
+            if not typographic and extra:
+                typographic = (cells[0], extra[0].strip())
+        if cff:
+            cases += [(folder("cff_full", cff[0]), cff[1], None, False),
+                      (folder("cff_ps", cff[0]), cff[2], os.path.basename(cff[0]), True)]
+        if typographic:
+            cases.append((folder("typographic", typographic[0]), typographic[1], None, False))
+        for fonts_dir, asked, want, want_found in cases:
+            with self.subTest(fonts_dir=fonts_dir.name, font=asked):
+                file, found = fonts_dir_face(str(fonts_dir), asked)
+                self.assertEqual((os.path.basename(file) if file else None, found), (want, want_found))
+                self.assertEqual(max(burn(fonts_dir, asked).stdout) > 64, want_found, "libass matched what is reported")
+
+        # a face of the family in exactly the asked style is named, for both values of --bold, and
+        # it is the face libass says it selected (by PostScript name: the folder's own face is
+        # logged without a path; an installed copy that ties is the same family and style)
+        selected = re.compile(r"fontselect: \(.*?, (\d+), (\d+)\) -> .*, \d+, (\S+)\s*$", re.M)
+        both = folder("both", bold, regular)
+        for is_bold, want in ((False, regular), (True, bold)):
+            with self.subTest(bold=is_bold):
+                file, found = fonts_dir_face(str(both), "DejaVu Sans", bold=is_bold)
+                self.assertEqual((file, found), (str(both / os.path.basename(want)), True))
+                log = burn(both, "DejaVu Sans", is_bold, no_fonts=False).stderr.decode("utf-8", "replace")
+                picks = selected.findall(log)
+                self.assertTrue(picks, "libass logged no font selection")
+                psname = subprocess.run(["fc-scan", "--format", "%{postscriptname}", file], capture_output=True,
+                                        text=True).stdout
+                self.assertEqual((picks[0][0], picks[0][1], picks[0][2]), ("700" if is_bold else "400", "0", psname))
+        # the family only in another style: no file is named, and the burn says why
+        only_bold = folder("only_bold", bold)
+        self.assertEqual(fonts_dir_face(str(only_bold), "DejaVu Sans"), (None, True))
+        src = self.dir / "black.mp4"
+        if not src.exists():
+            sh("ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "color=black:s=320x180:r=25:d=1", "-c:v", "libx264",
+               "-pix_fmt", "yuv420p", src)
+        cues = base / "cues.txt"
+        cues.write_text("0-1 Hello there\n", encoding="utf-8")
+        for fonts_dir, name, want in ((both, "regular", str(both / os.path.basename(regular))), (only_bold, "other_style", None)):
+            with self.subTest(burn=name):
+                doc = json.loads(script("caption.py", src, "--text", cues, "--fonts-dir", fonts_dir, "--font", "DejaVu Sans",
+                                        "-o", base / f"{name}.mp4", "--json").stdout)
+                self.assertEqual(doc["status"], "completed", doc.get("error"))
+                used = doc["font_used"]
+                self.assertEqual((used["how"], used["file"], used["family"], used["substituted"]),
+                                 ("fonts_dir", want, "DejaVu Sans", False if want else None))  # null with no file (#663)
+                self.assertEqual(any("only in other styles" in n for n in doc.get("notes") or []), want is None, doc.get("notes"))
+
+
+
+class FontsDir545Tests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if _no_fontconfig() or not shutil.which("fc-scan") or platform.system() == "Windows":
+            raise unittest.SkipTest("needs fontconfig's fc-scan and fc-match")
+        cls.root = OUT / "fonts545"
+        cls.root.mkdir(parents=True, exist_ok=True)
+        cls.base = default_font_file("DejaVu Sans")
+        if not cls.base or "dejavu" not in os.path.basename(cls.base).lower():
+            raise unittest.SkipTest("needs DejaVu Sans")
+        for name in ("private", "bitmap", "competing", "empty"):
+            (cls.root / name).mkdir(exist_ok=True)
+        cls.face(cls.root / "private" / "private.ttf", 400, False)
+        cls.face(cls.root / "competing" / "semibold.ttf", 600, False)
+        cls.face(cls.root / "competing" / "italic.ttf", 700, True)
+        (cls.root / "bitmap" / "face.bdf").write_text("STARTFONT 2.1\nFONT -misc-TriageBitmap545-medium-r-normal--8-80-75-75-p-80-iso10646-1\nSIZE 8 75 75\nFONTBOUNDINGBOX 8 8 0 0\nSTARTPROPERTIES 13\nFONT_ASCENT 8\nFONT_DESCENT 0\nFAMILY_NAME \"Bitmap545\"\nWEIGHT_NAME \"Regular\"\nSLANT \"R\"\nPIXEL_SIZE 8\nPOINT_SIZE 80\nRESOLUTION_X 75\nRESOLUTION_Y 75\nSPACING \"P\"\nAVERAGE_WIDTH 80\nCHARSET_REGISTRY \"ISO10646\"\nCHARSET_ENCODING \"1\"\nENDPROPERTIES\nCHARS 1\nSTARTCHAR A\nENCODING 65\nSWIDTH 1000 0\nDWIDTH 8 0\nBBX 8 8 0 0\nBITMAP\n7E\n42\n42\n7E\n42\n42\n42\n00\nENDCHAR\nENDFONT\n", encoding="ascii")
+        cls.source = cls.root / "source.mp4"
+        sh("ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "color=black:s=320x180:r=25:d=1",
+           "-c:v", "libx264", "-pix_fmt", "yuv420p", cls.source)
+        cls.cues = cls.root / "cue.srt"
+        cls.cues.write_text("1\n00:00:00,000 --> 00:00:01,000\nAAA\n", encoding="utf-8")
+        for alias in (False, True):
+            conf = cls.root / f"fonts-{alias}.conf"
+            conf.write_text('<?xml version="1.0"?><!DOCTYPE fontconfig SYSTEM "fonts.dtd"><fontconfig>'
+                            f'<dir>{escape(str(Path(cls.base).parent))}</dir><cachedir>{escape(str(cls.root / "cache"))}</cachedir>'
+                            + ('<alias><family>Review545</family><prefer><family>Unique Sans</family></prefer></alias>' if alias else '')
+                            + '</fontconfig>', encoding="utf-8")
+
+    @classmethod
+    def face(cls, out, weight, italic):
+        data = bytearray(Path(cls.base).read_bytes().replace(b"DejaVu", b"Unique")
+                         .replace("DejaVu".encode("utf-16-be"), "Unique".encode("utf-16-be")))
+        for i in range(struct.unpack_from(">H", data, 4)[0]):
+            rec = 12 + i * 16
+            tag, _, off, length = struct.unpack_from(">4sIII", data, rec)
+            if tag == b"OS/2":
+                struct.pack_into(">H", data, off + 4, weight)
+                struct.pack_into(">H", data, off + 62, 33 if italic else (64 if weight == 400 else 0))
+            elif tag == b"head":
+                struct.pack_into(">H", data, off + 44, 3 if italic else 0)
+            elif tag == b"post":
+                struct.pack_into(">i", data, off + 4, -12 * 65536 if italic else 0)
+            table = bytes(data[off:off + length]) + b"\0" * (-length % 4)
+            struct.pack_into(">I", data, rec + 4, sum(struct.unpack(f">{len(table) // 4}I", table)) & 0xffffffff)
+        out.write_bytes(data)
+
+    def burn(self, folder, family, alias=False, bold=False, karaoke=False):
+        env = dict(os.environ, FONTCONFIG_FILE=str(self.root / f"fonts-{alias}.conf"))
+        out = self.root / f"{folder}-{alias}-{bold}-{karaoke}.mp4"
+        doc = json.loads(script("caption.py", self.source, "--srt", self.cues, "--fonts-dir", self.root / folder,
+                                "--font", family, "--overwrite", "-o", out, "--json",
+                                *(["--bold"] if bold else []), *(["--karaoke"] if karaoke else []), env=env).stdout)
+        cmd = shlex.split(doc["commands"][-1])
+        cmd[cmd.index("-loglevel") + 1] = "info"
+        log = sh(*cmd[:-1], "-frames:v", "1", "-f", "null", "-", env=env).stderr
+        return doc, "\n".join(l for l in log.splitlines() if "fontselect:" in l or "Using font provider " in l)
+
+    def test_alias_does_not_claim_the_installed_fallback(self):
+        for karaoke in (False, True):
+            doc, selected = self.burn("private", "Review545", alias=True, karaoke=karaoke)
+            if "Using font provider fontconfig" in selected:
+                self.assertIn("Unique", selected, "libass must actually select the private alias")
+            self.assertIsNone(doc["font_used"]["file"])
+            self.assertEqual(doc["font_used"]["how"], "fonts_dir")
+            self.assertTrue(any("alias" in n for n in doc.get("notes", [])))
+        doc, selected = self.burn("private", "Review545")
+        if "Using font provider fontconfig" in selected:
+            self.assertNotIn("Unique", selected)
+        self.assertIsNone(doc["font_used"]["file"])
+
+    def test_alias_reporting_does_not_require_a_fontconfig_provider(self):
+        doc = {"font_used": {"file": None, "how": "fonts_dir"}, "notes": ["alias: face not established"]}
+        for provider in ("coretext", "directwrite", None):
+            log = (f"Using font provider {provider}\n" if provider else "") + "fontselect: (Review545, 400, 0) -> Arial, 0, Arial"
+            with unittest.mock.patch.object(self, "burn", return_value=(doc, log)) as burn:
+                self.test_alias_does_not_claim_the_installed_fallback()
+                self.assertEqual(burn.call_count, 3)
+            for used in ({"file": "unmeasured.ttf", "how": "fonts_dir"}, {"file": None, "how": "resolved"}):
+                with unittest.mock.patch.object(self, "burn", return_value=(dict(doc, font_used=used), log)), self.assertRaises(AssertionError):
+                    self.test_alias_does_not_claim_the_installed_fallback()
+
+    def test_unknown_outline_does_not_check_installed_vietnamese_coverage(self):
+        from _common import fonts
+        face = str(self.root / "private" / "private.ttf")
+        for suffix in ("", "\t", "\tunknown"):
+            text = f"{face}\t0\tUnique Sans\tUniqueSans\tTrueType\t80\t0\tUnique Sans" + suffix + "\n"
+            with unittest.mock.patch.object(fonts.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, text)), \
+                 unittest.mock.patch.object(fonts, "_installed_face_coverage", return_value=False) as installed, \
+                 unittest.mock.patch.object(fonts, "warn") as warn:
+                fonts.script_font_for_text("đã ăn", font="Unique Sans", font_explicit=True, fonts_dir=str(self.root / "private"))
+                self.assertEqual(warn.call_args.args[1], "font_coverage_unverified")
+                installed.assert_not_called()
+
+    def test_bitmap_does_not_claim_an_unusable_face(self):
+        scan = subprocess.run(["fc-scan", "--format", "%{outline}", str(self.root / "bitmap" / "face.bdf")],
+                              capture_output=True, text=True, timeout=10).stdout
+        if scan != "False":
+            self.skipTest("this FreeType build cannot scan the bitmap fixture")
+        doc, selected = self.burn("bitmap", "Bitmap545")
+        self.assertTrue(selected)
+        self.assertNotIn("Bitmap545, 0,", selected)
+        self.assertIsNone(doc["font_used"]["file"])
+
+    def test_exact_competing_empty_and_unavailable_scan_controls(self):
+        doc, selected = self.burn("private", "Unique Sans")
+        self.assertIn("Unique", selected)
+        self.assertEqual(doc["font_used"]["file"], str(self.root / "private" / "private.ttf"))
+        styles = sh("fc-scan", "--format", "%{weight}:%{slant}\n", *sorted((self.root / "competing").glob("*.ttf"))).stdout
+        self.assertEqual(set(styles.splitlines()), {"180:0", "200:100"})
+        doc, selected = self.burn("competing", "Unique Sans", bold=True)
+        self.assertIn("Unique", selected)
+        self.assertIsNone(doc["font_used"]["file"])
+        doc, _ = self.burn("empty", "DejaVu Sans")
+        self.assertEqual((doc["font_used"]["file"], doc["font_used"]["how"]), (None, "fonts_dir"))
+        from _common import fonts
+        with unittest.mock.patch.object(fonts, "_safe_which", return_value=None):
+            self.assertEqual(fonts.fonts_dir_face(str(self.root / "private"), "Unique Sans"), (None, None))
+
+    def test_missing_or_unreadable_outline_never_claims_a_file(self):
+        from _common import fonts
+        face = str(self.root / "private" / "private.ttf")
+        for suffix in ("", "\t", "\tunknown", "\tFalse"):
+            text = f"{face}\t0\tUnique Sans\tUniqueSans\tTrueType\t80\t0\tUnique Sans" + suffix + "\n"
+            with unittest.mock.patch.object(fonts.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, text)):
+                self.assertEqual(fonts.fonts_dir_face(str(self.root / "private"), "Unique Sans"),
+                                 (None, False if suffix == "\tFalse" else None))
+
+class HdrRgbSourceTests(unittest.TestCase):
+    """#544: an RGB source that probes BT.2020 or HDR, re-encoded on the 10-bit line that keeps its colour."""
+
+    PATCHES = {"red": ((0xC0, 0x30, 0x28), (40, 30)), "green": ((0x30, 0xC0, 0x50), (120, 30)),
+               "blue": ((0x20, 0x30, 0xC0), (40, 90)), "grey": ((0x80, 0x80, 0x80), (120, 90))}
+    # Read back 8-bit through a lossy 10-bit encode. After the fix every patch is at most 2 off on
+    # FFmpeg 6.1.1 and at most 5 off on 7.1 (CI, Debian's build: all four patches a little dark, the
+    # grey 128 -> 126, on the default x265 line; 8.0.1 and 9.0.2 pass at 4). BT.601 pixels under the
+    # bt2020nc tag leave the grey alone and put the green patch 15 and the blue 11 off, so the
+    # largest error over the four patches separates the two with room on both sides. Why 7.1 reads
+    # darker was not run down (it cannot be run here); the pattern is a level, not a matrix.
+    TOLERANCE = 7
+
+    @classmethod
+    def setUpClass(cls):
+        if not shutil.which("ffmpeg"):
+            if os.environ.get("CI"):
+                raise AssertionError("ffmpeg not on PATH -- in CI this is a broken install step")
+            raise unittest.SkipTest("ffmpeg not on PATH")
+        encoders = __import__("_common").ffmpeg_encoders()
+        if not {"libx265", "ffv1"} <= set(encoders):
+            raise unittest.SkipTest("needs libx265 (the HDR line) and ffv1 (the RGB fixture)")
+        cls.dir = OUT / "hdr_rgb_source"
+        cls.dir.mkdir(parents=True, exist_ok=True)
+
+    def _source(self, name, tags):
+        """Four flat patches, gbrp10le FFV1 with BT.2020 primaries and `tags`; the patches are RGB
+        code values, so the file itself reads back exactly."""
+        path = self.dir / f"{name}.mkv"
+        if not path.exists():
+            cells = ";".join(f"color=c=0x{'%02X%02X%02X' % rgb}:s=80x60:r=25:d=1,format=gbrp[{k}]"
+                             for k, (rgb, _) in self.PATCHES.items())
+            # the tags are set on the frames as well as asked of the encoder: FFmpeg 7 and later write
+            # a stream's colour from its frames, and the encoder options alone left the file
+            # untagged there (8.0.1 in CI: the source did not probe as BT.2020)
+            asked = dict(zip(tags[::2], tags[1::2]))
+            frame_tags = (f"setparams=color_primaries=bt2020:color_trc={asked['-color_trc']}"
+                          f":colorspace={ {'rgb': 'gbr'}.get(asked['-colorspace'], asked['-colorspace']) }")
+            sh("ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i",
+               f"{cells};[red][green][blue][grey]xstack=inputs=4:layout=0_0|w0_0|0_h0|w0_h0,{frame_tags}",
+               "-f", "lavfi", "-i", "sine=f=440:d=1:sample_rate=48000", "-pix_fmt", "gbrp10le", "-c:v", "ffv1",
+               "-color_primaries", "bt2020", *tags, "-c:a", "pcm_s16le", "-shortest", path)
+        return path
+
+    def _assert_colours(self, video, matrix, what):
+        """Each patch's centre, decoded with the matrix the file's own tag names."""
+        vf = None if matrix is None else f"scale=in_color_matrix={matrix}:in_range=tv,format=rgb24"
+        read = {}
+        for patch, (want, (x, y)) in self.PATCHES.items():
+            got = frame_rgb(video, 0.4, x, y, vf=vf)
+            self.assertEqual(len(got), 3, f"{what}: a pixel was read")  # zip() of an empty read passes
+            read[patch] = (want, tuple(got), max(abs(g - w) for g, w in zip(got, want)))
+        # every patch is in the message: which way each is off tells a wrong matrix from a level shift
+        self.assertLessEqual(max(w for _, _, w in read.values()), self.TOLERANCE,
+                             f"{what}: " + "; ".join(f"{k} {want} came back {got}" for k, (want, got, _) in read.items()))
+
+    def test_an_hdr_or_bt2020_rgb_source_keeps_its_colours_on_the_hdr_line(self):
+        """The line tagged the source's matrix and left the conversion to FFmpeg: `gbr` (what FFV1,
+        PNG and qtrle carry) is no encoder option, so every re-encode failed inside ffmpeg, and with
+        no matrix tag the YUV was BT.601 under a bt2020nc tag (C03028 read 196/52/35 by the tag).
+        The conversion now names the matrix the line tags, in every tool that re-encodes through
+        that line; an RGB file already tagged bt2020nc, which FFmpeg 6.1 converted by its tag, is
+        unchanged."""
+        pq = ["-color_trc", "smpte2084"]
+        variants = {
+            # name: (encoder tags, the matrix probe() must read for the variant to be the one named)
+            "pq_gbr": (pq + ["-colorspace", "rgb"], "gbr"),
+            "pq_untagged": (pq + ["-colorspace", "unknown"], None),
+            "pq_bt2020nc": (pq + ["-colorspace", "bt2020nc"], "bt2020nc"),
+            "hlg_gbr": (["-color_trc", "arib-std-b67", "-colorspace", "rgb"], "gbr"),
+            "bt2020_sdr_gbr": (["-color_trc", "bt2020-10", "-colorspace", "rgb"], "gbr"),
+        }
+        vidstab = "vidstabdetect" in subprocess.run(["ffmpeg", "-hide_banner", "-filters"], capture_output=True, text=True).stdout
+        ran = 0
+        for name, (tags, matrix) in variants.items():
+            src = self._source(name, tags)
+            v = probe(str(src))["video"]
+            self.assertRegex(v["pix_fmt"], r"^gbr", "fixture: the source is RGB")
+            self.assertTrue(v["bt2020_or_hdr"], "fixture: the source probes BT.2020 or HDR")
+            try:
+                self._assert_colours(src, None, f"fixture {name}")
+            except AssertionError as exc:
+                if matrix != "bt2020nc":
+                    raise
+                # RGB mislabelled with a YUV matrix is read back through that matrix by FFmpeg 7.1
+                # (CI: C03028 read 197/53/37), so the variant that pins "already right, unchanged"
+                # on 6.1 cannot be made there; the others still run
+                with self.subTest(source=name):
+                    self.skipTest(f"this FFmpeg does not read the mislabelled fixture back as written: {exc}")
+                continue
+            if v.get("color_space") != matrix:
+                # the muxer or decoder of this FFmpeg did not keep the matrix tag as asked: the
+                # variant cannot be made here, and the others still run
+                with self.subTest(source=name):
+                    self.skipTest(f"this FFmpeg reads the fixture's matrix as {v.get('color_space')!r}, not {matrix!r}")
+                continue
+            lines = {
+                "crop": ("crop.py", [src, "--x", "0", "--y", "0", "--width", "160", "--height", "120"], ".mp4"),
+                "crop --codec prores": ("crop.py", [src, "--x", "0", "--y", "0", "--width", "160", "--height", "120", "--codec", "prores"], ".mov"),
+                "fit --fps": ("fit.py", [src, "--fps", "30"], ".mp4"),
+                "denoise": ("denoise.py", [src], ".mp4"),
+                "export youtube-hdr": ("export.py", [src, "--preset", "youtube-hdr"], ".mp4"),
+                "join": ("join.py", [src, src, "--transition", "none"], ".mp4"),
+            }
+            if vidstab:
+                lines["stabilize"] = ("stabilize.py", [src], ".mp4")
+            if name != "pq_gbr":  # the other variants take one single-source line and the join
+                lines = {k: lines[k] for k in ("crop", "join")}
+            for line, (tool, args, ext) in lines.items():
+                with self.subTest(source=name, line=line):
+                    out = self.dir / f"{name}_{re.sub(r'[^a-z0-9]+', '_', line)}{ext}"
+                    doc = json.loads(script(tool, *args, "-o", out, "--json").stdout)
+                    self.assertEqual(doc["status"], "completed", doc.get("error"))
+                    written = probe(str(out))["video"]
+                    self.assertEqual((written["color_space"], written["color_primaries"]), ("bt2020nc", "bt2020"))
+                    self.assertEqual(written["color_transfer"], v["color_transfer"])
+                    self.assertIn("10", written["pix_fmt"], "the line is 10-bit")
+                    self._assert_colours(out, "bt2020", f"{name} through {line}")
+                    ran += 1
+        self.assertGreater(ran, 0, "no variant of the fixture could be made on this FFmpeg")
+
+    def _pq_gbr(self):
+        src = self._source("pq_gbr", ["-color_trc", "smpte2084", "-colorspace", "rgb"])
+        v = probe(str(src))["video"]
+        self.assertRegex(v["pix_fmt"], r"^gbr", "fixture: the source is RGB")
+        self.assertTrue(v["bt2020_or_hdr"], "fixture: the source probes BT.2020 or HDR")
+        return src
+
+    def test_an_hdr_rgb_source_on_a_bt709_line_is_converted_with_the_bt709_matrix(self):
+        """#559: the youtube preset tags BT.709 and made an HDR RGB source's YUV with FFmpeg's BT.601
+        (the red patch C03028 read CE3E26 by the bt709 tag, 14 off): the matrix tag was a claim the
+        pixels did not meet. The primaries and transfer are still not converted (the preset warns)."""
+        if "libx264" not in __import__("_common").ffmpeg_encoders():
+            self.skipTest("needs libx264")
+        src = self._pq_gbr()
+        out = self.dir / "youtube.mp4"
+        doc = json.loads(script("export.py", src, "--preset", "youtube", "-o", out, "--json").stdout)
+        self.assertEqual(doc["status"], "completed", doc.get("error"))
+        w = probe(str(out))["video"]
+        # the stream and the container say the same: on FFmpeg 9 the colr box came from the frames and
+        # kept the source's bt2020/smpte2084 under a bt709 VUI until the frames were relabelled (#711)
+        self.assertEqual((w["color_space"], w["color_primaries"], w["color_transfer"]), ("bt709",) * 3)
+        # the 160x120 picture is centred in 1920x1080 by the preset: 9x, 240 columns of bar
+        read = {k: (want, tuple(frame_rgb(out, 0.4, 240 + x * 9, y * 9, vf="scale=in_color_matrix=bt709:in_range=tv,format=rgb24")))
+                for k, (want, (x, y)) in self.PATCHES.items()}
+        err = {k: max(abs(g - c) for g, c in zip(got, want)) if len(got) == 3 else 255 for k, (want, got) in read.items()}
+        self.assertLessEqual(max(err.values()), self.TOLERANCE, f"youtube: {read}")
+
+    def test_an_editing_master_of_an_hdr_rgb_source_keeps_its_tags_and_names_its_matrix(self):
+        """#559: prores (10-bit), dnxhr and the alpha master wrote no colour tag for an HDR RGB source (or
+        bt709 over BT.601 pixels, 8-bit DNxHR): they carry the source's primaries and transfer and the
+        bt2020nc matrix the picture was converted with, as a YUV source's frames always did."""
+        if "prores_ks" not in __import__("_common").ffmpeg_encoders():
+            self.skipTest("needs prores_ks")
+        src = self._pq_gbr()
+        # the 8-bit DNxHR master is 256x120 at least: the same picture at twice the size
+        big = self.dir / "pq_gbr_320.mkv"
+        sh("ffmpeg", "-y", "-v", "error", "-i", src, "-vf", "scale=320:240:flags=neighbor,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=gbr",
+           "-an", "-c:v", "ffv1", "-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "rgb", big)
+        alpha = self.dir / "pq_gbrap.mkv"  # the picture of the alpha master, half transparent
+        sh("ffmpeg", "-y", "-v", "error", "-i", src, "-vf", "format=rgba,colorchannelmixer=aa=0.5,format=gbrap10le,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=gbr",
+           "-an", "-c:v", "ffv1", "-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "rgb", alpha)
+        for preset, source in (("prores", src), ("dnxhr-hq", big), ("prores4444", alpha)):
+            with self.subTest(preset=preset):
+                out = self.dir / f"{preset}.mov"
+                doc = json.loads(script("export.py", source, "--preset", preset, "-o", out, "--json").stdout)
+                self.assertEqual(doc["status"], "completed", doc.get("error"))
+                w = probe(str(out))["video"]
+                self.assertEqual((w["color_space"], w["color_primaries"], w["color_transfer"]), ("bt2020nc", "bt2020", "smpte2084"))
+                if source != big:
+                    self._assert_colours(out, "bt2020", preset)
+
+class PlacementTests(unittest.TestCase):
+    """#547: caption, overlay and graphics report the box of what they drew, measured. Each case
+    reads the written file at the instant the layer is on screen and finds what changed against
+    the same instant of the source: the box the result gives has to be that box."""
+
+    W, H = 640, 360
+
+    @classmethod
+    def setUpClass(cls):
+        cls.dir = OUT / "placement547"
+        cls.dir.mkdir(parents=True, exist_ok=True)
+        q = ("ffmpeg", "-y", "-hide_banner", "-loglevel", "error")
+        cls.src = cls.dir / "base.mp4"
+        sh(*q, "-f", "lavfi", "-i", f"color=c=0x30406a:s={cls.W}x{cls.H}:r=25:d=4", "-f", "lavfi", "-i", "sine=d=4", "-shortest",
+           "-pix_fmt", "yuv420p", "-c:v", "libx264", "-c:a", "aac", cls.src)
+        cls.logo = cls.dir / "logo.png"
+        sh(*q, "-f", "lavfi", "-i", "color=c=red:s=100x60", "-frames:v", "1", cls.logo)
+
+    def gray(self, path, at):
+        return subprocess.run(["ffmpeg", "-v", "error", "-ss", str(at), "-i", str(path), "-frames:v", "1", "-vf", "format=gray",
+                               "-f", "rawvideo", "-"], capture_output=True, check=True).stdout
+
+    def changed_box(self, out, at, step=40):
+        """(x, y, w, h) of the pixels of `out` at `at` that differ from the source's by more than `step`."""
+        a, b, W = self.gray(self.src, at), self.gray(out, at), self.W
+        hit = [i for i in range(len(a)) if abs(a[i] - b[i]) > step]
+        xs, ys = [i % W for i in hit], [i // W for i in hit]
+        return min(xs), min(ys), max(xs) - min(xs) + 1, max(ys) - min(ys) + 1
+
+    def run_tool(self, tool, name, *args):
+        out = self.dir / name
+        doc = json.loads(script(tool, self.src, *args, "-o", out, "--json").stdout)
+        self.assertEqual(doc["status"], "completed", doc.get("error"))
+        return doc, out
+
+    def assertBox(self, doc, box, tol):
+        p = doc["placement"]
+        self.assertTrue(p["measured"], p)
+        self.assertEqual((p["frame_width"], p["frame_height"]), (self.W, self.H))
+        got = (p["x"], p["y"], p["width"], p["height"])
+        # the file's box is of the pixels that changed by more than a step; the measured one counts
+        # every pixel the layer touched (an antialiased edge, a faint outline)
+        self.assertTrue(all(abs(g - e) <= tol for g, e in zip(got, box)), (got, box))
+
+    def test_an_image_overlay_reports_the_rectangle_it_wrote(self):
+        doc, out = self.run_tool("overlay.py", "ov_logo.mp4", "--image", self.logo, "--position", "bottom-right", "--margin", "20")
+        self.assertBox(doc, self.changed_box(out, 2, 8), 0)
+        self.assertEqual(doc["placement"]["touches_edge"], [])
+        self.assertNotIn("rendered_placement", doc["unverified"])
+        # a margin of 0 puts the layer on the frame's edge, and the box says so
+        doc, out = self.run_tool("overlay.py", "ov_logo0.mp4", "--image", self.logo, "--position", "bottom-right", "--margin", "0")
+        self.assertBox(doc, self.changed_box(out, 2, 8), 0)
+        self.assertEqual(doc["placement"]["touches_edge"], ["right", "bottom"])
+
+    def test_a_timed_text_overlay_is_measured_while_it_is_on_screen(self):
+        doc, out = self.run_tool("overlay.py", "ov_text.mp4", "--text", "Hello world", "--position", "top-left",
+                                 "--start", "1", "--end", "3", "--fade", "0.5")
+        self.assertBox(doc, self.changed_box(out, 2, 8), 3)  # nothing is drawn at 0.5 s; the box is of the window
+        self.assertEqual(doc["unverified"], [])
+
+    def test_a_caption_reports_the_union_of_its_cues(self):
+        cues = self.dir / "cues.srt"
+        cues.write_text("1\n00:00:00,500 --> 00:00:01,500\nHi\n\n2\n00:00:02,000 --> 00:00:03,500\nA longer second line of words\n", encoding="utf-8")
+        doc, out = self.run_tool("caption.py", "cap_two.mp4", "--srt", cues)
+        first, second = self.changed_box(out, 1, 8), self.changed_box(out, 2.7, 8)
+        x0, y0 = min(first[0], second[0]), min(first[1], second[1])
+        x1, y1 = max(first[0] + first[2], second[0] + second[2]), max(first[1] + first[3], second[1] + second[3])
+        self.assertBox(doc, (x0, y0, x1 - x0, y1 - y0), 3)
+        self.assertEqual(doc["placement"]["samples"], 2)
+        self.assertEqual(doc["unverified"], ["legibility"], "what the words look like is still a look")
+
+    def test_a_caption_that_runs_off_the_frame_touches_its_edges(self):
+        ass = self.dir / "long.ass"
+        ass.write_text("[Script Info]\nScriptType: v4.00+\nPlayResX: 640\nPlayResY: 360\nWrapStyle: 2\n\n[V4+ Styles]\n"
+                       "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, "
+                       "Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, "
+                       "MarginR, MarginV, Encoding\nStyle: Default,DejaVu Sans,60,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,"
+                       "100,100,0,0,1,2,0,2,10,10,20,1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, "
+                       "MarginV, Effect, Text\nDialogue: 0,0:00:00.50,0:00:03.00,Default,,0,0,0,,This caption is much too long to fit on one line\n",
+                       encoding="utf-8")
+        doc, out = self.run_tool("caption.py", "cap_long.mp4", "--ass", ass)
+        self.assertBox(doc, self.changed_box(out, 1.5, 8), 3)
+        p = doc["placement"]
+        self.assertEqual((p["x"], p["width"]), (0, self.W))
+        self.assertEqual(p["touches_edge"], ["left", "right"])
+
+    def test_a_graphics_text_layer_reports_where_it_drew(self):
+        doc, out = self.run_tool("graphics.py", "gfx_bug.mp4", "--template", "bug", "--title", "LIVE NOW", "--position", "top-right")
+        self.assertBox(doc, self.changed_box(out, 2, 8), 3)
+        self.assertEqual(doc["unverified"], [])
+        # a template that moves is the union of four instants of its own span: the progress bar ends full width
+        doc, _ = self.run_tool("graphics.py", "gfx_progress.mp4", "--template", "progress")
+        p = doc["placement"]
+        self.assertEqual((p["x"], p["width"], p["samples"]), (0, self.W, 4))
+
+    def test_where_nothing_was_measured_the_property_stays_unverified(self):
+        sys.path.insert(0, str(SCRIPTS))
+        from _common.placement import measure_placement
+        p = measure_placement(["ffmpeg", "-i", "x", "-map", "0:v:0"], {}, {"width": 64, "height": 36}, [0.0])
+        self.assertEqual(p["measured"], False)
+        self.assertIn("reason", p)
+        # the soft-subtitle mode draws nothing: no box, and the table's property is still named
+        cues = self.dir / "mux.srt"
+        cues.write_text("1\n00:00:00,500 --> 00:00:01,500\nHi\n", encoding="utf-8")
+        doc, _ = self.run_tool("caption.py", "cap_mux.mkv", "--srt", cues, "--mode", "mux")
+        self.assertNotIn("placement", doc)
+        self.assertIn("rendered_placement", doc["unverified"])
+        dry = json.loads(script("overlay.py", self.src, "--text", "x", "--dry-run", "--json").stdout)
+        self.assertNotIn("placement", dry)
 
 
 if __name__ == "__main__":

@@ -5,10 +5,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { ChromeVisualBrowser, findChrome } from '../bin/visual-check.mjs';
+import { ChromeVisualBrowser, findChrome } from '../archify/bin/visual-check.mjs';
 import { createViewerClick } from './helpers/viewer-click.mjs';
 
-const skillRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const skillRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'archify');
 const chrome = process.env.ARCHIFY_CHROME ? findChrome() : null;
 
 test('Route Probe preserves directed paths, Journey and export contracts', {
@@ -123,7 +123,7 @@ test('Route Probe preserves directed paths, Journey and export contracts', {
     await run(`document.querySelector(${JSON.stringify(node('db'))}).focus()`); await key(' ', 'Space', 32);
     s = await snapshot('result'); assert.deepEqual(s.result.nodes, ['users', 'cdn', 'lb', 'api', 'db']); assert.equal(s.result.hops, 4);
     assert.equal(s.result.journey, -1); assert.equal(s.result.playing, false); assert.equal(s.focus, null);
-    assert.deepEqual(s.edges.map(e => [e.from, e.to]), [['users', 'cdn'], ['cdn', 'lb'], ['lb', 'api'], ['api', 'db']]);
+    assert.deepEqual(s.edges.map(e => [e.from, e.to]), [['users', 'cdn'], ['cdn', 'lb'], ['lb', 'api'], ['api', 'db'], ['users', 'cdn'], ['api', 'db']]);
     assert.equal(await run(`Archify.routeProbe.choose('cache')`), false);
     assert.equal(await run(`(()=>{const r=Archify.routeProbe.result();r.nodes.length=0;return Archify.routeProbe.result().nodes.length;})()`), 5);
     await load(); await run(`Archify.focus.set('api',{toggle:false});Archify.routeProbe.begin()`);
@@ -136,7 +136,15 @@ test('Route Probe preserves directed paths, Journey and export contracts', {
     // Route lets the panned key through; the existing Focus handler then consumes it.
     assert.deepEqual(filtered, { capture: { mode: 'source', prevented: false }, mode: null, unrelated: false, panned: true, focus: 'users' });
     await load('architecture', { suffix: '&embed=1#route=users~db' });
-    assert.equal(await run('Archify.routeProbe.begin()'), false); assert.equal((await snapshot('embed-hash')).active, null);
+    assert.equal(await run('Archify.routeProbe.begin()'), false);
+    const embeddedRoute = await snapshot('embed-hash');
+    assert.equal(embeddedRoute.active, null);
+    assert.equal(embeddedRoute.result, null);
+    await load('sequence', { suffix: '&embed=1#focus=web&reach=downstream' });
+    const embeddedFocus = await snapshot('embed-focus');
+    assert.equal(embeddedFocus.focus, 'web');
+    assert.equal(embeddedFocus.active, null);
+    assert.equal(embeddedFocus.hash, '#focus=web&reach=downstream');
   });
 
   await t.test('SVG graph fixtures preserve directed BFS order, parallel edges and strict export snapshots', async () => {
@@ -144,10 +152,14 @@ test('Route Probe preserves directed paths, Journey and export contracts', {
     // Isolate noncanonical graph inputs; original renderers remain unchanged.
     await run(`window.routeGraph=()=>{
       Archify.routeProbe.clear({preserveView:true});const svg=document.querySelector('.diagram-container > svg');
-      svg.innerHTML='<g data-edge-from="a" data-edge-to="b" data-edge-key="ab" data-edge-id="first" transform="translate(3 4)"><path id="author-path" d="M0 0 L10 10" class="author" style="opacity:.7" marker-end="url(#arrow)"/><line x1="0" y1="0" x2="5" y2="5"/></g><path data-edge-from="a" data-edge-to="b" data-edge-key="parallel" d="M2 2 L20 20"/><path data-edge-from="a" data-edge-to="c" data-edge-key="ac" d="M0 0 L10 10"/><polyline data-edge-from="b" data-edge-to="d" data-edge-key="bd" points="0,0 10,10"/><path data-edge-from="c" data-edge-to="d" data-edge-key="cd" d="M0 0 L10 10"/><path data-edge-from="b" data-edge-to="a" data-edge-key="cycle" d="M0 0 L10 10"/><path data-edge-from="a" data-edge-to="a" data-edge-key="loop" d="M0 0 L10 10"/><path data-edge-from="a" data-edge-to="missing" data-edge-key="dangling" d="M0 0 L10 10"/>'+['a','b','c','d','solo'].map((id,i)=>'<g data-node-id="'+id+'" data-node-label="'+id.toUpperCase()+'" data-node-kind="backend" transform="translate('+i*100+' 100)"><rect width="60" height="40"/></g>').join('');
+      svg.innerHTML='<g data-edge-from="a" data-edge-to="b" data-edge-key="ab" data-edge-id="first" transform="translate(3 4)"><path id="author-path" d="M0 0 L10 10" class="author" style="opacity:.7" marker-end="url(#arrow)"/><line x1="0" y1="0" x2="5" y2="5"/></g><g data-edge-from="a" data-edge-to="b" data-edge-key="ab" data-edge-id="first"><text x="5" y="5">ab label</text></g><path data-edge-from="a" data-edge-to="b" data-edge-key="parallel" d="M2 2 L20 20"/><path data-edge-from="a" data-edge-to="c" data-edge-key="ac" d="M0 0 L10 10"/><polyline data-edge-from="b" data-edge-to="d" data-edge-key="bd" points="0,0 10,10"/><path data-edge-from="c" data-edge-to="d" data-edge-key="cd" d="M0 0 L10 10"/><path data-edge-from="b" data-edge-to="a" data-edge-key="cycle" d="M0 0 L10 10"/><path data-edge-from="a" data-edge-to="a" data-edge-key="loop" d="M0 0 L10 10"/><path data-edge-from="a" data-edge-to="missing" data-edge-key="dangling" d="M0 0 L10 10"/>'+['a','b','c','d','solo'].map((id,i)=>'<g data-node-id="'+id+'" data-node-label="'+id.toUpperCase()+'" data-node-kind="backend" transform="translate('+i*100+' 100)"><rect width="60" height="40"/></g>').join('');
     }`);
     await run('routeGraph()'); await route('a', 'd');
-    let s = await snapshot('graph-order'); assert.deepEqual(s.result.nodes, ['a', 'b', 'd']); assert.deepEqual(s.edges.map(e => e.key), ['ab', 'bd']);
+    let s = await snapshot('graph-order'); assert.deepEqual(s.result.nodes, ['a', 'b', 'd']); assert.deepEqual(s.edges.map(e => e.key), ['ab', 'ab', 'bd']);
+    // A traced route's own label fragment shares its edge's key, so it must
+    // carry data-route-match and keep full opacity with its path.
+    const label = await run(`(()=>{const label=document.querySelector('svg [data-edge-key="ab"] text').closest('g');return {match:label.hasAttribute('data-route-match'),step:label.getAttribute('data-route-step'),opacity:getComputedStyle(label).opacity};})()`);
+    assert.deepEqual(label, { match: true, step: '0', opacity: '1' });
     const shape = await run(`(()=>{const overlay=document.querySelector('[data-route-probe-overlay]'),shapes=[...overlay.querySelectorAll('.route-probe-flow')];return {count:shapes.length,transform:overlay.firstElementChild.getAttribute('transform'),d:shapes[0].getAttribute('d'),points:shapes[2].getAttribute('points'),steps:shapes.map(n=>n.style.getPropertyValue('--route-step')),normalized:shapes.every(n=>n.getAttribute('pathLength')==='1'),stripped:!overlay.querySelector('[id],[marker-end],[data-edge-key]'),original:document.getElementById('author-path').getAttribute('d'),beforeNode:overlay.nextElementSibling.hasAttribute('data-node-id')};})()`);
     assert.deepEqual(shape, { count: 3, transform: 'translate(3 4)', d: 'M0 0 L10 10', points: '0,0 10,10', steps: ['0', '0', '1'], normalized: true, stripped: true, original: 'M0 0 L10 10', beforeNode: true });
     const valid = await run(`(()=>{const p=Archify.routeProbe,s=p.exportSnapshot();s.nodeIds.length=0;s.edges[0].key='mutated';s.source.label='mutated';return p.exportSnapshot();})()`);
@@ -177,12 +189,13 @@ test('Route Probe preserves directed paths, Journey and export contracts', {
   });
 
   await t.test('native Journey controls, finite playback, pause and layered Escape preserve path state', async () => {
-    await load('trace'); await route();
+    await load('trace'); await run(`Archify.motionGovernor.resume()`); await route();
     await run(`document.querySelector('[data-route-journey-index="0"]').focus()`); await key('ArrowLeft', 'ArrowLeft', 37);
     assert.equal(await run('document.activeElement.dataset.routeJourneyIndex'), '0');
+    assert.deepEqual(await run(`(()=>{const before=document.activeElement.dataset.routeJourneyIndex,event=new KeyboardEvent('keydown',{key:'End',bubbles:true,cancelable:true,metaKey:true});document.activeElement.dispatchEvent(event);return {prevented:event.defaultPrevented,focus:document.activeElement.dataset.routeJourneyIndex,before};})()`),{prevented:false,focus:'0',before:'0'});
     await key('End', 'End', 35); await key('ArrowRight', 'ArrowRight', 39); assert.equal(await run('document.activeElement.dataset.routeJourneyIndex'), '4');
     await key('Home', 'Home', 36); await key('ArrowRight', 'ArrowRight', 39); await key('Enter', 'Enter', 13);
-    let s = await snapshot('journey-position'); assert.equal(s.result.journey, 1); assert.deepEqual(s.currentEdges, [s.edges[0].key]);
+    let s = await snapshot('journey-position'); assert.equal(s.result.journey, 1); assert.deepEqual([...new Set(s.currentEdges)], [s.edges[0].key]);
     assert.deepEqual(s.journey.map(n=>n.state), ['past','current','future','future','future']); assert.equal(s.chips.filter(n=>n.tab===0).length, 1);
     await run(`routeWait(()=>!document.querySelector('.diagram-container').hasAttribute('data-camera-transaction'))`);
     await click('#route-journey-next'); assert.equal((await snapshot('journey-next')).result.journey, 2);
@@ -204,7 +217,7 @@ test('Route Probe preserves directed paths, Journey and export contracts', {
   });
 
   await t.test('controlled clocks preserve elapsed dwell, fresh steps, stale generations and pulse cleanup', async () => {
-    await load('trace'); await route();
+    await load('trace'); await run(`Archify.motionGovernor.resume()`); await route();
     const timing = await run(`routeClock(({jobs,last,advance,fire})=>{
       const p=Archify.routeProbe;const started=p.playJourney(),first=last(1100);advance(400);p.pauseJourney();const paused=p.result();p.playJourney();const resumed=jobs.at(-1).delay;fire(jobs.at(-1));const advanced=p.result();const fresh=jobs.at(-1).delay;
       p.clear({preserveView:true});const afterClear=p.result();fire(first);const stale=p.result();
@@ -225,7 +238,17 @@ test('Route Probe preserves directed paths, Journey and export contracts', {
     const fallback = await run(`routeClock(({last,fire})=>{Archify.routeProbe.selectJourneyIndex(1);const before=!!document.querySelector('[data-route-journey-overlay]');fire(last(860));return {before,after:!!document.querySelector('[data-route-journey-overlay]'),result:Archify.routeProbe.result()};})`);
     assert.equal(fallback.before, true); assert.equal(fallback.after, false); assert.equal(fallback.result.journey, 1);
     records.push({ scenario: 'pulse-fixture', pulses, fallback });
-    await run('Archify.routeProbe.selectJourneyIndex(2)');
+    await run(`
+      routeEnds.length = 0;
+      // Hold cleanup timers while checking the independent, real animationend path.
+      // The fallback and stale callbacks are exercised above with the same clock.
+      routeClock(() => {
+        Archify.routeProbe.selectJourneyIndex(2);
+        // A busy first frame must not make this assertion race the 860ms fallback.
+        const until = performance.now() + 350;
+        while (performance.now() < until) {}
+      });
+    `);
     await run(`routeWait(()=>routeEnds.some(e=>e.trusted&&e.name==='archify-route-journey-flow'))`);
     await run(`routeWait(()=>!document.querySelector('[data-route-journey-overlay]'))`);
     assert.equal((await snapshot('real-animation-complete')).result.journey, 2);
@@ -249,7 +272,7 @@ test('Route Probe preserves directed paths, Journey and export contracts', {
     for (const [name, action] of [
       ['focus', `Archify.focus.set('api',{toggle:false})`], ['lens', `Archify.semanticLens.select('backend')`],
     ]) {
-      await load('trace'); await route(); await run('Archify.routeProbe.playJourney()'); await run(action);
+      await load('trace'); await run(`Archify.motionGovernor.resume()`); await route(); await run('Archify.routeProbe.playJourney()'); await run(action);
       const s = await snapshot(name + '-takeover'); assert.equal(s.active, null); assert.equal(s.overlays, 0); assert.equal(s.pulses, 0);
     }
     for (const [name, action] of [
@@ -257,12 +280,13 @@ test('Route Probe preserves directed paths, Journey and export contracts', {
       ['print-fixture', `dispatchEvent(new Event('beforeprint'))`],
       ['hidden-fixture', `Object.defineProperty(document,'hidden',{configurable:true,value:true});document.dispatchEvent(new Event('visibilitychange'))`],
     ]) {
-      await load('trace'); await route(); await run('Archify.routeProbe.playJourney()'); await run(action);
+      await load('trace'); await run(`Archify.motionGovernor.resume()`); await route(); await run('Archify.routeProbe.playJourney()'); await run(action);
       const s = await snapshot(name + '-pause'); assert.equal(s.active, 'result'); assert.equal(s.result.playing, false); assert.equal(s.result.journey, 0);
       if (name === 'hidden-fixture') { await run(`delete document.hidden;document.dispatchEvent(new Event('visibilitychange'))`); assert.equal(await run('Archify.routeProbe.isJourneyPlaying()'), false); }
       if (name === 'still') { await run('Archify.motionGovernor.resume()'); assert.equal(await run('Archify.routeProbe.isJourneyPlaying()'), false); }
     }
-    await load(); await route(); assert.equal(await run('Archify.routeProbe.playJourney()'), false);
+    await load(); await run(`Archify.motionGovernor.resume()`); await route(); assert.equal(await run('Archify.routeProbe.playJourney()'), true);
+    await run('Archify.routeProbe.pauseJourney()');
     await run('Archify.view.zoomIn()'); const view = await run('Archify.view.state()');
     assert.equal(await run('Archify.routeProbe.clear({preserveView:true,updateUrl:false})===undefined'), true);
     assert.deepEqual(await run('Archify.view.state()'), view); assert.equal((await snapshot('clear-preserved')).hash, '#route=users~db');

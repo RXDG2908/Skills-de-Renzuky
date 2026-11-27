@@ -10,13 +10,12 @@
     "dev": "next dev --turbopack --hostname localhost",
     "build": "next build",
     "start": "next start --hostname localhost",
-    "setup": "tsx --env-file-if-exists=.env setup/create-agent.ts",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
     "test": "node --import tsx --test lib/managed-agents/reducer.test.ts"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^0.113.0",
+    "@anthropic-ai/sdk": "^1.0.0",
     "@assistant-ui/react": "^0.14.27",
     "@assistant-ui/react-markdown": "^0.14.6",
     "assistant-stream": "^0.3.26",

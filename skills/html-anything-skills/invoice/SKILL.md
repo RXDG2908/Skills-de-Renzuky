@@ -1,23 +1,48 @@
 ---
 name: invoice
-zh_name: "可打印发票"
-en_name: "Printable Invoice"
-emoji: "🧾"
-description: "标准发票: 寄件/收件 + 明细 + 税 + 总额 + 付款指引"
-category: finance
-scenario: finance
-aspect_hint: "A4"
-recommended: 13
-tags: ["invoice", "bill", "发票"]
+description: |
+  A printable invoice page — sender + recipient block, line items table,
+  tax breakdown, totals, and payment instructions. Use when the brief
+  mentions "invoice", "bill", "billing statement", or "发票".
+triggers:
+  - "invoice"
+  - "bill"
+  - "billing statement"
+  - "发票"
+  - "账单"
+od:
+  mode: prototype
+  platform: desktop
+  scenario: finance
+  preview:
+    type: html
+    entry: index.html
+  design_system:
+    requires: true
+    sections: [color, typography, layout, components]
+  example_prompt: "Create an invoice from a freelance design studio billing a client for a brand identity project — three line items, 10% retainer, 9% sales tax."
 ---
 
-【模板: 可打印发票】
-【意图】A4 可打印的发票单页。
-【布局】
-- Header: 发票号 / 日期 / 截止日
-- From / Bill to 两块
-- Line items table (描述 / 数量 / 单价 / 金额)
-- Tax breakdown + Totals (右对齐)
-- Payment instructions 区
-【设计细节】
-- @media print 样式; 颜色对比保留
+# Invoice Skill
+
+Produce a single-page printable invoice.
+
+## Workflow
+
+1. Read DESIGN.md.
+2. Layout:
+   - Top band: studio brand on the left, "INVOICE" + number + date + due date on the right.
+   - Two columns: From (sender) / Bill to (recipient) with addresses.
+   - Project ref + payment-terms strip.
+   - Line items table: description / qty / unit / amount.
+   - Right-aligned totals block: subtotal, retainer, tax, total due.
+   - Payment instructions (bank, wire, ACH).
+   - Thank-you note + signature line.
+3. Print stylesheet @media print to remove backgrounds.
+
+## Output contract
+
+```
+<artifact identifier="invoice-name" type="text/html" title="Invoice">
+<!doctype html>...</artifact>
+```

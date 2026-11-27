@@ -10,9 +10,11 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import heapq
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -314,6 +316,31 @@ def _source_paths(
         # Representing both sides of a file/directory replacement in one
         # synthetic tree is ambiguous; conservatively require a new search.
         return names
+    for value in names:
+        path = Path(value)
+        if path.is_absolute() or not path.parts or ".." in path.parts:
+            raise PriorWorkError("Unsafe source-relative Git path")
+    # A simple final component gives a necessary (not sufficient) condition.
+    # Avoid materializing ignored output files that cannot match any include;
+    # ripgrep still decides directory/glob semantics for every retained name.
+    if source["includes"]:
+        suffixes = []
+        basenames = {".gitignore", ".ignore", ".rgignore"}
+        for pattern in source["includes"]:
+            final = pattern.rsplit("/", 1)[-1]
+            if pattern.startswith("!") or "\\" in pattern:
+                break
+            if re.fullmatch(r"\*\.[A-Za-z0-9]+", final):
+                suffixes.append(final[1:])
+            elif re.fullmatch(r"[A-Za-z0-9_.-]+", final):
+                basenames.add(final)
+            else:
+                break
+        else:
+            names = [name for name in names
+                     if Path(name).name in basenames or name.endswith(tuple(suffixes))]
+            if not names:
+                return []
     with tempfile.TemporaryDirectory(prefix="prior-work-paths-") as directory:
         # rg globs containing '/' are relative to the invocation directory,
         # even when the searched root is absolute. Preserve that relationship.
@@ -324,12 +351,10 @@ def _source_paths(
         cwd.mkdir(parents=True, exist_ok=True)
         for value in names:
             path = Path(value)
-            if path.is_absolute() or not path.parts or ".." in path.parts:
-                raise PriorWorkError("Unsafe source-relative Git path")
             target = root / path
             target.parent.mkdir(parents=True, exist_ok=True)
             target.touch()
-        command = ["rg", "--files", "--hidden", "--no-ignore", "--null"]
+        command = ["rg", "--no-config", "--no-follow", "--files", "--hidden", "--no-ignore", "--null"]
         for pattern in source["includes"]:
             command.extend(["--glob", pattern])
         for pattern in source["excludes"]:
@@ -381,9 +406,15 @@ def _source_git_read(repo: Path, *args: str) -> bytes:
             timeout=10, check=False,
         )
     except (OSError, subprocess.TimeoutExpired) as error:
-        raise PriorWorkError("Could not verify the retrieval source's Git state") from error
+        raise PriorWorkError(
+            "Could not verify the retrieval source's Git state; restore Git access "
+            "and retry the same command with the existing run (if any)"
+        ) from error
     if result.returncode:
-        raise PriorWorkError("Could not verify the retrieval source's Git state")
+        raise PriorWorkError(
+            "Could not verify the retrieval source's Git state; restore Git access "
+            "and retry the same command with the existing run (if any)"
+        )
     return result.stdout
 
 
@@ -403,7 +434,7 @@ def _source_git_changes(repo: Path, relative: str, *revisions: str) -> tuple[lis
 
 
 def _source_git_state(
-    source: dict[str, Any], search_cwd: str | None = None
+    source: dict[str, Any], search_cwd: str | None = None, *, require_head: bool = False
 ) -> dict[str, Any] | None:
     root = Path(source["root"])
     repo = _git_root(root / ".prior-work-scope")
@@ -411,6 +442,11 @@ def _source_git_state(
         return None
     head = _git_head(repo)
     if not head:
+        if require_head:
+            raise PriorWorkError(
+                "Could not read the retrieval source's Git revision; restore Git access "
+                "and retry the same command with the existing run"
+            )
         return None
     relative = root.relative_to(repo).as_posix()
     # --no-renames keeps deletion and addition paths independent. Untracked
@@ -452,7 +488,7 @@ def _verify_source_scope(source: dict[str, Any], recorded: Any) -> dict[str, Any
     search_cwd = recorded.get("search_cwd")
     if not isinstance(search_cwd, str) or not search_cwd or not Path(search_cwd).is_absolute():
         raise PriorWorkError("Retrieval invocation context is missing; retrieve again")
-    current = _source_git_state(source, search_cwd)
+    current = _source_git_state(source, search_cwd, require_head=True)
     if not current:
         raise PriorWorkError("Source scope Git evidence is unavailable; retrieve again")
     for key in ("git_root", "root_relative"):
@@ -519,6 +555,11 @@ def _filesystem_candidates(
     maximum = source["max_results"]
     command = [
         rg,
+        "--no-config",
+        # Adapters already run in parallel; do not multiply their worker budget.
+        "--threads",
+        "1",
+        "--no-follow",
         "--json",
         "--fixed-strings",
         "--ignore-case",
@@ -609,7 +650,7 @@ def _filesystem_candidates(
         entries_by_path.setdefault(candidate_path, []).append(entry)
     path_output = ""
     if path_search_terms:
-        files_command = [rg, "--files", "--no-messages"]
+        files_command = [rg, "--no-config", "--threads", "1", "--no-follow", "--files", "--no-messages"]
         for pattern in source["includes"]:
             files_command.extend(["--glob", pattern])
         for pattern in source["excludes"]:
@@ -678,7 +719,11 @@ def _filesystem_candidates(
             source["id"], f"{entry['path']}:{entry['line']}"
         )
         rows.append(entry)
-    rows.sort(
+    # Inspect every candidate before selecting: max_results limits output, not
+    # coverage. nsmallest preserves sorted(... )[:maximum] including stable ties.
+    limited = heapq.nsmallest(
+        maximum,
+        rows,
         key=lambda item: (
             AUTHORITY_ORDER[item["authority"]],
             -len(item["matched_terms"]),
@@ -686,7 +731,6 @@ def _filesystem_candidates(
             item["line"],
         )
     )
-    limited = rows[:maximum]
     git_cache: dict[Path, str | None] = {}
     if source_state is not None:
         _verify_source_scope(source, source_state)
@@ -874,6 +918,7 @@ def retrieve(
     terms: Sequence[str],
     session_id: str,
     required_sources: Sequence[str] = (),
+    filesystem_scopes: Sequence[str] = (),
 ) -> dict[str, Any]:
     retrieval_started = time.perf_counter()
     if not session_id:
@@ -901,6 +946,20 @@ def retrieve(
         raise PriorWorkError(
             f"Unknown --require-source IDs: {sorted(unknown_required)}"
         )
+    # A source inventory is not task authorization. Resolve these bounds before
+    # any adapter, including Git scope/freshness discovery, can touch a source.
+    search_scopes = []
+    for value in filesystem_scopes:
+        if not isinstance(value, str) or not value.strip():
+            raise PriorWorkError("--filesystem-scope must be a non-empty project path")
+        scope = _absolute_path(value, "--filesystem-scope")
+        home = Path.home().resolve()
+        if scope == home or scope in home.parents:
+            raise PriorWorkError("--filesystem-scope cannot be home or a filesystem ancestor")
+        if not scope.is_dir():
+            raise PriorWorkError(f"--filesystem-scope directory is unavailable: {scope}")
+        if scope not in search_scopes:
+            search_scopes.append(scope)
     current_requirement = load_requirement(manifest, session_id)
     if current_requirement is None or not current_requirement.get("required"):
         current_requirement = mark_requirement(
@@ -914,8 +973,24 @@ def retrieve(
     candidates = []
     implementation_carriers = {"code", "skills"}
     automatic_specs = []
+    scope_gaps = {}
     for source in manifest["sources"]:
         if source["mode"] == "manual":
+            continue
+        if source["mode"] == "filesystem" and not any(
+            Path(source["root"]).is_relative_to(scope) for scope in search_scopes
+        ):
+            scope_gaps[source["id"]] = {
+                "status": "manual_required",
+                "error": "filesystem_scope_mismatch" if search_scopes else "filesystem_scope_required",
+                "route": "task-scoped filesystem search or existing index",
+                "instruction": (
+                    "Do not scan this source. Bind a concrete project directory authorized "
+                    "for this task with --filesystem-scope; a parent collection root is "
+                    "not covered by a child project. Use a scoped source or index and "
+                    "record the remaining coverage gap. required=true does not widen scope."
+                ),
+            }
             continue
         if source["carrier"] in implementation_carriers:
             automatic_specs.append(
@@ -961,6 +1036,9 @@ def retrieve(
                 "route": source["route"],
                 "instruction": source.get("instruction", ""),
             }
+        elif source["id"] in scope_gaps:
+            found = []
+            detail = scope_gaps[source["id"]]
         else:
             found, detail = automatic_results[source["id"]]
             candidates.extend(found)
@@ -1000,6 +1078,7 @@ def retrieve(
         "implementation_query": query,
         "query": query,
         "terms": cleaned_terms,
+        "filesystem_scopes": [str(scope) for scope in search_scopes],
         "created_at": utc_now(),
         "elapsed_ms": round((time.perf_counter() - retrieval_started) * 1000, 1),
         "manifest_path": manifest["manifest_path"],
@@ -1175,6 +1254,8 @@ def set_prompt_scope(
     manifest: dict[str, Any], session_id: str, *, active: bool,
     expected_requirement: dict[str, Any] | None = None,
     reclassification: dict[str, Any] | None = None,
+    status_only_stop: bool | None = None,
+    status_only_prompt_id: str | None = None,
 ) -> None:
     """Change enforcement scope without invalidating the retrieval receipt."""
     requirement = load_requirement(manifest, session_id)
@@ -1183,6 +1264,9 @@ def set_prompt_scope(
     if requirement is None:
         return
     requirement["active_for_prompt"] = active
+    if status_only_stop is not None:
+        requirement["status_only_stop"] = status_only_stop
+        requirement["status_only_prompt_id"] = status_only_prompt_id
     if reclassification is not None:
         requirement["scope_reclassification"] = reclassification
     _atomic_json(requirement_path(manifest, session_id), requirement)
@@ -1236,24 +1320,6 @@ def complete(
     unknown = (set(reuse) | set(adapt) | set(reject)) - set(candidates)
     if unknown:
         raise PriorWorkError(f"Unknown candidate IDs: {sorted(unknown)}")
-    # Rebinding preserves required coverage and sources with an actual decision.
-    # Unused optional source maintenance cannot invalidate required evidence.
-    decision_sources = {candidates[key]["source_id"] for key in set(reuse) | set(adapt) | set(reject)}
-    verified_scopes = {}
-    scope_checks = []
-    for row in run.get("coverage", []):
-        if not row.get("required") and row["source_id"] not in decision_sources:
-            continue
-        if "source_scope" not in row or row["source_scope"] == "legacy":
-            continue  # Legacy and non-Git/command coverage keep their contract.
-        if row["source_scope"] != "git":
-            raise PriorWorkError("Retrieval source scope contract is invalid; retrieve again")
-        source = next((s for s in manifest["sources"] if s["id"] == row["source_id"]), None)
-        if not source or row.get("source_sha256") != _source_hash(source):
-            raise PriorWorkError("Retrieval source definition changed after retrieval; retrieve again")
-        recorded = row.get("source_git_state")
-        verified_scopes[(source["id"], _source_hash({"state": recorded}))] = _verify_source_scope(source, recorded)
-        scope_checks.append((source, recorded))
     adopted = set(reuse) | set(adapt)
     if not adopted:
         if not no_reuse_reason or len(no_reuse_reason.strip()) < 20:
@@ -1287,6 +1353,25 @@ def complete(
         raise PriorWorkError(
             f"Required carriers are unresolved: {sorted(unresolved_required)}"
         )
+    # Reject known coverage gaps before any expensive freshness probes.
+    # Rebinding preserves required coverage and sources with an actual decision.
+    # Unused optional source maintenance cannot invalidate required evidence.
+    decision_sources = {candidates[key]["source_id"] for key in set(reuse) | set(adapt) | set(reject)}
+    verified_scopes = {}
+    scope_checks = []
+    for row in run.get("coverage", []):
+        if not row.get("required") and row["source_id"] not in decision_sources:
+            continue
+        if "source_scope" not in row or row["source_scope"] == "legacy":
+            continue  # Legacy and non-Git/command coverage keep their contract.
+        if row["source_scope"] != "git":
+            raise PriorWorkError("Retrieval source scope contract is invalid; retrieve again")
+        source = next((s for s in manifest["sources"] if s["id"] == row["source_id"]), None)
+        if not source or row.get("source_sha256") != _source_hash(source):
+            raise PriorWorkError("Retrieval source definition changed after retrieval; retrieve again")
+        recorded = row.get("source_git_state")
+        verified_scopes[(source["id"], _source_hash({"state": recorded}))] = _verify_source_scope(source, recorded)
+        scope_checks.append((source, recorded))
     decisions = []
     for decision, mapping in (("reuse", reuse), ("adapt", adapt), ("reject", reject)):
         for candidate_id, reason in mapping.items():
@@ -1673,6 +1758,11 @@ def build_parser() -> argparse.ArgumentParser:
     retrieve_parser.add_argument("--query", required=True)
     retrieve_parser.add_argument("--term", action="append", default=[])
     retrieve_parser.add_argument("--require-source", action="append", default=[])
+    retrieve_parser.add_argument(
+        "--filesystem-scope", action="append", default=[], metavar="PROJECT_DIR",
+        help="Task-authorized project directory; repeat for explicit additional projects. "
+             "Filesystem sources outside these bounds are not scanned.",
+    )
     retrieve_parser.add_argument("--session-id", default=os.environ.get("CODEX_SESSION_ID"))
     retrieve_parser.add_argument("--json", action="store_true")
 
@@ -1812,6 +1902,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 args.term,
                 args.session_id,
                 args.require_source,
+                args.filesystem_scope,
             )
         elif args.command == "complete":
             payload = complete(

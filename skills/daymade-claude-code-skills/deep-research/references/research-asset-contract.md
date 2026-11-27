@@ -62,8 +62,13 @@ question and relevant prior originals before dispatch. Read the existing claims,
 project state to separate supported conclusions, resolved questions, corrections, remaining
 unknowns and the evidence or user correction that would reopen a closed question. Carry this
 context into the exact follow-up prompt, with its source locators and dates. Use the existing
-study records or owning project state; do not create a second cumulative ledger or change
-the asset schema to satisfy this instruction.
+study records or owning project state; do not create a second cumulative ledger.
+For a new dispatch, record its source/claim classifications and question status in the optional
+`study.json.continuation` contract under the [continuation dispatch check](provider-run-contract.md#continuation-dispatch-check).
+This is a contract for this dispatch, not a new cumulative knowledge store. Use `prepare` to put
+the deterministically rendered facts, corrections and unknowns into each actual lane prompt;
+paths and hashes alone do not transfer the prior conclusions. Classifications excluded with
+a reason stay in the study and are omitted from the receiver's prompt.
 
 Do not repeat a resolved search without new evidence, a freshness need or a user correction
 that could change its answer. Preserve unresolved claims as unknown; one neighboring question
@@ -79,6 +84,10 @@ say which questions were checked and which were not; do not repeat the entire ba
 as if it were a new finding. One-off research retains the requested report format and does not
 need a cumulative-state artifact.
 
+Before dispatch, the lead agent compares the question, selected originals, claim
+classifications and actual prompt: are relevant prior findings carried, exclusions justified,
+corrections supported, and only unknown or legitimately reopened questions being researched?
+The structural check can verify those recorded bytes, not whether the selection is semantically complete.
 Before closing the follow-up, the lead agent compares its prompt and result with the prior
 originals: were applicable corrections carried forward, were resolved and unknown questions
 kept distinct, and is every claimed change supported? The local scripts check file and record
@@ -88,12 +97,18 @@ consistency; they do not establish this semantic continuity or a reduction in th
 
 For a public or authorized original that can be retained, pass its actual downloaded file to `source`. The command copies bytes to `sources/originals/`, hashes the copy and appends a source event. It never promotes a model report to an original source. When an original cannot be retained, use `--no-snapshot-reason` and preserve the stable URL, date and exact locator. A rejected or unavailable source requires a reason.
 
+When the retained bytes are a tool-returned excerpt, identify them as an excerpt and check that they actually contain the decisive passage and its surrounding scope. A URL, locator or matching file hash does not establish that passage coverage. If the response was clipped, retain a further source capture containing the missing passage and record the new source event before relying on it; preserve the earlier capture.
+
 ```bash
 python3 <skill>/scripts/research_assets.py source <study-dir> --url '<actual-source-url>' --title '<title>' --status approved --source-type official --accessibility public --family '<filing-or-dataset-id>' --published-at YYYY-MM-DD --locator '<page/section/table>' --lane-id <lane-id> --file <downloaded-original>
 python3 <skill>/scripts/research_assets.py source <study-dir> --title '<local-original-title>' --status approved --source-type other --accessibility exclusive-user-provided --family '<document-family>' --locator '<page/section>' --lane-id <lane-id> --file <local-original>
 python3 <skill>/scripts/research_assets.py claim <study-dir> --claim-id C1 --text '<precise claim>' --status supported --source-id <source-id-from-source-command> --locator '<page/section/table>' --boundary '<what this source does not establish>'
 python3 <skill>/scripts/research_assets.py harvest <study-dir>
 ```
+
+`source --published-at` accepts a known date in `YYYY-MM-DD` format. Omit the flag when the publication date is unknown; do not pass `undated`, an empty placeholder or the capture date as a substitute. The source event records capture time separately.
+
+`claim` appends a new claim with a unique `C`-prefixed numeric ID; it is not an update command. Inspect existing `claims.jsonl` before selecting an ID. A duplicate ID is rejected without appending a claim. For a corrected finding, append a new claim describing its relationship to the earlier claim and update the report's claim IDs and source links; keep the earlier record available.
 
 `harvest` records URLs in collected Markdown, text and JSON exports; for HTML, it reads citation anchors and visible text while ignoring script, style and asset attributes such as favicons. Every added URL remains an unverified candidate. For a ZIP or other binary export, preserve the original and separately extract its source list or text report into `sources/`; inspect and record every cited source before synthesis. The tool cannot infer source truth from a ZIP, a model citation or a URL.
 

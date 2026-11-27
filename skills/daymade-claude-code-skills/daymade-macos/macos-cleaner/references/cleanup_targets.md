@@ -201,12 +201,21 @@ Before classifying a uv target, distinguish its role from its directory name:
 |---|---|---|
 | Downloaded/built package archives | Resolve the configured cache and exact package names; check current references and restoration inputs | A later install may download or build again; shared extents/hard links can limit physical release |
 | Cache-managed execution environments | Inspect the actual launcher, environment configuration and active consumers | A running or later invocation may depend on the cached environment; preserve active or unresolved references |
+| Service-private uv cache | Resolve the owning service's non-default `UV_CACHE_DIR`, plist/installer and active `.lock` holder | This is service runtime state, not global-cache garbage; retire it only through that service's lifecycle |
+| Per-invocation uv temporary cache | Resolve the exact `uv run --no-cache` process and its `DARWIN_USER_TEMP_DIR/.tmp*` child | Normal exit removes it; `SIGKILL`, panic or power loss can leave an owned stale directory. Remove only the exact directory after proving its owner is gone and obtaining the required cleanup authorization |
 | Project/service persistent virtual environment | Resolve its Python, base interpreter, lockfile and owning installer | This is a runtime, even when reproducible; retire it through its project/service lifecycle, not a cache cleanup |
 
 Treat internal bucket names and suffixes as installed-version details. Do not
 infer abandonment from a name, age, bucket version or cache-to-project count.
 Keep missing reference evidence `unknown`; a cache's total allocation is not a
 garbage estimate. Never manually delete an internal cache subset.
+
+Do not broad-delete `DARWIN_USER_TEMP_DIR` or every `.tmp*` directory to clean
+uv leftovers. Many tools create same-shaped directories, and a live uv process
+can still hold one. Resolve the exact directory from the target process's open
+file descriptors, prove that process is gone, and keep the removal bounded to
+that path. A service-private `UV_CACHE_DIR` is expected to persist across
+restarts and may stay small and stable; that is not evidence of abandonment.
 
 For an approved finite package list, check `uv --version`, `uv cache clean --help`
 and relevant known issues for that installed release before selecting the command.
@@ -233,7 +242,7 @@ argument. Compare every supplied name with the approved list before execution.
 Use the current [uv cache documentation](https://docs.astral.sh/uv/concepts/cache/)
 for bucket versioning, supported cleanup, cache locks and `UV_LOCK_TIMEOUT`.
 
-**Measured phantom calibration (2026-10-21, same disk, three probes):** `du` nominal 123 G on the uv cache produced only ~38 GiB of physical release on `df` — a >3x nominal overstatement. `find -links +1` between project venvs and the cache returned 0 and archive-v0 samples all had nlink=1, yet the clonefile/CoW shared extents were invisible at the stat/links layer: blocks still referenced by venvs were not released by the clean. A 108 G full-clonefile snapshot that same day reported du=108 G and released ≈0 on deletion. Consequences: (a) ranking emergency targets by nominal `du` can select a physically near-zero clonefile snapshot as the top target while skipping real bytes — this happened three times in one day; (b) every expected-release entry for this cache stays `unknown` until a `df` readback; (c) uv ≥ 0.12.17 offers `uv cache clean --preview-features cache-physical-space` whose hardlink/CoW-corrected estimate can be cross-checked against the `df` delta. The generic mechanism table lives in SKILL.md safety rule 11; this entry is the uv-specific measured anchor.
+**Recorded calibration windows (2026-10-21, same disk):** a 123 G uv cache path account accompanied ~38 GiB of reported net `df` recovery; a 108 G clonefile snapshot accompanied little reported net recovery. Preserve those observations without treating either mixed window as the batch's exclusive physical release or proof that its target was wrong. A hard-link probe returned no matches and sampled archive-v0 files had nlink=1; that does not rule out clone sharing or establish the full tree's current allocation. Measure selected targets and references before retirement, then report their removal separately from same-volume net change and unknown concurrent activity, as in SKILL.md safety rule 11 and `growth_attribution.md`. If the installed version documents `--preview-features cache-physical-space`, it changes cleanup accounting; `uv cache clean` remains a mutating operation under the exact retirement authorization. Treat its estimate as another scoped diagnostic, not exclusive release established by `df`.
 
 **Growth semantics (measured 2026-10-21, three-way checked against docs + installed help + source comments).** uv has no cache size limit and no stable auto-prune: issue #5731 (cache size limit) was still open/needs-design as of 2026-10-12 and the auto-prune PR (#20116) had not landed in the installed 0.12.17 stable — so retention exists only via an externally scheduled `uv cache clean`. Growth engine measured on this machine: 41.3 GiB (post 09-19 prune) → 123 GiB (10-21), ~2.6 GB/day; composition ≈ environments-v2 (1,966 ephemeral environments, 48-58 new/day ≈ 1.3 GB/day, mostly agent-session `uv run --script`) + archive-v0 ≈ 1.2 GB/day; 22 LaunchAgents invoke uv ~2,800 times/day. Without a scheduled clean this is a monthly +78 G-class refill loop — the 09-19 prune → 10-21 full disk was one complete measured cycle. Scheduled-clean wrapper design: weekly, no `--force`; rely on uv's own lock wait plus bounded retries (5 x 120 s) to absorb the ~2,800/day short-task jitter; precheck network (one small online resolve) before cleaning and abort the run if it fails — a full clean followed by an offline rebuild window silently breaks dependent jobs; total retry failure needs a notification exit, not a log line (one missed week ≈ +18 G on a 99%-full disk); stagger the window against other heavy-IO jobs. Post-clean, the only truly hurt consumer class is `--offline` jobs with non-empty dependencies (e.g. a 45-second scheduled sync) whose failure mode is a silent stall writing only a local last-failure JSON; warm the cache through the real chain (run the actual launcher once so the forked inner script rebuilds its own PEP-723 environment), never through guessed `--with` keys — cache keys drift silently across release switches.
 
@@ -292,88 +301,8 @@ Then measure the exact returned `<npm-cache-root>/_npx` path. If no `npx` proces
 
 ### Docker
 
-**ABSOLUTE RULE**: NEVER use any `prune` command (`docker image prune`, `docker volume prune`, `docker system prune`, `docker container prune`). Always delete by specifying exact object IDs or names.
-
-#### Images
-
-**What it is**: Container images (base OS + application layers)
-
-**Safety**: 🟡 **Requires per-image verification**
-
-**Analysis**:
-```bash
-# List all images sorted by size
-docker images --format "table {{.ID}}\t{{.Repository}}:{{.Tag}}\t{{.Size}}\t{{.CreatedSince}}" | sort -k3 -h -r
-
-# Identify dangling images
-docker images -f "dangling=true" --format "{{.ID}}\t{{.Size}}\t{{.CreatedSince}}"
-
-# For EACH image, verify no container references it
-docker ps -a --filter "ancestor=<IMAGE_ID>" --format "{{.Names}}\t{{.Status}}"
-```
-
-**Cleanup** (only after per-image verification):
-```bash
-# Remove specific images by ID
-docker rmi a02c40cc28df 555434521374 f471137cd508
-```
-
-#### Containers
-
-**What it is**: Running or stopped container instances
-
-**Safety**: 🟡 **Stopped containers may be restarted -- verify with user**
-
-**Analysis**:
-```bash
-docker ps -a --format "table {{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Size}}"
-```
-
-**Cleanup** (only after user confirms each container/project):
-```bash
-# Remove specific containers by name
-docker rm container-name-1 container-name-2
-```
-
-#### Volumes
-
-**What it is**: Persistent data storage for containers
-
-**Safety**: 🔴 **CAUTION - May contain databases, user uploads, and irreplaceable data**
-
-**Analysis**:
-```bash
-# List all volumes
-docker volume ls
-
-# Check which container uses each volume
-docker ps -a --filter "volume=<VOLUME_NAME>" --format "{{.Names}}\t{{.Status}}"
-
-# Database/anonymous-volume content inspection is mandatory before deletion,
-# but it creates a temporary container. Use the separately authorized,
-# no-pull/no-network/read-only procedure in references/docker_analysis.md.
-```
-
-**Cleanup** (only after per-volume confirmation, database volumes require content inspection):
-```bash
-# Remove specific volumes by name
-docker volume rm project-mysql-data project-redis-data
-```
-
-#### Build Cache
-
-**What it is**: Intermediate build layers
-
-**Safety**: 🟡 **Rebuildable, but category-wide deletion still needs an explicit decision**
-
-Inspect the allocation without deleting it:
-```bash
-docker builder du
-```
-
-This skill does not use `docker builder prune` or `docker buildx prune`. They are category-wide prune commands and conflict with this skill's explicit prune prohibition. Report the build-cache total and rebuild cost, then state that build-cache deletion is not executable through this skill; do not leave a dangling promise to obtain an unspecified plan.
-
-Build-cache deletion is outside this skill's execution scope. Do not advertise the build-cache number as reclaimable space this skill can automatically deliver.
+For images, containers, volumes and build cache, use
+[Docker analysis and object verification](docker_analysis.md).
 
 ### node_modules
 
@@ -399,7 +328,17 @@ data and installed tools, and select only the verified dependency or build roots
 The executing agent establishes those roles from installation metadata and live
 consumers; the directory name and the deletion helper do not establish them.
 
-**pnpm hard links make `du` a phantom.** pnpm links every installed file into the store (`nlink=2`), so deleting a project `node_modules` while the store stays releases ≈0 — the preserve-by-default store keeps the content alive (the SKILL.md mechanism table's hard-link row). Probe before promising any release: `find "<dir>" -type f -links +1 | head` — any hit means the directory is a link farm and the only real reclamation is the store itself. An empty probe does not clear the phantom either: on APFS, pnpm can import via clonefile — shared extents with nlink=1, invisible to `-links +1`. Keep expected release unknown until a df readback in either import mode. Reclaiming the store itself remains a separate USER-DECISION (it is not a row in the preserve-by-default table, so the Phase 2 cross-check does not apply; ask, don't propose) (2026-10-07: four project `node_modules` totaling 6.3 GiB sampled 200/200 hard-linked; all four left the action set with expected release ≈0).
+**pnpm imports require current allocation evidence.** A retained store can keep
+hard-linked or cloned content allocated after a dependency tree is removed.
+Inspect the exact candidate's device/inode, link names and native sharing; import
+modes and independently generated files can differ within one tree. A hard-link
+sample does not prove the whole directory has zero reclaim, and `nlink=1` does
+not rule out APFS clones. Use the main Skill's mechanism table and growth
+attribution procedure; report target allocation separately from mixed `df` change.
+Reclaiming the store itself remains a separate USER-DECISION (it is not a row in
+the preserve-by-default table, so the Phase 2 cross-check does not apply; ask,
+don't propose). The 2026-10-07 sample of 200 hard-linked files in four dependency
+trees established that sample's links, not a whole-tree physical-release total.
 
 ### Cargo and manual CI outputs
 

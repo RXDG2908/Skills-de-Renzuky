@@ -121,8 +121,17 @@ Treat “unsupported” as a hypothesis and investigate alternative documented p
   condition and verify the original usable result. Skip this route for
   reference-only work or self-sufficient transforms only when no execution
   prerequisite is affected.
+- When a reusable methodology Skill needs user, brand, compliance or workspace
+  context without hardcoding private repos or repeating onboarding every session,
+  follow [context inversion and persistent local state](references/context-inversion-and-state.md)
+  before drafting: keep methodology self-contained inside the bundle, declare
+  blocking vs. optional slots, run `Resolve → Diff → Ask Once → Persist` into
+  user-local storage outside the bundle, and verify live path liveness plus
+  malformed-state rejection.
 - For persisted formats/partial updates, permission-sensitive checks or large
   command output, follow the affected [stateful verification recipe](references/stateful-script-verification.md).
+  For resumable writes to human-edited state, include its
+  [interrupted-write controls](references/stateful-script-verification.md#interrupted-writes-and-later-human-changes).
   A truncated response is not a complete read; use its complete-read recipe.
   For provider/default-route/enable-switch changes, use its **Operational route
   changes** recipe: preserve the original user result and exercise the actual
@@ -131,7 +140,11 @@ Treat “unsupported” as a hypothesis and investigate alternative documented p
 - For any necessary review/eval input copies, declare exact immutable inputs,
   cumulative bytes, reserve and session owner, then use
   [materialization prepare → run → finish](references/materialization-budget.md).
-  Finish after success, failure or interruption; preserve modified inputs/evidence.
+  Finish inputs after success, failure or interruption. Classify all task-created
+  outputs; register rebuildable preview/build/handoff/transport payloads and retire
+  them after their consumers finish. Preserve modified inputs, evidence and unique
+  work with explicit retained classifications. `finish` exits 24 while output
+  disposition is unresolved; input cleanup alone is not completed task closeout.
 - For overlapping installed skills, follow
   [precedence and coexistence](references/skill-precedence-and-coexistence.md).
   Run the official-creator presence check there; absent/already configured means
@@ -182,9 +195,10 @@ Retirement or changed boundaries require traceable authorization.
 Run compare → classify → verify. Review every unmatched old unit with the owning
 current file, locatable evidence and semantic reason; surviving only in tests,
 evals or an unreachable reference is a gap. Regenerate stale reviews after edits.
-Inspect changed prose pointers and adjacent rule clauses with the migration
-guide's reference/self-application procedure; text survival alone does not prove
-the section's behavior survived.
+Inspect changed prose pointers, sibling references and every affected routing
+surface in `SKILL.md` with the migration guide's validation and
+reference/self-application checks; text survival or a link from one unrelated
+row alone does not prove the section's behavior survived or is reachable.
 Finish this edit only after the
 [static preservation and required task-result gates](references/change-verification.md#fix-required-acceptance-before-selecting-evidence)
 both clear.
@@ -239,11 +253,20 @@ visibility. Semantically read shipped examples/identifiers as well as running
 scanners; green scans do not establish privacy. Private findings are information
 for the owner, not permission to replace working configuration.
 
+Run both required [secret and code checks](references/code-security-checks.md)
+before packaging. Keep their declared scope visible; passing them does not
+establish general code safety. Calibrate detector changes against the original
+vulnerability and healthy code before using them to release a package.
+
 Use the shared [packaging policy](scripts/packaging_policy.py) for the shipping
 set. Packaging an existing skill re-verifies its completed regression review;
 a marker or commit alone is not authority. Clear scan/runtime errors, keep scan
 and review evidence bound to current content, and bump the registered plugin's
 release identity for shipped changes. Preserve unrelated registry entries.
+
+For a requested or claimed self-contained executable delivery, complete
+[shipping-set acceptance](references/publishing-and-packaging.md#self-contained-executable-acceptance)
+before declaring readiness, even when no archive is requested.
 
 For repository publication, follow [release readiness](references/release-readiness.md)
 with committed exact-candidate independent evidence. Reuse an unchanged complete

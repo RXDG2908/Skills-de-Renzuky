@@ -187,7 +187,7 @@ def create_argument_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--output", "-o",
-        help="Output directory"
+        help="Output file or directory (default: configured paths.intermediate_root per-input workspace, otherwise beside input)"
     )
     parser.add_argument(
         "--stage", "-s",
@@ -223,12 +223,12 @@ def create_argument_parser() -> argparse.ArgumentParser:
         "--apply-domain",
         action="store_true",
         dest="apply_domain",
-        help="Trust the rules of the domain you explicitly passed via --domain: apply them at "
-             "every risk level, while keeping safe-mode deferral for everything else (people "
+        help="Trust the rules of the domain you explicitly passed via --domain, while keeping "
+             "deferral for ambiguous occurrences, context vetoes and other rules (people "
              "roster, context rules). Rationale: rules added under a project domain were "
              "hand-confirmed for exactly this kind of transcript, so domain match = trust. "
-             "Narrower than --apply-all; no-op without --domain. Batch workflows go from three "
-             "passes (safe -> review sidecar -> --apply-all rerun) to one."
+             "Narrower than --apply-all; no-op without a specific --domain. Inspect deferred "
+             "matches before accepting a correction."
     )
     parser.add_argument(
         "--changes-file",
@@ -483,14 +483,15 @@ def create_argument_parser() -> argparse.ArgumentParser:
         dest="enqueue_review",
         help="Enqueue review items from a JSON file ('-' = stdin). Each item: "
              "{original, suggested?, file?, line?, context?, kind?, domain?, "
-             "evidence?, actions?, priority?, source?}"
+             "evidence?, actions?, priority?, source?, domain_reason?}. "
+             "Classified files require an explicit domain; intentional new domains require domain_reason."
     )
     parser.add_argument(
         "--list-review",
         action="store_true",
         dest="list_review",
         help="List review-queue items (filter with --review-status/--domain/"
-             "--review-source/--review-file)"
+             "--review-source/--review-file); includes execution-blocker diagnostics"
     )
     parser.add_argument(
         "--review-status",
@@ -631,8 +632,8 @@ def create_argument_parser() -> argparse.ArgumentParser:
         "--authority-record", metavar="JSON", dest="review_authority_record",
         help="JSON file with kind=user_answer, entity_reference or wording_reference, bound to this "
              "item_id and target. See review_queue_dashboard.md for each kind's "
-             "supported forms and source requirements. wording_reference supports only the "
-             "documented message-arrival clause from an exact parallel-transcript quote. "
+             "supported forms and source requirements. wording_reference supports only "
+             "the documented message-arrival, video-editing and weekly-meeting constructions. "
              "Validation does not authenticate user authorship or source authority. "
              "Only with accepted/overridden; incompatible with --authority."
     )
@@ -644,7 +645,7 @@ def create_argument_parser() -> argparse.ArgumentParser:
     parser.add_argument("--consolidate-review", action="store_true", dest="consolidate_review",
         help="With --review-file: persist links between uniquely located duplicate occurrences, retain old rows and all candidates, and report ambiguous legacy anchors. No verdict or transcript edit.")
     parser.add_argument("--sidecar-dir", metavar="DIR",
-        help="Write review reports to this directory (default: beside input). Reuse with --close-sidecars; run outputs still follow --output. Existing reports are preserved.")
+        help="Write review reports to this directory (default: --output location, which uses the configured workspace when omitted). Reuse with --close-sidecars. Existing reports are preserved.")
     parser.add_argument(
         "--ledger-entry", dest="review_ledger_entry",
         help="Append a confirmed entry beginning with the actual original→resolved pair to the anchored transcript's "
@@ -672,6 +673,15 @@ def create_argument_parser() -> argparse.ArgumentParser:
         dest="authority_text",
         help="Citation text for --attach-authority (what was verified, by "
              "which means, when)"
+    )
+    parser.add_argument(
+        "--defer-shared-publish",
+        action="store_true",
+        dest="defer_shared_publish",
+        help="Persist native database writes and record the durable pending shared-dictionary "
+             "publication cursor, but skip invoking the external publisher subprocess during this "
+             "command. Useful for intermediate calls in a batch of --resolve-review / --add "
+             "commands; omit on the final call to flush publication once."
     )
 
     return parser

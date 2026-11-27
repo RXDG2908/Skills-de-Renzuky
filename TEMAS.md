@@ -41,7 +41,15 @@ Landing pages, portfolios, sitios, prototipos HTML, componentes.
 
 | Carpeta | Tipo | Qué | Nº |
 |---|---|---|---|
-| [`taste-skill/`](skills/taste-skill/) | Skill | Frontend/diseño anti-slop: landing, portfolios, rediseños, calidad Awwwards | 14 |
+| [`taste-skill/`](skills/taste-skill/) | Skill | Frontend/diseño anti-slop: landing, portfolios, rediseños, calidad Awwwards. `taste-skill/` = kit v2.5.1 con gate de cierre | 13 |
+| [`uizze-skills/`](skills/uizze-skills/) | Skill | Anti UI slop: contrato de diseño + gate de cierre, `image-to-ui` (screenshot → UI 1:1), radar de referencias (MCP de pago opcional) | 5 |
+| [`jakubkrehel-skills/`](skills/jakubkrehel-skills/) | Skill | `better-ui` y familia: layout, tipografía, color, motion, accesibilidad, copy; interface-review, variantes | 16 |
+| [`refero-design/`](skills/refero-design/) | Skill | Diseñar desde referencias de productos reales (investigar → dirección → construir) | 1 |
+| [`superfuture-design-review/`](skills/superfuture-design-review/) | Skill | Crítica de diseño priorizada (URL/screenshot/componente) con fixes; sin LICENSE upstream | 1 |
+| [`libraries-dev/`](skills/libraries-dev/) | Skill | Instala efectos UI para interfaces de IA (9 librerías + 3 modelos) donde encajan | 1 |
+| [`mengto-skills/`](skills/mengto-skills/) | Skill | Meng To: 102 de web-design (`beautiful-shadows`, glass, shaders…), 3D, juegos, ilustración, video | 226 |
+| [`thinkui-skills/`](skills/thinkui-skills/) | Skill | `thinkui-anti-slop`: 6 chequeos antes de dar una UI por terminada; `thinkui` necesita su MCP de pago | 2 |
+| [`vercel-agent-skills/`](skills/vercel-agent-skills/) | Skill | Vercel oficial: `web-design-guidelines` (revisar UI), `writing-guidelines`, React/Next best practices, view transitions, deploy | 9 |
 | [`impeccable/`](skills/impeccable/) | Skill | Revisor/constructor de craft de UI a nivel de código | 1 |
 | [`html-anything-skills/`](skills/html-anything-skills/) | Skill | Plantillas de entregable HTML autocontenido: artículos, cards, prototipos, reportes, résumés | 81 |
 | [`huashu-design/`](skills/huashu-design/) | Skill | 花叔Design: prototipos HTML, slides, GSAP, export MP4/GIF, review | 1 |
@@ -129,7 +137,7 @@ Principios, tipografía cinética, Lottie, Motion.dev, GSAP, animación web/UI.
 |---|---|---|---|
 | [`animation-principles/`](skills/animation-principles/) | Skill | Los 12 principios de Disney, indexados 12 formas (dominio, rol, elemento UI, tool, timing, emoción…) | 144 |
 | [`motion-skills/`](skills/motion-skills/) | Skill | 15 packs: TikTok, explainers, data charts, web/GSAP, WebGL/3D, Manim, ecommerce, ads, tipografía cinética | 51 |
-| [`emilkowalski-skills/`](skills/emilkowalski-skills/) | Skill | Craft de animación/UI (Vercel, Sonner/Vaul, animations.dev) | 13 |
+| [`emilkowalski-skills/`](skills/emilkowalski-skills/) | Skill | Craft de animación/UI (Vercel, Sonner/Vaul, animations.dev) — `emil-design-eng`, `ask-emil` elige la skill | 20 |
 | [`motion-design-skill/`](skills/motion-design-skill/) | Skill | Animación consciente de Lottie/dotLottie (LottieFiles) | 1 |
 | [`motion-dev-animations-skill/`](skills/motion-dev-animations-skill/) | Skill | Motion.dev (sucesor de Framer Motion): React/Next/Svelte/Astro, 120fps GPU | 1 |
 

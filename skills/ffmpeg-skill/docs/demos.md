@@ -1,8 +1,13 @@
 # Demo gallery
 
-Every clip on this page was generated from nothing: ffmpeg's own synthetic sources make the
-footage, and each "after" is produced by running one of this repo's scripts on it. Rebuild the
-whole page's material with:
+For a complete edit of spoken footage, follow the
+[subtitled Reels walkthrough](../examples/reels-walkthrough.md).
+
+The pictures on this page come from `demos/footage/`: clips AI-generated with Google Veo (the people
+and places in them do not exist) and a few shot on a phone. The sound is synthetic, so every pause
+and level a demo measures is a fact of the build; a few demos (HDR10, a panorama, a frame sequence)
+use a synthetic picture too. `reframe_talk`, `filler_en` and `pauses_en` use AI-generated speech. Each "after" is produced by running one of this
+repo's scripts on its source. Rebuild the whole page's material with:
 
 ```bash
 python3 demos/build.py            # or: npm run demo
@@ -111,7 +116,7 @@ python3 scripts/caption.py demos/out/fixtures/motion.mp4 --text demos/out/fixtur
 ![Animated pop captions with karaoke](demos/captions_pop_karaoke.gif)
 
 ```bash
-python3 scripts/caption.py demos/out/fixtures/motion.mp4 --text demos/out/fixtures/cues_pop.txt --size 30 --bold --position bottom --margin 40 --animate pop --karaoke --highlight-color #39ff88 -o demos/out/captions_pop_karaoke_after.mp4
+python3 scripts/caption.py demos/out/fixtures/motion.mp4 --text demos/out/fixtures/cues_pop.txt --size 30 --bold --position bottom --margin 40 --animate pop --karaoke --highlight-color '#39ff88' -o demos/out/captions_pop_karaoke_after.mp4
 ```
 
 **Look for:** Each cue scales in, and the highlight colour walks word by word across the line.
@@ -132,7 +137,7 @@ python3 scripts/caption.py demos/out/fixtures/motion.mp4 --text demos/out/fixtur
 ![Hindi lower third, shaped](demos/lower_third_hindi.gif)
 
 ```bash
-python3 scripts/graphics.py demos/out/fixtures/motion.mp4 --template lower-third --name 'प्रिया शर्मा' --title निर्देशक --start 0.5 --end 5 --text-render ass -o demos/out/lower_third_hindi_after.mp4
+python3 scripts/graphics.py demos/out/fixtures/motion.mp4 --template lower-third --name 'प्रिया शर्मा' --title 'निर्देशक' --start 0.5 --end 5 --text-render ass -o demos/out/lower_third_hindi_after.mp4
 ```
 
 **Look for:** Left: the same text through drawtext -- the i-matra is not reordered and the final matra is dropped. Right: graphics.py routing Devanagari through libass automatically. drawtext does not use harfbuzz on any build.
@@ -190,6 +195,27 @@ python3 scripts/fit.py demos/out/fixtures/mandel.mp4 --aspect 9:16 --fit crop --
 
 **Look for:** The vertical frame is cut out of the centre of the wide one -- full height, sides lost.
 
+### Check a vertical crop for lost motion
+
+![Check a vertical crop for lost motion](demos/fit_crop_check.gif)
+
+```bash
+python3 scripts/fit.py demos/out/fit_crop_check_offcentre.mp4 --aspect 9:16 --fit crop --preset veryfast --json -o demos/out/fit_crop_check_centre.mp4
+python3 scripts/fit.py demos/out/fit_crop_check_offcentre.mp4 --aspect 9:16 --fit crop --preset veryfast --json --crop-x 1 -o demos/out/fit_crop_check_after.mp4
+```
+
+**Look for:** The centre crop reports crop_content_off_centre and suggests a shift right. The crop with --crop-x 1 keeps the moving block and reports crop_check.verdict: ok.
+
+### A talking head made vertical (AI-generated footage)
+
+![A talking head made vertical (AI-generated footage)](demos/reframe_talk.gif)
+
+```bash
+python3 scripts/fit.py demos/footage/ai_talk.mp4 --aspect 9:16 --fit crop --crop-x 0.27 --width 540 --preset veryfast -o demos/out/reframe_talk_after.mp4
+```
+
+**Look for:** The 9:16 frame is placed on the speaker with --crop-x 0.27 instead of the centre, where it would cut her face in half. The source is AI-generated footage, not a real person.
+
 ### 16:9 to 9:16 by padding
 
 ![16:9 to 9:16 by padding](demos/reframe_pad.gif)
@@ -205,10 +231,10 @@ python3 scripts/fit.py demos/out/fixtures/mandel.mp4 --aspect 9:16 --fit pad --p
 ![Speed change to hit a duration](demos/speed_up.gif)
 
 ```bash
-python3 scripts/fit.py demos/out/fixtures/motion.mp4 --duration 4 --method speed --preset veryfast -o demos/out/speed_up_after.mp4
+python3 scripts/fit.py demos/out/fixtures/motion.mp4 --duration 4 --method speed --preset veryfast --json -o demos/out/speed_up_after.mp4
 ```
 
-**Look for:** An 8 s clip retimed to land exactly on 4 s; audio is pitch-corrected rather than chipmunked.
+**Look for:** An 8 s clip retimed to 4 s with pitch-corrected audio. The JSON result reports large_speed_change with a factor of 2.
 
 ### Reverse
 
@@ -257,9 +283,30 @@ python3 scripts/fit.py demos/out/fixtures/mandel.mp4 --aspect 9:16 --fit blur --
 ```bash
 python3 scripts/cut.py demos/out/fixtures/mandel.mp4 --start 2.05 --duration 3 --tolerance 5 --json -o demos/out/cut_accurate_before.mp4
 python3 scripts/cut.py demos/out/fixtures/mandel.mp4 --start 2.05 --duration 3 --accurate --preset veryfast -o demos/out/cut_accurate_after.mp4
+python3 scripts/look.py demos/out/fixtures/mandel.mp4 --at 2.05 --compare demos/out/cut_accurate_after.mp4 --compare-at 0 -o demos/out/cut_accurate_start.png
 ```
 
 **Look for:** Both sides asked for the same 2.05 s start. The stream copy could only snap to the nearest keyframe, so its first frame is from earlier in the clip; --accurate re-encodes and starts on the frame that was asked for.
+
+### Cut out a range, keep the rest
+
+![Cut out a range, keep the rest](demos/cut_remove.gif)
+
+```bash
+python3 scripts/cut.py demos/out/fixtures/mandel.mp4 --remove 2-4 --accurate --preset veryfast --json -o demos/out/cut_remove_after.mp4
+```
+
+**Look for:** cut.py --remove 2-4 drops two seconds from the middle and joins what is left: the 'after' side jumps from 2 s to 4 s of the source and finishes two seconds early.
+
+### Frame-exact cut, re-encoding only the ends
+
+![Frame-exact cut, re-encoding only the ends](demos/cut_smart.gif)
+
+```bash
+python3 scripts/cut.py demos/out/cut_smart_gop30.mp4 --start 1.3 --end 6.6 --smart --json -o demos/out/cut_smart_after.mp4
+```
+
+**Look for:** cut.py --smart cuts 1.3-6.6 s frame-exactly but re-encodes only 1.3-2 s and 6-6.6 s, matched to the source's H.264 parameters; the whole GOPs between are the source's own packets, checked against it before the file is written. The build fails unless the result is a verified smart cut.
 
 ### Lossless cut that starts where asked
 
@@ -334,7 +381,19 @@ python3 scripts/cut.py demos/out/fixtures/life.mp4 --start 0 --duration 1.5 --ac
 python3 scripts/loop.py demos/out/loop_times_before.mp4 --times 4 --preset veryfast -o demos/out/loop_times_after.mp4
 ```
 
-**Look for:** A 1.5 s clip repeated four times back to back. The seam is not smoothed: a clip that does not already loop cleanly shows its cut, which is a judgement about the material, not a flag.
+**Look for:** A 1.5 s clip repeated four times back to back. The seam is not smoothed: a clip that does not already loop cleanly shows its cut (--crossfade, below, fades it).
+
+### A seamless loop
+
+![A seamless loop](demos/loop_crossfade.gif)
+
+```bash
+python3 scripts/cut.py demos/out/fixtures/life.mp4 --start 0 --duration 1.5 --accurate --preset veryfast -o demos/out/loop_crossfade_clip.mp4
+python3 scripts/loop.py demos/out/loop_crossfade_clip.mp4 --times 4 --preset veryfast -o demos/out/loop_crossfade_before.mp4
+python3 scripts/loop.py demos/out/loop_crossfade_clip.mp4 --times 4 --crossfade 0.4 --preset veryfast -o demos/out/loop_crossfade_after.mp4
+```
+
+**Look for:** The same clip looped four times, plain (left) and with loop.py --crossfade 0.4 (right): the plain loop jumps back at every seam, the crossfaded one fades the clip's last 0.4 s into its first, so each repeat runs on into the next.
 
 ### A still card dropped into the timeline
 
@@ -443,10 +502,22 @@ python3 scripts/sphere.py demos/out/fixtures/equirect.mp4 --input-projection equ
 
 ```bash
 python3 scripts/background.py --duration 4 --width 960 --height 540 --gradient 0xff6a00:0x0057ff --angle 45 --fps 25 --preset veryfast -o demos/out/greenscreen_plate.mp4
-python3 scripts/overlay.py demos/out/greenscreen_plate.mp4 --video demos/out/fixtures/green.mp4 --chromakey 0x00b140 --chromakey-similarity 0.18 --chromakey-blend 0.05 --position center --scale 960 --preset veryfast -o demos/out/greenscreen_after.mp4
+python3 scripts/overlay.py demos/out/greenscreen_plate.mp4 --video demos/out/fixtures/green.mp4 --chromakey 0x50b64f --chromakey-similarity 0.1 --chromakey-blend 0.05 --position center --scale 960 --preset veryfast -o demos/out/greenscreen_after.mp4
 ```
 
 **Look for:** background.py draws the gradient plate from nothing (there is no input file), then overlay.py keys the chroma green out of the subject and composites it on top.
+
+### A graphic rendered as its own alpha layer
+
+![A graphic rendered as its own alpha layer](demos/alpha_layer.gif)
+
+```bash
+python3 scripts/background.py --transparent --alpha-codec qtrle --duration 6 --width 1280 --height 720 --fps 30 -o demos/out/alpha_layer_canvas.mov --json
+python3 scripts/graphics.py demos/out/alpha_layer_canvas.mov --template lower-third --name 'Ada Lovelace' --title 'Analytical Engine' --start 0.5 --end 5.5 --keep-alpha --alpha-codec qtrle -o demos/out/alpha_layer_layer.mov --json
+python3 scripts/overlay.py demos/out/fixtures/motion.mp4 --video demos/out/alpha_layer_layer.mov --position 0,0 --margin 0 --preset veryfast -o demos/out/alpha_layer_after.mp4
+```
+
+**Look for:** background.py --transparent makes an empty canvas, graphics.py --keep-alpha draws a lower third on it and writes it with its alpha (QuickTime Animation here; ProRes 4444 by default), checked frame by frame, and overlay.py lays that one layer over the footage. The layer can go to an editor as it is: nothing but the graphic was ever in its picture.
 
 ### Pieces of one layer at their own times
 
@@ -477,6 +548,16 @@ python3 scripts/color.py demos/out/fixtures/motion.mp4 --correct --exposure 0.25
 ```
 
 **Look for:** Typed values, not a look: exposure +0.25, contrast 1.25, saturation 1.3, white balance to 7000 K, gamma 1.1 -- each one a number the caller chose.
+
+### Broadcast legal levels
+
+![Broadcast legal levels](demos/color_legalize.gif)
+
+```bash
+python3 scripts/color.py demos/out/color_legalize_hot.mp4 --correct --legalize bt709 --quality 8 --preset veryfast -o demos/out/color_legalize_legal.mp4 --json
+```
+
+**Look for:** A grade that runs hot, before and after color.py --legalize bt709: each half shows the picture over its luma waveform, whose green graticule marks the digital scale. The clamp acts before encoding, on the 4:2:0 picture the encoder receives (16-235 luma, 16-240 chroma); the encoder's error at the clamped edges can put a few decoded samples back out. The run then measures the encoded file (check.py --levels counts the same way), which passes with up to 1 % of a frame's luma or chroma samples out of range, and the build fails unless that check passes; --quality 8 keeps this pattern inside the allowance.
 
 ### 2x2 comparison grid
 
@@ -534,6 +615,26 @@ python3 scripts/multicam.py demos/out/fixtures/motion.mp4 demos/out/fixtures/cam
 
 ## Audio
 
+### Filler words cut from real speech (AI-generated footage)
+
+![Filler words cut from real speech (AI-generated footage)](demos/filler_en.gif)
+
+```bash
+python3 scripts/silence.py demos/out/filler_en_talk.mp4 --filler --words demos/footage/ai_talk_en.words.json --margin 0 --preset veryfast -o demos/out/filler_en_after.mp4
+```
+
+**Look for:** "Hey, er, hello there. Well, um, good morning." Right is silence.py --filler: the er and the um are gone and the sentence plays straight through. The source is AI-generated footage, not a real person.
+
+### Pauses tightened, more room left after a sentence (AI-generated footage)
+
+![Pauses tightened, more room left after a sentence (AI-generated footage)](demos/pauses_en.gif)
+
+```bash
+python3 scripts/silence.py demos/out/pauses_en_talk.mp4 --words demos/footage/ai_talk_en.words.json --threshold -30 --min-silence 0.2 --sentence-min-silence 0.3 --margin-lead 0.1 --margin-tail 0.15 --sentence-margin-tail 0.3 --preset veryfast -o demos/out/pauses_en_after.mp4
+```
+
+**Look for:** "Hey, er, hello there. Well, um, good morning. Hope you're having a good day." Right is silence.py with --sentence-min-silence and --sentence-margin-tail: the 1.5 s pauses after each sentence shrink to 0.4 s (0.3 s kept after the sentence, 0.1 s before the next), a pause inside a sentence would keep 0.15 s. The source is AI-generated footage, not a real person.
+
 ### Silence removal
 
 ![Silence removal](demos/silence_removal.gif)
@@ -562,7 +663,7 @@ python3 scripts/loudness.py demos/out/loudness_before.mp4 -I -14 --tp -1 -o demo
 python3 scripts/audio.py demos/out/fixtures/surround.mp4 --downmix -o demos/out/downmix_51_after.mp4
 ```
 
-**Look for:** Six discrete tones folded into two channels at the standard coefficients -- the centre and LFE are still audible.
+**Look for:** Six discrete tones folded into two channels with the ITU-R BS.775 weights -- the centre and surrounds are still audible, the LFE is dropped, and nothing clips.
 
 ### Music bed with ducking
 
@@ -573,6 +674,16 @@ python3 scripts/audio.py demos/out/fixtures/motion.mp4 --music demos/out/fixture
 ```
 
 **Look for:** The bed drops by 12 dB whenever the speech-like track is active and comes back up in the pauses.
+
+### Faster at the same pitch, to an exact length
+
+![Faster at the same pitch, to an exact length](demos/tempo_exact_length.gif)
+
+```bash
+python3 scripts/audio.py demos/out/fixtures/music.m4a --tempo 1.25 --sample-rate 44100 --length-samples 176400 -o demos/out/tempo_exact_length_after.wav
+```
+
+**Look for:** The bed plays 1.25x faster without its pitch moving, resampled to 44.1 kHz, and is cut at sample 176400 (4 s): the right-hand plot holds more of the bed's pulses in half the time. The result's length_samples step counts the written samples.
 
 ### External mic aligned to the camera
 
@@ -594,16 +705,38 @@ python3 scripts/waveform.py demos/out/fixtures/music.m4a --style waveform --widt
 
 **Look for:** An audio-only file has nothing to show; showwaves draws the amplitude as it plays, and the rendered clip carries the same audio it is drawing.
 
+### Inspect a cut on the source and edited waveforms
+
+![Inspect a cut on the source and edited waveforms](demos/cut_waveform.gif)
+
+```bash
+python3 scripts/cut.py demos/out/cut_waveform_source.wav --start 2 --accurate -o demos/out/cut_waveform_trimmed.wav
+python3 scripts/waveform.py demos/out/cut_waveform_source.wav --at 2 --window 2 --width 960 --height 288 -o demos/out/cut_waveform_before.png
+python3 scripts/waveform.py demos/out/cut_waveform_trimmed.wav --at 0 --window 2 --width 960 --height 288 -o demos/out/cut_waveform_after.png
+```
+
+**Look for:** The source tone gets louder at 2 s. After trimming away the quiet opening, the same cut is at 0 s on the edited audio. Each waveform PNG marks the cut on its own timeline.
+
 ### Audio episode as a shareable audiogram
 
 ![Audio episode as a shareable audiogram](demos/audiogram.gif)
 
 ```bash
-python3 scripts/background.py --width 960 --height 540 --gradient #101014:#2a1846 --duration 1 -o demos/out/audiogram_plate.mp4
+python3 scripts/background.py --width 960 --height 540 --gradient '#101014:#2a1846' --duration 1 -o demos/out/audiogram_plate.mp4
 python3 scripts/waveform.py demos/out/fixtures/music.m4a --image demos/out/audiogram_plate.png --width 960 --height 540 --position strip --vis-height 0.3 --color 0x39ff88 --title 'Episode 12' --text demos/out/audiogram_cues.txt --preset veryfast -o demos/out/audiogram_after.mp4
 ```
 
 **Look for:** The same track as the waveform demo, this time over a still plate with the episode title and burnt-in captions -- one waveform.py --image call (or render.py --template audiogram). The picture is generated by background.py: nothing was downloaded and no cover art was invented.
+
+### An accurate cut to Matroska audio
+
+![An accurate cut to Matroska audio](demos/matroska_audio_cut.gif)
+
+```bash
+python3 scripts/cut.py demos/out/fixtures/music.m4a --start 1 --end 4 --accurate -o demos/out/matroska_audio_cut_after.mka --json
+```
+
+**Look for:** The left waveform shows the source. The right shows the selected three seconds, verified as FLAC audio in a .mka file.
 
 ### Speech-aware silence removal keeps the breaths
 
@@ -703,7 +836,7 @@ python3 scripts/look.py demos/out/fixtures/mandel.mp4 --tiles 4x3 --width 960 -o
 
 ```bash
 python3 scripts/scenes.py demos/out/fixtures/shots.mp4 --highlights 2 --min-scene 1 --edl demos/out/scenes_highlights_picks.txt
-python3 scripts/cut.py demos/out/fixtures/shots.mp4 --segments 0.00-1.50,4.00-5.50 --accurate --preset veryfast -o demos/out/scenes_highlights_after.mp4
+python3 scripts/cut.py demos/out/fixtures/shots.mp4 --segments 0.00-2.00,2.00-4.00 --accurate --preset veryfast -o demos/out/scenes_highlights_after.mp4
 ```
 
 **Look for:** scdet finds the hard cuts, scenes.py ranks the scenes and writes the ranges as an EDL, and cut.py --segments is what turns that proposal into a reel. The ranking is a proxy for interest, not a judgement of it.
@@ -775,7 +908,23 @@ python3 scripts/batch.py ~/Footage --recipe batch.json --dry-run
 python3 scripts/check.py final.mp4 --platform youtube --content
 ```
 
-**No picture:** adds content rows to the platform check: black frames, frozen frames, the share of silence, and short dropouts (digital silence for 20 ms to 1 s with sound on both sides, the mark of lost audio at a join). The dropouts row lists the first five gaps' times and lengths; a row that does not pass names a fix.
+**No picture:** adds content rows to the platform check: black frames, frozen frames, the share of silence, and short dropouts (digital silence for 20 ms to 1 s with sound on both sides, the mark of lost audio at a join), single-frame flashes (one frame unlike both of its neighbours) and a first frame of one flat colour. The dropouts and flashes rows list the first five times; a row that does not pass names a fix.
+
+### check.py --levels
+
+```bash
+python3 scripts/check.py spot.mxf --platform broadcast --levels ebu-r103
+```
+
+**No picture:** counts the luma and chroma samples outside the legal range in every frame (bt709 16-235 / 16-240, or EBU R 103's -1..103 % luma) and adds a legal levels row with the worst frame's time and min/max Y/U/V; the JSON has the shares per window. color.py --legalize clamps after the 4:2:0 conversion and measures the file it wrote the same way -- a change no preview would show, which is why it is a number here and not a GIF.
+
+### check.py --expect-changed
+
+```bash
+python3 scripts/check.py new.mp4 --platform custom --compare old.mp4 --expect-changed 12-18
+```
+
+**No picture:** after a small re-render, says whether anything changed outside the span the edit was meant to touch: both pictures are subtracted frame by frame on a 32x18 grid, and a change_scope row FAILs with the time and place of a change nobody declared, WARNs when the declared span did not change, and FAILs when the two files could not be compared. A 200x60 box on a 1080p frame leaves the whole-frame SSIM above 0.99; this row finds it. --expect-audio-changed 12-18 does the same for the sound: 0.1 s windows of the difference of the two decoded tracks, an audio_change_scope row, and an untouched AAC re-encode at 64 kbps or more is not a change.
 
 ### report.py
 

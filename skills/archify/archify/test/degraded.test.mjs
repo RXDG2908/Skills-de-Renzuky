@@ -18,7 +18,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const skillRoot = path.resolve(__dirname, '..');
+const skillRoot = path.resolve(__dirname, '..', 'archify');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'archify-degraded-'));
 
 const EXAMPLES = {
@@ -61,12 +61,18 @@ function render(mode, doc) {
   return { code, stderr, html };
 }
 
+// Embedded font bytes (base64) can coincidentally contain the substrings
+// "NaN" or "undefined>" — strip them before scanning for real rendering bugs.
+function withoutFontData(html) {
+  return html.replace(/data:font\/[a-z0-9]+;base64,[A-Za-z0-9+/=]+/gi, '');
+}
+
 function assertFriendlyFailure(mode, doc, label) {
   const { code, stderr, html } = render(mode, doc);
   assert.notEqual(code, 0, `${label}: expected non-zero exit`);
   assert.doesNotMatch(stderr, /TypeError|RangeError|is not a function|Cannot read/,
     `${label}: crashed instead of reporting friendly error:\n${stderr}`);
-  assert.doesNotMatch(html, /NaN|undefined/, `${label}: wrote NaN/undefined into HTML`);
+  assert.doesNotMatch(withoutFontData(html), /NaN|undefined/, `${label}: wrote NaN/undefined into HTML`);
 }
 
 // ---- type-wrong-but-JSON-legal documents per mode ----
@@ -74,7 +80,7 @@ const ARRAY_FIELDS = {
   workflow: ['lanes', 'phases', 'groups', 'mainPath', 'nodes', 'edges', 'cards'],
   sequence: ['participants', 'messages', 'segments', 'activations', 'cards'],
   dataflow: ['stages', 'nodes', 'flows', 'cards'],
-  lifecycle: ['lanes', 'states', 'transitions', 'cards'],
+  lifecycle: ['mainPath', 'states', 'transitions', 'cards'],
   architecture: ['components', 'boundaries', 'connections', 'cards'],
 };
 
@@ -100,10 +106,10 @@ test('workflow: node missing col never writes NaN', () => {
   delete doc.nodes[0].col;
   assertFriendlyFailure('workflow', doc, 'workflow node no col');
 });
-test('lifecycle: state missing col never writes NaN', () => {
+test('lifecycle: a mainPath entry without a state never writes NaN', () => {
   const doc = JSON.parse(fs.readFileSync(path.join(skillRoot, 'examples', EXAMPLES.lifecycle), 'utf8'));
-  delete doc.states[0].col;
-  assertFriendlyFailure('lifecycle', doc, 'lifecycle state no col');
+  doc.mainPath[0] = 'ghost';
+  assertFriendlyFailure('lifecycle', doc, 'lifecycle mainPath ghost');
 });
 
 // ---- property test: deterministic VALID perturbations always render ----
@@ -131,7 +137,7 @@ test('property: shuffling node/state order still renders (order-independence)', 
       }
       const { code, html } = render(mode, doc);
       assert.equal(code, 0, `${mode} seed ${seed}: valid shuffle should render (exit 0)`);
-      assert.doesNotMatch(html, /NaN|undefined>/, `${mode} seed ${seed}: NaN in output`);
+      assert.doesNotMatch(withoutFontData(html), /NaN|undefined>/, `${mode} seed ${seed}: NaN in output`);
     }
   }
 });

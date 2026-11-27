@@ -52,7 +52,7 @@ PRIOR_WORK_STRONG_SIGNAL = re.compile(
     r"(?:别|不要|不想|不希望)(?:你)?\s*(?:重复|重新|重造|再造)|"
     r"复用|重用|沿用|类似的问题|类似问题|当时用的|"
     r"什么来着|叫什么来着|哪个来着|用的是?哪个|"
-    r"项目最近进展|会议逐字稿|微信记录|prior work|previous work|existing code|"
+    r"项目最近进展|会议逐字稿|微信记录|prior work|previous work|existing code(?:base)?s?\b|"
     r"reuse|did this before|"
     # `history` only counts with a carrier in front of it. Bare `history`
     # matched `git history`, `browser history`, and this repo's own
@@ -89,6 +89,10 @@ DISTAL_WORK_NOUN = re.compile(
 NON_USER_PROMPT = re.compile(
     r"\A\s*(?:"
     r"You are (?:a|an|the)\b"
+    r"|hook_prompt\s*[:=]"
+    r"|<hook_prompt\b"
+    r"|<codex_delegation\b"
+    r"|\[peer-coordination:"
     r"|#\s*Overview\s*$"
     # Harness-generated envelopes, not typed by anyone: <agent-message …>,
     # <task-notification …> (a background workflow finishing reaches the same
@@ -182,6 +186,83 @@ CURRENT_EXECUTION_CONTINUITY = re.compile(
     r"(?:不|不要|禁止)(?:接管|重放|切换|修改|写入|扩大)))",
     re.IGNORECASE,
 )
+# A timestamped limit for this execution is an execution parameter, not an
+# asset lookup. Keep unknown continuations and coordinated artifacts visible.
+CURRENT_EXECUTION_DEADLINE = re.compile(
+    r"(?:\A|(?<=[\n。；;]))[ \t]*(?:本批|本次|当前)(?:任务|执行)?[ \t]*"
+    r"沿用[ \t]*(?:(?:原始|当前|本次)(?:的)?[ \t]*)?"
+    r"(?:准备(?:至|到)验收)?(?:截止(?:时间)?|deadline)[ \t]*[:：]?[ \t]*"
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}"
+    r"(?:Z|[+-][0-9]{2}:[0-9]{2})"
+    r"(?=[ \t]*(?:$|[\n。；;]|[，,][ \t]*(?:"
+    r"不是(?:用户)?(?:业务)?deadline(?=[ \t]*(?:$|[\n，,。；;]))|"
+    r"(?:不能|不得|不要|禁止)(?:延长|重设|重置)"
+    r"(?:(?:当前|本次|原始)(?:的)?)?(?:时限|截止(?:时间)?|预算|Goal)?"
+    r"(?=[ \t]*(?:$|[/\n，,。；;])))))",
+    re.IGNORECASE,
+)
+# Returning the current lease is an execution instruction, not an asset lookup.
+# Keep questions, unknown continuations and adjacent recall clauses scannable.
+CURRENT_LEASE_RETURN = re.compile(
+    r"(?:\A|(?<=[\n，,。；;]))[ \t]*"
+    r"(?:(?:本次|当前|该)[ \t]*)?(?:lease|租约|工作目录)[ \t]*"
+    r"(?:由[ \t]*(?:控制端|协调者|负责人)[ \t]*)?"
+    r"(?:按(?:照)?|依照)[ \t]*(?:既有|现有)(?:的)?[ \t]*流程[ \t]*"
+    r"(?:正常[ \t]*)?归还(?=[ \t]*(?:$|[\n，,。；;]))",
+    re.IGNORECASE,
+)
+# A bounded exact-candidate recheck may reuse the supplied passed evidence after
+# proving its inputs unchanged. Both full candidate identities and that guard are
+# contextual prerequisites; only the narrow reuse clause is excised below.
+PREVIOUS_REVIEWED_CANDIDATE = re.compile(
+    r"(?:\A|(?<=[.\n]))[ \t]*(?:Previous[ \t]+reviewed[ \t]+candidate|"
+    r"Already[ \t]+independently[ \t]+passed[ \t]+candidate)"
+    r"[ \t]*[:：]?[ \t]*`?(?P<sha>[0-9a-f]{40})`?(?![0-9a-f])",
+    re.IGNORECASE,
+)
+CURRENT_REVIEWED_CANDIDATE = re.compile(
+    r"(?:\A|(?<=[.\n]))[ \t]*(?:Exact[ \t]+new[ \t]+candidate|New[ \t]+exact[ \t]+candidate)"
+    r"[ \t]*[:：]?[ \t]*`?(?P<sha>[0-9a-f]{40})`?(?![0-9a-f])",
+    re.IGNORECASE,
+)
+CURRENT_REVIEW_UNCHANGED_GUARD = re.compile(
+    r"(?:\A|(?<=[.\n]))[ \t]*Verify[ \t]+all[ \t]+previously[ \t]+reviewed\b"
+    r"[^\n.]{0,240}\bremain[ \t]+byte-identical[ \t]+to[ \t]+the[ \t]+passed[ \t]+candidate\b",
+    re.IGNORECASE,
+)
+CURRENT_CANDIDATE_REVIEW_REUSE = re.compile(
+    r"(?:\A|(?<=[.\n]))[ \t]*Reuse[ \t]+"
+    r"(?:independently[ \t]+observed[ \t]+)?previous[ \t]+passed[ \t]+"
+    r"(?:axes|evidence|checks?|results)"
+    r"(?P<guard>[ \t]+only[ \t]+after[ \t]+confirming[ \t]+unchanged[ \t]+relevant[ \t]+inputs)?"
+    r"(?=[ \t]*(?:$|[.\n;]))",
+    re.IGNORECASE,
+)
+_CONTEXT_RECALL_VERB = r"(?:获取|找回|检索|查找|回查|回看|恢复)"
+_CONVERSATION_HISTORY = r"(?:对话|会话|聊天)(?:的)?历史(?:记录)?(?:里|中)"
+CONVERSATION_CONTEXT_RECALL = re.compile(
+    _CONTEXT_RECALL_VERB + r"[^\n。；;！？!?]{0,30}上下文"
+    + r"[^\n。；;！？!?]{0,40}" + _CONVERSATION_HISTORY
+    + r"|" + _CONTEXT_RECALL_VERB
+    + r"[ \t]*(?:(?:我们|本项目|之前|以前)(?:的)?[ \t]*)?"
+    + _CONVERSATION_HISTORY + r"(?:的)?[ \t]*上下文",
+)
+NEGATED_CONTEXT_PREFIX = re.compile(
+    r"(?:禁止|不得|不能|不要|不用|无需|不需要|不必|别|勿|不)[ \t]*(?:再[ \t]*)?(?:去[ \t]*)?$"
+)
+CONTEXT_QUESTION_TAIL = re.compile(r"^[^\n，,。；;]{0,24}(?:[?？]|吗|呢|是否)")
+
+
+def _explicit_conversation_context(text: str) -> bool:
+    for match in CONVERSATION_CONTEXT_RECALL.finditer(text):
+        prefix = text[max(0, match.start() - 16):match.start()]
+        if (NEGATED_CONTEXT_PREFIX.search(prefix)
+                and not CONTEXT_QUESTION_TAIL.search(text[match.end():])):
+            continue
+        return True
+    return False
+
+
 HOOK_GUIDANCE_MARKER = "Prior Work Retrieval is required before substantial production"
 USER_OPTOUT = re.compile(
     # 「不需要」 matters: a trapped session's own advised escape phrase
@@ -341,6 +422,38 @@ def _manifest() -> dict[str, Any]:
     return prior_work.load_manifest(prior_work.default_manifest_path().resolve())
 
 
+def _strip_current_candidate_review_reuse(text: str) -> str:
+    previous = PREVIOUS_REVIEWED_CANDIDATE.search(text)
+    current = CURRENT_REVIEWED_CANDIDATE.search(text)
+    if (previous is None or current is None
+            or previous.group("sha").lower() == current.group("sha").lower()):
+        return text
+    verified_inputs = CURRENT_REVIEW_UNCHANGED_GUARD.search(text) is not None
+    return CURRENT_CANDIDATE_REVIEW_REUSE.sub(
+        lambda match: " " if verified_inputs or match.group("guard") else match.group(0),
+        text,
+    )
+
+
+CURRENT_CODE_REFERENCE = re.compile(
+    r"(?:当前|本次|这个|这份|这段)(?:的)?\s*(?:已有|既有)(?:的)?\s*"
+    r"(?:代码|脚本|实现|配置|规则|流程|工具|系统)"
+)
+CURRENT_CACHE_REUSE = re.compile(
+    r"(?:复用|重用)\s*(?:当前|本次|现有)?(?:的)?\s*(?:缓存|哈希|摘要值)"
+    r"|\breceipt reuse(?=/retained detection\b)"
+    r"|\breuse existing passed checks where inputs unchanged\b"
+    r"|\breuse valid qualified retained proof(?= before Git archive/LFS\b)"
+    r"|\bpublication-pair predict archive reuse\b"
+    r"|\breuse\s+(?:verified\s+)?(?:digests?|cached\s+(?:rows|results?))\b",
+    re.IGNORECASE,
+)
+GENERATED_PREFIX = re.compile(
+    r"\A\s*<(hook_prompt|codex_delegation)\b[^>]*>[\s\S]*?</\1>\s*"
+    r"|\A\s*hook_prompt\s*[:=][^\n]*(?:\n|$)", re.IGNORECASE,
+)
+
+
 def _classify_prompt(
     prompt: str, receipt_valid: bool, *, current_execution: bool
 ) -> str:
@@ -350,7 +463,8 @@ def _classify_prompt(
     check_receipt. Hedge-phrased recall is then already covered, so it must
     not mint a fresh requirement and strand the completed one.
     """
-    text = prompt.strip()
+    # A closed machine envelope excludes its body, not a trailing user ask.
+    text = GENERATED_PREFIX.sub("", prompt, count=1).strip()
     if not text:
         return "none"
     if HOOK_GUIDANCE_MARKER in text:
@@ -366,8 +480,14 @@ def _classify_prompt(
             " ", NO_REUSE_TOKEN.sub(" ", NEGATED_PRIOR_SIGNAL.sub(" ", text))))
     )
     if current_execution:
+        scannable = CURRENT_CODE_REFERENCE.sub(" ", scannable)
+        scannable = CURRENT_CACHE_REUSE.sub(" ", scannable)
         scannable = CURRENT_EXECUTION_CONTINUITY.sub(" ", scannable)
-    if PRIOR_WORK_STRONG_SIGNAL.search(scannable):
+        scannable = CURRENT_EXECUTION_DEADLINE.sub(" ", scannable)
+        scannable = CURRENT_LEASE_RETURN.sub(" ", scannable)
+        scannable = _strip_current_candidate_review_reuse(scannable)
+    if (PRIOR_WORK_STRONG_SIGNAL.search(scannable)
+            or _explicit_conversation_context(scannable)):
         return "required_prior_signal"
     if PRIOR_WORK_WEAK_SIGNAL.search(scannable) and DISTAL_WORK_NOUN.search(scannable):
         return "none" if receipt_valid else "required_prior_signal"
@@ -792,6 +912,8 @@ def substantial_tool_use(event: dict[str, Any]) -> tuple[bool, str]:
         return new_file or added_lines >= 5, (
             f"apply_patch:new={new_file}:added_lines={added_lines}"
         )
+    if _tool_name(event) == "Agent" and tool_input.get("subagent_type") == "Explore":
+        return False, "Agent:read_only_explore"
     if base in {"Agent", "Task", "spawn_agent"}:
         prompt = tool_input.get("prompt") or tool_input.get("message")
         size = len(prompt) if isinstance(prompt, str) else 0
@@ -1055,13 +1177,92 @@ def _guidance(reason: str, session_id: Any = None) -> str:
     return text
 
 
+def _status_stop_marker(session_id: str) -> Path:
+    state_root = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
+    identity = str(prior_work.default_manifest_path().resolve()) + "\0" + session_id
+    return state_root / "prior-work-status-stop" / hashlib.sha256(identity.encode()).hexdigest()
+
+
+def _clear_status_stop_marker(session_id: str) -> bool:
+    try:
+        _status_stop_marker(session_id).unlink()
+        return True
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+
+
+def _prompt_identity(event: dict[str, Any]) -> str | None:
+    value = event.get("prompt_id")
+    return value if isinstance(value, str) and value else None
+
+
+def update_status_stop_scope(
+    prompt: str, session_id: str, prompt_id: str | None
+) -> None:
+    """Let standalone status questions finish while retaining the write gate."""
+    if (GENERATED_PREFIX.match(prompt) or NON_USER_PROMPT.search(prompt)
+            or HOOK_GUIDANCE_MARKER in prompt):
+        return
+    status_only = bool(prompt_id) and re.fullmatch(
+        r"(?:检查|查看|核对|看看|看)(?:一下|下)?(?:当前)?(?:现状|进度|状态)[。？！?.!]*",
+        prompt.strip(),
+    ) is not None
+    marker = _status_stop_marker(session_id)
+    if not status_only:
+        if marker.exists():
+            try:
+                manifest = _manifest()
+                current = prior_work.load_requirement(manifest, session_id)
+                if current is not None and current.get("status_only_stop") is True:
+                    prior_work.set_prompt_scope(
+                        manifest, session_id,
+                        active=current.get("active_for_prompt") is not False,
+                        expected_requirement=current,
+                        status_only_stop=False, status_only_prompt_id=None,
+                    )
+            except (prior_work.PriorWorkError, OSError):
+                pass
+            _clear_status_stop_marker(session_id)
+        return
+    try:
+        manifest = _manifest()
+        current = prior_work.load_requirement(manifest, session_id)
+        if current is None or not current.get("required"):
+            _clear_status_stop_marker(session_id)
+            return
+        marker.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        marker.touch(mode=0o600, exist_ok=True)
+        if (current.get("status_only_stop") is True
+                and current.get("status_only_prompt_id") == prompt_id):
+            return
+        prior_work.set_prompt_scope(
+            manifest, session_id,
+            active=current.get("active_for_prompt") is not False,
+            expected_requirement=current,
+            status_only_stop=True, status_only_prompt_id=prompt_id,
+        )
+    except (prior_work.PriorWorkError, OSError):
+        _clear_status_stop_marker(session_id)
+        return
+
+
 def handle_user_prompt(event: dict[str, Any]) -> dict[str, Any] | None:
     prompt = event.get("prompt")
     session_id = event.get("session_id")
     if not isinstance(prompt, str) or not prompt.strip():
         return None
+    # Ordinary followups and machine envelopes cannot create a requirement.
+    # Avoid receipt/source validation work until the prompt actually needs it;
+    # an existing explicit-history requirement remains intact.
+    if isinstance(session_id, str) and session_id:
+        update_status_stop_scope(prompt, session_id, _prompt_identity(event))
+    initial = classify_prompt(prompt)
+    if initial == "none":
+        return None
     if not isinstance(session_id, str) or not session_id:
-        if classify_prompt(prompt) == "required_prior_signal":
+        if initial == "required_prior_signal":
             return _inject(
                 "Prior-work retrieval applies, but this hook event has no session_id; "
                 "do not produce until the session identity and receipt can be recorded."
@@ -1071,7 +1272,7 @@ def handle_user_prompt(event: dict[str, Any]) -> dict[str, Any] | None:
         manifest = _manifest()
         current = prior_work.load_requirement(manifest, session_id)
     except prior_work.PriorWorkError as error:
-        if classify_prompt(prompt) == "required_prior_signal":
+        if initial == "required_prior_signal":
             return _inject(
                 f"Prior-work manifest is unavailable ({error}). Fix the explicit "
                 "manifest before substantial production; do not silently fall back."
@@ -1130,6 +1331,24 @@ def handle_stop(event: dict[str, Any]) -> dict[str, Any] | None:
         if (requirement is None or not requirement.get("required")
                 or requirement.get("active_for_prompt") is False):
             return None
+        if requirement.get("status_only_stop") is True:
+            marker_exists = _status_stop_marker(session_id).exists()
+            prompt_id = _prompt_identity(event)
+            prompt_matches = (
+                prompt_id is not None
+                and requirement.get("status_only_prompt_id") == prompt_id
+            )
+            prior_work.set_prompt_scope(
+                manifest, session_id, active=True,
+                expected_requirement=requirement,
+                status_only_stop=False, status_only_prompt_id=None,
+            )
+            _clear_status_stop_marker(session_id)
+            if marker_exists and prompt_matches:
+                return None
+            # The exception is bound to one prompt id and marker. If either is
+            # missing or belongs to another turn, clear the stale state and fall
+            # through to normal receipt validation instead of failing open.
         error = _receipt_error(manifest, session_id)
     except prior_work.PriorWorkError as error:
         return _stop_block(
@@ -1209,6 +1428,7 @@ def selftest() -> None:
                 "reuse known contract",
                 ["known existing"],
                 "selftest-session",
+                filesystem_scopes=[str(root)],
             )
             candidate = run["candidates"][0]
             prior_work.complete(

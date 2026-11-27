@@ -53,9 +53,11 @@ whether each field is something the tool *measured*.
 | `error.retryable` | must stay `false`; a `true` here invites a blind retry loop |
 
 `--dry-run` claims matter too: `info()` rewrites `wrote X` to `[dry-run] would
-write X`, and `analysis_only` tools (`probe`, `check`, `sync`, `multicam`,
-`scenes`, `cropdetect`, `report`, `silence`, `loudness`, `stabilize`) do run
-FFmpeg to measure. A change that makes a writing tool print a write claim under
+write X`, and `analysis_only` tools (`check`, `sync`, `multicam`, `scenes`,
+`cropdetect`, `report`, `silence`, `loudness`, `stabilize`) do run FFmpeg to
+measure. `overlay` is one only for a multi-line `--text` on FFmpeg 8.0, 8.0.1
+or 8.1.0 (it measures each line on a generated frame); otherwise its dry run
+runs no ffmpeg. `probe` is not one of them (`ffmpeg_execution: none`). A change that makes a writing tool print a write claim under
 dry-run is a defect.
 
 See `references/result-honesty.md` for the code pointers and the exact test names
@@ -98,7 +100,7 @@ applicable rule against the tree:
   go in `INSPECTION` instead.
 - **A regression test, or the fix is not done.** `CONTRIBUTING.md` is explicit: a
   fix without a test that would have caught the original bug is not finished.
-- **Stdlib-only, Python 3.9+.** No new runtime dependency; every script must work
+- **Stdlib-only, Python 3.10+.** No new runtime dependency; every script must work
   with nothing but `ffmpeg`/`ffprobe` on `PATH`.
 - **Scope boundary.** No AI/LLM content judgement, no cloud or API keys, no raw
   `ffmpeg`/`ffprobe` shell invocation outside `scripts/*.py`, no mutation of input
@@ -110,12 +112,12 @@ applicable rule against the tree:
 ## Run the gate, then read it honestly
 
 ```bash
-npm test                              # tests/test_all.py + tests/test_contract.py
+npm test                              # tests/run_parallel.py: test_all.py's nine modules + tests/test_contract.py
 npm run release-check                 # packaging + installer + MCP + doctor + full suite
 python3 scripts/_contract.py doctor   # what this machine can actually run
 ```
 
-CI is a three-OS matrix (Linux/macOS/Windows) across FFmpeg 5.1, 6.1, 7.1 and
+CI is a three-OS matrix (Linux/macOS/Windows) across FFmpeg 6.1, 7.1 and
 8.x/9.x. A change that passes locally on one FFmpeg major is not verified. Report
 a red check as its own statement — never a parenthetical under a "done" claim —
 and confirm green after the run finishes rather than predicting it. See
@@ -149,6 +151,9 @@ and claim-honesty.
   and how to check for drift.
 - **`references/review-checklist.md`** — the runnable pre-commit and pre-merge
   checklist with exact commands.
+- **`references/reviewer-findings.md`** — the twenty questions an outside reviewer
+  kept asking across 353 findings (#92 to #435). Read it before every push; add a
+  question when a finding fits none of them.
 
 ### Note for this repository (ffmpeg-skill)
 

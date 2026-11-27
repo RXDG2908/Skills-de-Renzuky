@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { compileWorkflow } from '../renderers/workflow/workflow-compiler.mjs';
+import { compileWorkflow } from '../archify/renderers/workflow/workflow-compiler.mjs';
 
 function document(semanticChecks) {
   return {
@@ -9,6 +9,7 @@ function document(semanticChecks) {
     diagram_type: 'workflow',
     meta: {
       title: 'Workflow semantic contract fixture',
+      output: 'workflow-semantic-contract.html',
       legend: { mode: 'hidden' },
     },
     lanes: [

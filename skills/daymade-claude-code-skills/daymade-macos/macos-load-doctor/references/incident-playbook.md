@@ -127,6 +127,14 @@ not retrofitted after the incident. When diagnosing "high rate but owned"
 load, ask first "is some test/batch running unthrottled" before treating it
 as a runaway.
 
+For a Git-heavy test or validation chain, identify the exact suite and repeated
+operation before rerunning it. Reuse unchanged checks through the repository's
+CI owner and cover only changed inputs. Reduce repeated repository setup or
+proof work at its owning layer: an immutable seed with independent fixture copies
+can preserve isolation, while a cache needs explicit content/policy identity.
+Verify verdicts and isolation as well as invocation cost; fewer Git calls alone
+does not establish a correct or usable result.
+
 ## Case 3 — a fleet of guards: the irrelevant path's per-call cost
 
 **Symptom:** all-day elevated CPU with no runaway process anywhere; the
@@ -157,17 +165,150 @@ to be noticed. Only the cumulative-TIME reading finds it. The app's own
 periodic-scan feature was the loop; disabling that feature (owner's call)
 ended the burn without touching the app.
 
+## Measurement controls
+
+For a confirmed hot preservation or verification script, scope inspection to
+the path and operation attributed to its PID. Measure source reads, potential
+retained-copy reads and final verification separately. First test whether an
+expensive comparison runs after type, mode or size already rules out a match.
+A controlled replay can prove wasted work and show its cost on that input.
+Attribute the original process's CPU to that work only if a runtime trace or
+equivalent evidence from the original run supports it.
+
+Use these controls when snapshot counts or computed CPU rates could change the
+diagnosis. Stop measuring once the mechanism and the next authorized action are
+decided; these controls do not require a new monitor or a fleet-wide replay.
+
+- **Calibrate CPU units before reporting percentages.** Record the API/version,
+  field layout, counter units and time conversion. Compare an owned short CPU
+  workload against an independent CPU-time source such as `getrusage`, or compare
+  a stable PID's interval with `ps` cumulative `TIME`. In one Apple Silicon probe,
+  treating the observed Mach ticks as nanoseconds underestimated CPU by about
+  41.7 times. Obtain the current `mach_timebase_info` ratio when the counter is
+  Mach time; do not reuse that factor on another API or machine. A disagreement
+  invalidates the rate until explained. Retain the original result and label its
+  corrected derivative; withdraw dependent claims at their actual consumers.
+- **Bind an interval to a process identity.** Check PID and birth identity before
+  subtracting counters; exits, permission failures and PID reuse are unknown,
+  not zero. Divide by measured monotonic elapsed time. Name the denominator:
+  100% of one core differs from 100% of the whole machine. Keep own CPU, live
+  child CPU and reaped-child accounting separate to avoid double-counting.
+- **Sample short-lived work before it disappears.** When two snapshots leave a
+  coverage gap, use a short bounded process-list sample through the native API
+  in one already-running observer, rather than spawning `ps` in a tight loop.
+  Capture a new PID's parent identity and executable immediately, including its
+  parent chain while available. Keep unavailable ownership unknown. Exclude the
+  observer's own work, record the actual interval/cadence, and report distinct
+  observed births per elapsed second as a lower bound. Even rapid polling misses
+  lifetimes shorter than its cadence; only a complete, appropriately authorized
+  event trace can support a complete event count. Do not dump argv or environment
+  contents to attribute a process.
+
+### A profiler's cleanup must preserve the application
+
+Use this when a diagnostic signal, inspector or injected callback changes a live
+process. Prefer an owned isolated process with the same runtime version; exercise
+both probe entry and cleanup there before applying an authorized live probe.
+Retain the target's PID/birth identity, original business health and recovery
+entry. Do not evaluate an untested cleanup callback inside the live service.
+
+A closed debugging port is not proof of successful cleanup: the application may
+have crashed. Read the process identity and business endpoint independently after
+cleanup, then verify the original activity (for example, a natural collection
+round) advances. If the application exited, label the probe failed, preserve the
+error and restore the authorized version through its existing service owner.
+Report the interruption and verify recovery before continuing performance work.
+Peer agreement alone does not authorize interrupting another session's work.
+
+## Duplicate scheduled work
+
+When a scheduled job repeatedly conflicts, retries, or times out, trace who
+starts each round and who consumes its result. Use the loaded service
+configuration and the receiver's results to match input identity, destination,
+and observation times across routes. Two different schedulers, possibly on
+different machines, can repeat the same expensive work. A shared executable,
+similar inputs, or one conflict response is insufficient to establish that.
+Stop taking more resource samples when the next decision can be made from
+this evidence.
+
+For example, a hub polls a machine while its timer sends snapshots to the
+same source identity. The hub advances the shared sequence between pushes,
+and the sender re-collects on conflicts. After an authorized cutover, check
+that the redundant timer is inactive and that the receiver publishes a new
+snapshot from the retained route with the task coverage users depend on.
+Two jobs publishing separate candidates or destinations can both be necessary.
+
+One necessary job can still repeat expensive work internally. First establish
+which inputs, outputs, and checks its consumer requires. Attribute the cost of
+full exports, Git LFS object hydration, content identity verification, and
+scanning separately. Before reusing work, prove that the materialized bytes and
+the applicable scan scope, rules, and scanner version still match. Reuse prior
+verified byte evidence when it still binds the current input identities and
+export settings. Re-export only when that identity cannot otherwise be proved.
+
+Compare a cold run, an unchanged rerun, and a run with one changed input. Use
+the same job and scope. Record per-stage time and which inputs were exported,
+hydrated, verified, or scanned. Compare reused and fresh scanner outcomes on
+small synthetic cases for clean input, a known finding, and a scanner error.
+Require the same verdicts and ensure that an error never admits reuse. Verify
+that the changed input gets checked and that the consumer still receives the
+required result. Keep the verdict comparison off the production tree.
+
+Record desktop recovery separately. Verify the original typing, scrolling,
+or window-switching symptom in actual use when available. A fresh snapshot
+proves the collection still works. Resource measurements describe the host
+at their sample time. Leave desktop recovery unverified without an actual
+interaction observation.
+
+### Capture a slow round while it is active
+
+Capture the job label when available, the run start time and the target PID
+with its start time and parent. Read any existing stage timestamps
+for lock acquisition, expensive input work and output generation. If they
+leave the current stage ambiguous, take one bounded stack or progress sample
+of the active worker or child while it still belongs to that run. Use the
+receiving artifact and exit status to confirm completion.
+
+For example, a usage-report job can spend time waiting for its shared lock,
+refreshing the index or rendering the report. An index child with CPU activity
+establishes its stage at the sample time. Only matching stage boundaries
+establish the duration. If the run has exited and only total elapsed time was
+recorded, keep the stage split unknown and use the existing run records.
+
 ## Writing the report
 
-Hand the owner a self-contained bundle:
+Explain the work in terms the owner can act on. For a process question, use a
+compact table such as:
 
-1. The load reading (`vm.loadavg`, all three numbers).
-2. The census excerpt that indicts (children-per-parent, cumulative time,
-   or instantaneous — whichever fired), with the suspect's full parent
-   chain up to something ownable.
-3. The classified shape (fan-out / pool / leak candidate / confirmed leak /
-   storm / busy loop / cascade) and the
-   one-line mechanism.
-4. The proposed remediation and its authorized executor.
-5. What you could not verify (probe blind spots, like Case 1's empty
-   client-side log) — named, not smoothed over.
+| Process / PID or task group | Product/task and actual operation | Evidence, current state and unknowns |
+|---|---|---|
+
+Name the concrete test, scan, export or collection job. A runtime such as Node,
+Python or a shared app-server is a host, not the final business attribution.
+Use parent/child links to group one operation; keep independent jobs and distinct
+repository refs separate. Where deployed code matters, read the effective
+executable/source path and version rather than substituting the checkout's HEAD.
+
+Capture PID and birth identity with the targeted command/parent evidence while
+the process is alive. For an exited process, consult an already-recorded,
+time-matched dossier or process snapshot, checking its capture status and identity.
+If none covers it, leave the work unknown; a reused PID or current parent does
+not identify the old process. Do not repeat a costly business job merely to
+recreate an attribution record. Keep credentials and full environment contents
+out of the report.
+
+Mark each row active, observed exited, or unknown at the stated observation
+time. For example, a migration-contract test can be sustained compute; an export
+launcher, Git and LFS helper can be one task; a collector can run after its page
+closes. Those observations establish what ran, not whether it was redundant,
+faulty or responsible for lag. When progress is unclear, name the bounded
+stack/progress observation needed to decide it.
+
+For a diagnosis or repair report, additionally include the original user-visible
+symptom, the relevant load/census window (retain all three `vm.loadavg` values),
+the supported workload shape and mechanism (or the exact remaining causal gap),
+and the proposed intervention, its authorized executor and recovery path.
+Read the actual consumer after intervention: usability and retained
+business capability decide recovery; a lower count, merged patch or green test
+alone does not. A snapshot-only explanation can end with the table and its
+evidence limits; it does not require inventing a fault or remediation.

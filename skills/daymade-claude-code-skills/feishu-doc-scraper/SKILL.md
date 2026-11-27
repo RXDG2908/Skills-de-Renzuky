@@ -26,6 +26,7 @@ snapshot commands, interpretation and coverage checks.
 
 - Git: faithful Markdown plus structured CSV/JSON/HTML, source locators, revision/permission state, byte counts, MIME types, and hashes.
 - Platform original: Feishu remains the source of record for raw binary attachments when the stable document/file token is still retrievable. A local download is an optional cache and may be absent on a fresh clone.
+- NAS retention: when the selected archive already uses an authorized NAS backend, follow the [NAS storage contract](references/archive-storage-contract.md#nas-retained-external-media), including original source identity and full retained-file integrity.
 - OSS/object storage: only when the archive needs an independent durable copy or the platform source is not a reliable long-term retrieval path. Uploading is a separate authorized operation, not a fallback the extractor chooses by itself.
 
 Before filing an archive, declare this split in an artifact manifest and run the bundled storage validator. The complete schema and examples are in **[references/archive-storage-contract.md](references/archive-storage-contract.md)**.
@@ -41,6 +42,15 @@ enumerate its actual resource types, then load only those handlers. Record body,
 attachments, independent retention and reader acceptance separately. An attachment
 batch alone never establishes completion of the document's reference graph.
 
+For website links, Bilibili, YouTube or direct-media links in the body, load
+[external video discovery and handoff](references/external-video-resources.md).
+Enumerate clickable and plain-text URLs on every captured body; opaque websites
+remain link locators until selected for inspection. Use the reference's batch
+scope/volume preflight before mass acquisition or cloud creation. Discovery,
+text capture and media acquisition have separate completion states. Delegate
+authorized acquisition to the installed platform/storage owner with the user's
+selected part or playlist range.
+
 For failed media exports, original-preview retrieval, or an Obsidian reading handoff, load
 [original media and reader handoff](references/original-media-and-reader.md).
 Use its verified-preview downloader and API-capture renderer before expanding
@@ -52,19 +62,27 @@ hands off to favorites-search without changing this Skill's filing ownership.
 
 ## Choose the path
 
+Before the first linked-resource read, load `lark-cli-router` and follow its
+[source account binding](https://github.com/daymade/claude-code-skills/blob/main/lark-cli-router/references/source-account-binding.md).
+Retain the selected profile and identity for every branch below.
+
 ```
-Is the source a Feishu/Lark URL (wiki / docx / sheets / minutes / base)?
-├── YES → is lark-cli installed and authenticated to that tenant?
-│        ├── YES → PATH A: lark-cli API extraction  (primary — start here)
-│        │         └── hit code 131006 / 99991679 (permission denied)?
-│        │              └── PATH B: owner-exported .docx → faithful Markdown
-│        └── NO  → install/auth lark-cli first (it is worth it); only if
-│                  truly impossible → PATH D: browser DOM fallback
-├── the URL is a Minutes / 妙记 link, or a doc references one → PATH C: Minutes transcript
-└── you were handed an exported .docx (not a URL) → PATH B
+What is the source?
+├── Minutes / 妙记 URL, or a document references one → PATH C: Minutes transcript
+├── Owner-exported .docx → PATH B: faithful Markdown
+└── Other Feishu/Lark URL (wiki / docx / sheets / base)
+    ├── CLI available and source account bound → PATH A: API extraction
+    │   └── Body-read permission refused → PATH B: owner-exported .docx
+    └── CLI/auth prerequisite missing → use lark-cli-router's preparation route;
+        if unavailable, use PATH D only with an authorized browser session
 ```
 
 **Resolve wiki nodes before choosing a handler.** Use the actual `obj_type` and its installed CLI guide; for example, `bitable` uses `lark-base`. A `3380002 Unsupported document type` response from `docs +fetch` identifies a handler mismatch, not a permission denial. If the required guide is unavailable, retain the token and type in the worklist as unextracted.
+
+For Wiki Base/Sheets with a bound account, use [table capture](references/table-capture.md)
+and `scripts/capture_table.py` for faithful exports, readable records and attachment
+provenance. It normalizes Wiki locators, preserves structured CLI errors from both
+streams, and keeps unsupported fields, truncation or missing attachments partial.
 
 A collection/hub is just a docx whose body references other docs — **Path A handles it by recursively following the reference graph**, not by visiting pages in a browser.
 
@@ -101,21 +119,11 @@ This does not conflict with any "Claude/Anthropic domains must use the proxy" ru
 - `…/sheets/<token>` — spreadsheet, use the sheets commands (see reference).
 - `…/minutes/<token>` — Minutes, go to **Path C**.
 
-**3. Fetch the body programmatically — never via the model.** The body field moved across lark-cli versions, so probe both rather than hard-coding one (this keeps working whichever version is installed):
-
-```bash
-lark-cli docs +fetch --doc <obj_token> --format json > /tmp/fetch.json 2> /tmp/fetch.err
-# ≤1.0.32: clean Markdown in .data.markdown.
-# 1.0.55: body moved to .data.document.content as HTML (.data.markdown is null).
-if jq -e -r '.data.markdown // empty' /tmp/fetch.json > "<sanitized-title>.md" && [ -s "<sanitized-title>.md" ]; then
-  : # got clean Markdown directly
-else
-  jq -r '.data.document.content' /tmp/fetch.json > "<sanitized-title>.html"
-  pandoc -f html -t gfm "<sanitized-title>.html" > "<sanitized-title>.md"
-fi
-```
-
-⚠️ **`<sanitized-title>` must be a distinct name per document, never the literal string "source" reused across fetches.** Step 4 below fetches multiple documents (the hub, then every child it references) into the same working directory — running this exact snippet twice with a hardcoded `source.md`/`source.html` would let the second fetch silently overwrite the first document's saved body before you ever got to check it. The rest of this section still says "`source.html`"/"`source.md`" as shorthand for *whichever document's own saved files you're currently looking at* — not one shared filename for the whole collection.
+**3. Fetch the body programmatically — never via the model.** Use the
+[body capture procedure](references/lark-cli-api-extraction.md#step-3-fetch-the-body-programmatically),
+which owns the executable recipe, output naming, body-field selection and failure
+handling. The `source.html` / `source.md` names below refer to that document's own
+saved files, not shared filenames for the collection.
 
 ⚠️ **On this pandoc branch, `pandoc -f html -t gfm` silently strips several of Feishu's custom embedded tags — verified against real documents, 2026-08-16/17, and the damage is worse the deeper you look:**
 - **whiteboard** (`<whiteboard token="…">`, an inline diagram block) vanishes with zero trace. Confirmed on a real document: 3 raw tags in `.data.document.content` → 0 trace in the pandoc-converted `source.md` (`grep -c whiteboard` found 3 hits in the raw HTML, 0 in the converted Markdown).
@@ -128,7 +136,7 @@ Because the loss is real and type-dependent, **extraction (step 4) and the resid
 
 `--format markdown` is **not** a valid value (lark-cli warns and falls back to json). Keep stdout and stderr separate — a harmless `[deprecated]` line goes to stderr, and piping `2>/dev/null` *and* `jq` together produced a false `Exit code 5` in practice. The body must reach disk via `jq`/`pandoc`, never retyped or summarized by the model — paraphrasing silently corrupts source text, the single most important fidelity rule. (pandoc only re-renders HTML structure to Markdown; it does not rewrite prose — the tag-stripping above is a structural loss, not a prose-fidelity one, which is why source.html must stay on disk and stay authoritative for rich-media references.)
 
-**4. If it's a collection/hub, follow the reference graph (BFS) within the user's authorized capture scope.** The hub body contains `<mention-doc>` (real raw tag: `<cite doc-id="…">`), `<sheet>`, `<image>` (real raw tag: `<img src="…">`) tags, `<whiteboard token="…">` blocks, and cross-tenant / Minutes / Tencent-Meeting URLs. Extract every reference, dispatch by type, fetch, and **repeat on each newly fetched doc until no new references remain** (leaf nodes) — **except `whiteboard`, which is never fetched or recursed**: it's inline visual content, not a link to another document (see the dedicated instruction below). The caller applies the user's selected roots, depth and resource set: a reference beyond that scope stays a recorded locator (URL/token + title), marked not-captured in the worklist, and does not become a required fetch. A full-collection request still uses BFS until all in-scope branches reach leaves. Use the bundled extractor so nothing is silently missed (a missed reference = a missing document, the #1 hub-scraping failure):
+**4. If it's a collection/hub, follow the reference graph (BFS) within the user's authorized capture scope.** The hub body contains `<mention-doc>` (real raw tag: `<cite doc-id="…">`), `<sheet>`, `<image>` (real raw tag: `<img src="…">`) tags, `<whiteboard token="…">` blocks, cross-tenant / Minutes / Tencent-Meeting URLs and external video links. Extract every reference, dispatch by type, fetch, and **repeat on each newly fetched doc until no new references remain** (leaf nodes) — **except `whiteboard`, which is never fetched or recursed**: it's inline visual content, not a link to another document (see the dedicated instruction below). External videos enter the resource worklist and owner handoff, not Feishu recursion. The caller applies the user's selected roots, depth and resource set: a reference beyond that scope stays a recorded locator (URL/token + title), marked not-captured in the worklist, and does not become a required fetch. A full-collection request still uses BFS until all in-scope branches reach leaves. Use the bundled extractor so nothing is silently missed (a missed reference = a missing document, the #1 hub-scraping failure):
 
 ```bash
 python3 scripts/feishu_extract_refs.py "<sanitized-title>.html"   # → JSON list of {type, ref, title, dispatch}
@@ -162,11 +170,22 @@ equate a zero-reference result with completeness before checking raw capture tag
 
 ## Path B — permission denied → owner-exported .docx
 
-`lark-cli wiki spaces get_node` returning `code 131006 … node permission denied, user needs read permission` (or fetch returning it) is a **hard Feishu-side boundary**. lark-cli, anonymous curl, and the browser all fail it — this has been verified exhaustively; do not spend cycles trying to bypass it. The only correct move: ask the permission holder to export the doc as `.docx` and send it back out-of-band, then convert with fidelity (font-size→heading and `w:shd`→highlight restoration, then visual verification). Full procedure: **[references/docx-export-to-markdown.md](references/docx-export-to-markdown.md)**.
+After source account binding, `code 131006 … node permission denied, user needs read permission` from `wiki spaces get_node` or `docs +fetch` is a **Feishu-side body-read boundary for that identity**. Do not retry it through curl, another transport or an unbound account. Ask the permission holder for an owner-exported `.docx`, then convert with fidelity. Full procedure: **[references/docx-export-to-markdown.md](references/docx-export-to-markdown.md)**. Minutes scope and per-minute errors follow **[Path C](#path-c--feishu-minutes-妙记-transcript)** instead.
 
 ## Path C — Feishu Minutes (妙记) transcript
 
-`lark-cli minutes` only returns metadata and can download audio/video — it **cannot** export the text transcript. The transcript comes from a native endpoint called through `lark-cli api`, and needs an extra scope granted via a device-flow login. Native AI transcription is far better than downloading the media and re-running ASR — never do the latter. Endpoint, scope name, the device-flow timeout trap, and per-minute (not per-tenant) permission behavior: **[references/feishu-minutes-transcript.md](references/feishu-minutes-transcript.md)**.
+Read the current `lark-cli-router` and its version-matched `lark-meeting` guide;
+`minutes +detail --transcript` exports the native text transcript, including
+speaker labels and timestamps. Bind the source's already-authorized profile
+before the first read and retain its explicit `--profile` and `--as` throughout.
+Read each requested minute's result and returned transcript path; batch process
+success alone does not prove every transcript was exported. Do not start a new
+login/scope grant merely because the active organization cannot read the source.
+Follow the domain's actual permission result without browser/raw-API workarounds.
+Keep the native transcript rather than downloading media to re-run ASR.
+Export paths, raw-endpoint format variants and scope-error handling are in
+**[references/feishu-minutes-transcript.md](references/feishu-minutes-transcript.md)**;
+use the installed guide when its command contract differs from historical examples.
 
 ## Path D — browser DOM fallback (last resort)
 
@@ -181,7 +200,10 @@ These are the rules whose violation silently ruins the output. Each has a reason
 - **Transcripts come from the platform's native transcription, never re-ASR.** Downloading media and transcribing again loses speaker labels, timestamps, and accuracy.
 - **A generated docx Markdown is not done until it has been *visually* verified** against the source (render to image, read it). Feishu-exported docx uses font-size+bold for headings rather than Word heading styles, so a "no errors, word count matches" check passes while the entire heading hierarchy is silently flat. Text-level checks cannot catch this.
 - **Do not grind on the legacy docx image CLI methods.** Their failures through 1.0.32 do not decide a current browser original-preview permission. When body capture works but export/preview fails, use the operation-specific branch in [original media and reader handoff](references/original-media-and-reader.md); otherwise register the source tokens and report the unresolved image gap.
-- **Rich-media tag verification must run on each document's own `.html`, never its `.md`, on the pandoc fallback path — and each document needs its own filename, not a shared literal `source.html`.** `pandoc -f html -t gfm` silently strips Feishu's custom embedded tags — verified on a real document: 3 raw `whiteboard token="…"` tags in `.data.document.content` left zero trace in the converted `.md` (2026-08-16). Checking only the `.md` for residual tags on this path always reports "clean," even when content was silently discarded; reusing one hardcoded filename across a hub's multiple fetches (step 3) would additionally let a later document silently overwrite an earlier one's raw capture before it was ever checked.
+- On the pandoc branch, follow the API SOP's
+  [rich-media extraction and leaf gate](references/lark-cli-api-extraction.md#step-5-the-reference-graph-recursion-collectionshubs).
+  It defines the source representation to check; the body-capture procedure owns
+  per-document filenames and existing-output refusal.
 - **Never equate "downloaded" with "belongs in Git/LFS."** Raw video, Office files, PDFs, and images default to the Feishu original plus a stable locator; the local file is a cache. Git stores structured/searchable derivatives and provenance. OSS is an explicit durability route when source-only retention is insufficient. Run `python3 scripts/check_archive_storage.py <artifact-manifest.json>` before a package is committed.
 - **HTTP 200 from anonymous curl ≠ accessible.** A Feishu login wall returns 200 with a body containing `accounts.feishu.cn` / `login` / `passport` / an empty `<title>`. Check the body, never infer "public" from the status code.
 - **A file "not found" by a search agent is not authoritative.** Verify against authoritative sources before concluding (this is general Inference Discipline; relevant when locating where ingested content already lives).
@@ -193,9 +215,10 @@ Stop only when all that apply are true:
 
 - Every fetched body reached disk via `jq`/script, not retyped by the model.
 - Apply the discussion acceptance rules in [comments and feedback](references/comments-and-feedback.md).
-- **Every fetched document — a lone doc as much as a collection**: every hit from the residual rich-media-tag check (Path A step 5, run recursively over the whole working directory) maps to a handled artifact — every `mention-doc`/`cite doc-id=`/`sheet`/cross-tenant reference was **followed** to a fetched leaf file **or explicitly recorded as outside the user's authorized capture scope** (roots/depth/resource set; a beyond-scope reference stays a locator in the worklist, marked not-captured), and every `whiteboard` reference was **exported and read** (not followed — a whiteboard is inline visual content, never a link to recurse into). Raw binaries then map to a stable platform/OSS locator plus optional verified local cache; structured/searchable derivatives map to versioned files. This is not a collections-only check: a standalone document can contain an unresolved `whiteboard` with zero other documents involved. Each document's own `.html` legitimately keeps showing its tags forever (it's an immutable raw capture, never rewritten — as long as each document got its own filename per step 3) — don't chase the grep itself to a literal zero.
+- **Every fetched document — a lone doc as much as a collection**: every hit from the residual rich-media-tag check (Path A step 5, run recursively over the whole working directory) maps to a handled artifact — every `mention-doc`/`cite doc-id=`/`sheet`/cross-tenant reference was **followed** to a fetched leaf file **or explicitly recorded as outside the user's authorized capture scope** (roots/depth/resource set; a beyond-scope reference stays a locator in the worklist, marked not-captured), and every `whiteboard` reference was **exported and read** (not followed — a whiteboard is inline visual content, never a link to recurse into). Raw binaries then map to a stable platform/NAS/OSS locator plus optional verified local cache; structured/searchable derivatives map to versioned files. This is not a collections-only check: a standalone document can contain an unresolved `whiteboard` with zero other documents involved. Each document's own `.html` legitimately keeps showing its tags forever (it's an immutable raw capture, never rewritten — as long as each document got its own filename per step 3) — don't chase the grep itself to a literal zero.
 - The artifact manifest passes `python3 scripts/check_archive_storage.py <manifest>`: no raw binary is declared as Git storage, every external artifact has a stable locator, and every local cache is clearly marked as non-authoritative.
 - Original-file requests also meet [attachment archive acceptance](references/attachment-archives.md#acceptance): reconcile all requested originals and any separate retention requirement. Keep actual-reader status unverified until the reader gate passes.
+- External video links meet the [resource-state and completion rules](references/external-video-resources.md#resource-states-and-completion): reconcile in-scope media separately from body/transcript capture, retain part/playlist identity, and explicitly report link-only, inaccessible and outside-scope items.
 - Local reader-facing delivery follows the [completion gate](references/original-media-and-reader.md#delivery-completion-gate). A conversion or storage check is not reader acceptance. User-excluded checks remain excluded and unverified; do not expand the task or fabricate a receipt to force a ready state.
 - `LC_ALL=C grep -rl $'\xef\xbf\xbd' .` is empty.
 - docx path: rendered to an image and visually compared to the source; heading hierarchy and highlights match (see docx reference's checklist).
@@ -218,13 +241,13 @@ Verified dead-ends — retrying them only wastes the session. Full table with fa
 - [scripts/fetch_comments.py](scripts/fetch_comments.py) — executable comment-capture interface.
 - [scripts/archive_attachments.py](scripts/archive_attachments.py) — download captured source-card originals, verify bytes and Office/ZIP structure, and generate a storage manifest; follow [attachment archives](references/attachment-archives.md) for scope and recovery.
 - [scripts/render_api_capture.py](scripts/render_api_capture.py) — render the saved API body using its captured title and manifest-local attachments; conversion does not establish reader acceptance.
-- `scripts/feishu_extract_refs.py` — deterministic reference-token extractor; the recursion engine's core. Run it once per fetched document, on that document's own `<sanitized-title>.html` (prefer over `.md` — step 3), to enumerate `<mention-doc>`/`<sheet>`/`<image>`/`<whiteboard>`/cross-tenant/Minutes/Tencent-Meeting references as JSON.
+- `scripts/feishu_extract_refs.py` — deterministic reference-token extractor; the recursion engine's core. Run it once per fetched document, on that document's own `<sanitized-title>.html` (prefer over `.md` — step 3), to enumerate `<mention-doc>`/`<sheet>`/`<image>`/`<whiteboard>`/cross-tenant/Minutes/Tencent-Meeting references and external Bilibili/YouTube/direct-media locators as JSON.
 - `scripts/restore_docx_headings.py` — for Path B: reads true font sizes via python-docx, maps them to heading levels, restores `w:shd` highlights to Obsidian `==…==`, without retyping body text.
 - `scripts/feishu_dom_capture.js` — Path D: injectable end-to-end browser DOM capture.
 - `scripts/download_feishu_images.py` — Path D: SSR image extraction when browser automation is unavailable.
 - `scripts/build_feishu_markdown.py` — Path D: render a capture manifest into Markdown.
 - `scripts/check_heading_coverage.py` — coverage verification (both paths).
-- `scripts/check_archive_storage.py` — fail-closed validator for the source/Git/OSS storage split; blocks raw binaries declared as Git artifacts.
+- `scripts/check_archive_storage.py` — fail-closed validator for the source/Git/NAS/OSS storage split; blocks raw binaries declared as Git artifacts.
 - `references/lark-cli-api-extraction.md` — Path A full reference (commands, recursion, sheets, cross-tenant).
 - `references/feishu-minutes-transcript.md` — Path C native transcript API + scope auth.
 - `references/permission-and-failure-boundaries.md` — error codes + the full Do-NOT-attempt table.

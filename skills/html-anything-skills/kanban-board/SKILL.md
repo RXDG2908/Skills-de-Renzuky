@@ -1,21 +1,50 @@
 ---
 name: kanban-board
-zh_name: "看板 / Kanban"
-en_name: "Kanban Board"
-emoji: "📌"
-description: "To do / In progress / In review / Done 四列, 卡片 + 头像 + 泳道"
-category: dashboard
-scenario: operations
-aspect_hint: "桌面 1440"
-tags: ["kanban", "trello", "sprint", "看板"]
+description: |
+  Kanban / task board with columns (To do / In progress / In review / Done),
+  draggable-looking cards, assignee avatars, swimlanes, and a top filter
+  bar. Use when the brief mentions "kanban", "task board", "sprint board",
+  "trello", "看板".
+triggers:
+  - "kanban"
+  - "task board"
+  - "sprint board"
+  - "trello"
+  - "jira board"
+  - "看板"
+od:
+  mode: prototype
+  platform: desktop
+  scenario: operations
+  preview:
+    type: html
+    entry: index.html
+  design_system:
+    requires: true
+    sections: [color, typography, layout, components]
+  craft:
+    requires: [state-coverage, laws-of-ux]
+  example_prompt: "Make me a kanban board for a 5-person growth squad mid-sprint — backlog, doing, review, done."
 ---
 
-【模板: Kanban 看板】
-【意图】类 Trello 的 Kanban 单页。
-【布局】
-- 顶部 filter bar (assignee / label / search)
-- 4 列: To do / In progress / In review / Done
-- 卡片含: 标题 / labels / due / avatar / 评论数
-- 可选 swimlanes (按 epic / assignee 分组)
-【设计细节】
-- 不需要真 drag, 但视觉上要像可拖
+# Kanban Board Skill
+
+Produce a single-screen kanban board.
+
+## Workflow
+
+1. Read the active DESIGN.md.
+2. Identify squad name, sprint number, columns, and member roster from the brief.
+3. Layout:
+   - Top bar: project crumb, sprint chip, filter row (members, labels, status), search.
+   - 4 columns: Backlog, In progress, In review, Done. Each column has a count chip and an "+ add" affordance.
+   - 3–6 cards per column. Each card: tag chip, title, assignee avatar, point estimate, progress (if applicable).
+   - Sidebar (collapsible feel): "Sprint pulse" with progress bar, top assignees, blocked-tickets callout.
+4. One inline `<style>`, semantic HTML.
+
+## Output contract
+
+```
+<artifact identifier="kanban-board" type="text/html" title="Sprint Board">
+<!doctype html>...</artifact>
+```

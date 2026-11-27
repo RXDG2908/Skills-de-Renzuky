@@ -118,7 +118,7 @@ gh api repos/{owner}/{repo}/pulls/123 \
   -f body="Updated description"
 
 # Convert to draft (not a PATCH /pulls input)
-gh pr ready 123 --undo
+gh pr ready 123 -R OWNER/REPO --undo
 
 # Change base branch
 gh api repos/{owner}/{repo}/pulls/123 \
@@ -128,18 +128,8 @@ gh api repos/{owner}/{repo}/pulls/123 \
 
 ### Merge Pull Request
 
-**Endpoint:** `PUT /repos/{owner}/{repo}/pulls/{pull_number}/merge`
-
-```bash
-# Merge with commit message
-gh api repos/{owner}/{repo}/pulls/123/merge \
-  -X PUT \
-  -f commit_title="Merge PR #123" \
-  -f commit_message="Additional merge message" \
-  -f merge_method="squash"
-
-# Merge methods: merge, squash, rebase
-```
+Use the [checked-merge workflow](pr_operations.md#merging-prs) for merge
+mutations, strategy selection, explicit bypass and landed-rule verification.
 
 ### List PR Comments
 
@@ -375,7 +365,7 @@ gh api repos/{owner}/{repo}/commits/abc123 --jq '.files[].filename'
 # Get combined status for commit
 gh api repos/{owner}/{repo}/commits/abc123/status
 
-# Check if all checks passed
+# Read combined commit-status state; Check Runs are separate
 gh api repos/{owner}/{repo}/commits/abc123/status --jq '.state'
 ```
 
@@ -754,6 +744,14 @@ gh api rate_limit --jq '.resources.graphql'
 
 Rate limits vary by resource, authentication mode, plan, and platform policy. Read the live
 response rather than persisting copied limits in automation.
+
+### Separate REST vs GraphQL Quotas
+
+`resources.core` (REST) and `resources.graphql` (GraphQL) are tracked in independent buckets.
+When REST returns `403 API rate limit exceeded` (`core.remaining == 0`) while `graphql.remaining > 0`:
+- Query PR status, check-runs, and annotations via `gh api graphql` instead of REST endpoints.
+- Keep `gh pr merge` on GraphQL by omitting `--delete-branch` upfront (avoiding the follow-up REST `DELETE /git/refs` call), and retire the merged remote branch over SSH Git transport (`git push <remote> --force-with-lease=refs/heads/<branch>:<saved-full-sha> --delete <branch>`) with `git ls-remote` readback.
+- Do not retry REST endpoints before `resources.core.reset`.
 
 ### Rate Limit Headers
 

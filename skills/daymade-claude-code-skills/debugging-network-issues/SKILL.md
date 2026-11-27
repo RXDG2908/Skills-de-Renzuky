@@ -16,17 +16,19 @@ Apply this skill when the user reports a network/streaming/protocol symptom and 
 
 ## Triage first — is this a known domain?
 
-Before applying the general methodology below, check whether the symptom points at a stack that already has a dedicated skill in this repo. Those carry the domain-specific symptom→cause→fix tables this skill deliberately stays general about — start there, and come back here for methodology if the root cause turns out to be elsewhere.
+Before applying the general methodology below, check whether the symptom points at a stack with a dedicated skill available to the consumer. Those carry the domain-specific symptom→cause→fix tables this skill deliberately stays general about — start there, and come back here for methodology if the root cause turns out to be elsewhere.
 
 | If the symptom is…                                                                                                                                                                                       | Start with                                   |
 | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------- |
+| Codex session Bad Request / HTTP 400, native request or SSE failure, or a question about failure time versus a fix | **codex-request-diagnostics**, when available; otherwise continue this Skill's evidence-first method using available native/session evidence and explicit coverage gaps |
 | macOS Tailscale ⨯ proxy/VPN conflict (Shadowrocket / Clash / Surge): `tailscale ping` works but SSH/curl/git fails, `Connection closed by 198.18.x.x`, TUN DNS hijack, ~60s `getaddrinfo` resolver stall | **tunnel-doctor**                            |
 | Cloudflare config: `ERR_TOO_MANY_REDIRECTS`, SSL-mode mismatch, DNS / proxy-status issues behind the orange cloud                                                                                        | **cloudflare-troubleshooting**               |
 | Windows App / AVD / W365 RDP connection quality: WebSocket instead of UDP Shortpath, high RTT, STUN/TURN interference                                                                                    | **windows-remote-desktop-connection-doctor** |
 | Client-side proxy / VPN / TUN misrouting: one specific site fails with `ERR_CONNECTION_CLOSED` or `SSL_ERROR_SYSCALL`, other sites work, DNS returns fake/TUN IPs, and adding a PROXY rule did not help | **this skill** — read [references/case-proxy-tun-cname-override.md](references/case-proxy-tun-cname-override.md) first |
 | TLS certificate-verification errors (`UNKNOWN_CERTIFICATE_VERIFICATION_ERROR`, a cert for the wrong site) or mid-handshake EOFs on **every** DIRECT-routed/domestic domain at once, while proxied domains work — and any proxy health watchdog still reports green                                        | **tunnel-doctor** (TUN DIRECT split-brain step) |
 | The proxy is reachable and the OS/Tailscale route is healthy, but bulk transfers are slow and changing the active exit/node changes the measured rate | **tunnel-doctor** — proxy node / exit / chain capacity branch |
-| **Nothing errors — it is just slow.** Every request returns 200, latency and health checks look fine, but transfers crawl, bulk jobs overrun their estimates, or files arrive truncated | **this skill** — go straight to [Step 0.7](#step-07-throughput-collapse--when-nothing-errors-and-everything-is-slow); the error-driven steps have nothing to bite on |
+| A page or API completes slowly, including small responses that return 200; the slow layer is unknown | Read [latency investigation priorities](references/layered-isolation-experiment.md#latency-investigation-priorities) before selecting a lower-level probe |
+| Bulk transfers crawl, jobs overrun their estimates, or files arrive truncated while latency and health checks look fine | **this skill** — go straight to [Step 0.7](#step-07-throughput-collapse--when-nothing-errors-and-everything-is-slow); preserve the throughput comparison |
 | A whole group of smart-home / IoT devices is offline at once — often weeks after a router/AP swap or Wi-Fi settings change; the hub is "right there" but its children are all dead, plus some direct-Wi-Fi devices | **this skill** — read [references/case-iot-router-migration-wpa3.md](references/case-iot-router-migration-wpa3.md) first |
 
 If none match — or you tried a domain skill and the evidence points elsewhere — continue below. The methodology generalizes to any multi-layer system.
@@ -51,7 +53,7 @@ If the answer is "nothing" or "I cannot think of one", the hypothesis is unfalsi
 
 Multi-hop systems (client → CDN → LB → reverse proxy → app → upstream) concentrate bugs at the seams between layers. When a symptom could plausibly come from several layers, **do not reason about which layer; test**. Compare the same logical request across verified paths, name every changed hop, and attribute only the isolated difference. For intermittent failures, use a bounded return to the original condition before treating a successful variation as causal evidence. Read [references/layered-isolation-experiment.md](references/layered-isolation-experiment.md) for path design and A/B/A interpretation.
 
-**The same technique isolates capacity, not just correctness.** When the symptom is a rate rather than an error, vary the *stack* instead of the *hop*: measure the same direction over two channels that share the network path but share no application code. It is the cheapest way to stop tuning an application that was never the bottleneck. Resist compressing the reading into "agreement means the path" — that holds only when both channels are *slow*; two fast channels mean the probe failed to reproduce the symptom and prove nothing at all. See Step 0.7 for how to read each of the four outcomes.
+**The same technique isolates capacity, not just correctness.** When the symptom is a rate rather than an error, vary the *stack* instead of the *hop*: measure the same direction over two channels that share the network path but share no application code. Two slow channels make a shared-path limit the leading hypothesis; they do not exclude an application or workload factor common to both. A fast control supports a conclusion only for the transport, route and workload it actually matched. Two fast channels mean the probe did not reproduce the reported symptom, not that the incident is disproved. See Step 0.7 for how to read each of the four outcomes.
 
 ### 4. Counter-review before committing
 
@@ -90,7 +92,7 @@ Investigation Progress:
 - [ ] Step 0:   Scope the symptom (exact error, exact times, who, who-not, what changed)
 - [ ] Step 0.5: Verify the premise — does direct evidence show the symptom is actually happening?
 - [ ] Step 0.6: **For large POST bodies: distinguish upload-timeout from processing-timeout** (see recipe below)
-- [ ] Step 0.7: **If nothing errors and it is just slow: measure a rate, then two-channel it** (see recipe below)
+- [ ] Step 0.7: **For bulk throughput collapse: measure a rate, then two-channel it** (see recipe below)
 - [ ] Step 1:   Gather direct evidence at every hop before hypothesizing
 - [ ] Step 2:   Frame ≥3 hypotheses; for each, name (a) what falsifies it, (b) which layer boundary the intervention would target
 - [ ] Step 3:   Design a decisive experiment (for network: layered isolation)
@@ -113,7 +115,7 @@ A tight scope is the difference between a 20-minute investigation and a 5-hour o
 
 Distinguish symptom from diagnosis. "Slow" is not a symptom. "Request took 130.898s then returned HTTP/2 INTERNAL_ERROR" is.
 
-**But do not let that sentence route a real incident into the bin.** It demands quantification, not an error code — and a whole failure family quantifies as a *rate* with no error code anywhere: every request returns 200, nothing resets, and the system is still unusable. "Slow" becomes a symptom the moment you write it as **bytes per second over a stated payload size** ("8.4 MB in 95 s = 0.09 MB/s, HTTP 200 throughout"). Once you have that number, Step 0.7 has a decisive experiment for it. What stays out of scope is the *unmeasured* complaint — "users say it feels slow" — which is Step 0.5's problem, not this one.
+**Quantify the user's wait even when nothing errors.** For a page or API, record elapsed time to the named user-visible completion and use [latency investigation priorities](references/layered-isolation-experiment.md#latency-investigation-priorities). For a bulk transfer, record bytes per second over a stated payload size ("8.4 MB in 95 s = 0.09 MB/s, HTTP 200 throughout") and use Step 0.7. An unmeasured complaint starts at Step 0.5; HTTP 200 does not establish acceptable latency, throughput or complete content.
 
 ### Step 0.5: Verify the premise
 
@@ -205,21 +207,26 @@ So the first move is to stop reading status and **measure a rate**.
 
 For device or wired/Wi-Fi comparisons, load [device throughput fieldwork](references/device-throughput-fieldwork.md) before probing or changing association; bind the control/data paths, comparison and recovery window there.
 
+When an ongoing copy and a fresh connection differ on the same LAN, use [live LAN copy recovery](references/device-throughput-fieldwork.md#recover-a-live-lan-copy-with-uneven-streams) to choose a bounded recovery and check the real copy afterward.
+
 **The decisive experiment: two independent channels, same direction, same time budget.**
 
-This is Principle 3's layered isolation applied to capacity instead of correctness. Pick two channels that reach the same host over the same network path but share **no application code** — the point is that a result they agree on cannot be caused by either one's internals.
+This is Principle 3's layered isolation applied to capacity instead of correctness. Pick two channels that reach the same host over the same network path but share **no application code**. Agreement supports a shared-path limit, but it does not exclude an application/workload factor common to both channels or independent application bottlenecks. For either channel to serve as a fast control, record whether its transport, route and workload match the slow channel; an unmatched control supports a conclusion only about the conditions it actually exercised.
 
-Both commands below are **time-budgeted, not size-budgeted**: they stream for a fixed number of seconds and report whatever arrived. That keeps the probe's cost constant no matter how bad the link is — a fixed 8 MB payload took under a second on the healthy path in the case study and about 90 seconds on the degraded one, and a degradation deeper than that scales the wait without bound, exactly when you can least afford it. It is also why the two numbers are comparable: same seconds, same direction, both measured **at the receiving end**.
+Both commands below are **time-budgeted, not size-budgeted**: they stream for a fixed maximum number of seconds and report whatever arrived. That keeps the probe's cost bounded no matter how bad the link is — a fixed 8 MB payload took under a second on the healthy path in the case study and about 90 seconds on the degraded one, and a degradation deeper than that scales the wait without bound, exactly when you can least afford it. Use each channel's observed elapsed time: a complete curl transfer may exit 0 before the cap, while a valid bounded sample uses the time actually received. Comparability comes from the same direction and receiving-end rate measurements, not from pretending every probe consumed the full budget.
 
 ```bash
 BUDGET=20
 
 # Channel A — the service under suspicion. Point it at the largest object you can name.
-# --max-time aborts mid-transfer; -w still prints, and curl exits 28. That is a
-# successful measurement, not a failure — read the rate, ignore the exit code here.
-curl -s -o /dev/null --max-time "$BUDGET" \
-  -w 'A: %{size_download} B in %{time_total}s = %{speed_download} B/s\n' \
-  "http://<host>:<port>/<a-large-object>"
+# Keep the body for payload validation. Capture curl's exit status before running
+# another command; neither exit 0 nor exit 28 is sufficient by itself.
+A_BODY=$(mktemp "${TMPDIR:-/tmp}/throughput-a.XXXXXX")
+A_RC=0
+curl -sS -o "$A_BODY" --max-time "$BUDGET" \
+  -w 'A: %{size_download} B in %{time_total}s = %{speed_download} B/s; HTTP %{http_code}\n' \
+  "http://<host>:<port>/<a-large-object>" || A_RC=$?
+echo "A curl exit: $A_RC"
 
 # Channel B — a completely different stack to the same host. `cat /dev/zero` streams
 # until cut off, so the byte count is decided by the link, not by the payload size.
@@ -229,21 +236,21 @@ echo "B: $B B in ${BUDGET}s = $((B / BUDGET)) B/s"
 
 > **Do not substitute `dd`'s own summary line for channel B's number.** `dd if=/dev/zero … ` reports how fast it wrote into *its stdout*, which for a piped SSH transfer is absorbed by the pipe and SSH's channel window — it measures the local write, not the wire, and it never sees connection setup. Measured on the case study's healthy path, raw SSH moved 33.6 MB end-to-end at 44 MB/s while `dd` self-reported 54.9 MB/s on the same transfer. A sender-side rate is an upper bound on the wire rate, never a measurement of it. Time the whole invocation from the receiving end, as above.
 
-**Expect the two channels to disagree in absolute terms — that is not a problem.** On the same healthy path, raw SSH measured ~44 MB/s while fetches through the media service measured 11–16 MB/s, because channel A pays for the service's own read and encode work on top of the wire. This is why the decision rule below is about **order of magnitude**, not equality: what you are testing is whether both channels sit in the same band, not whether they print the same number. Two channels that differ by 3× on a healthy link and both collapse to 0.1 MB/s on a degraded one have told you exactly what you needed.
+**Expect the two channels to disagree in absolute terms — that is not a problem.** On the same healthy path, raw SSH measured ~44 MB/s while fetches through the media service measured 11–16 MB/s, because channel A pays for the service's own read and encode work on top of the wire. This is why the decision rule below is about **order of magnitude**, not equality: what you are testing is whether both channels sit in the same band, not whether they print the same number. Two channels that differ by 3× on a healthy link and both collapse to 0.1 MB/s on a degraded one suggest a shared constraint; check common application/workload factors and path evidence before treating that as causation.
 
-**Before reading the table, confirm both probes actually ran.** This is trap 17 applied to your own recipe, and it is the easiest way to get a confidently wrong answer here: a probe that never transferred anything produces a *low or zero rate*, which the table below reads as "slow" and routes straight to "the path" — a conclusion drawn from a measurement that never happened. Two checks, both cheap:
+**Before reading the table, confirm both probes actually ran.** This is trap 17 applied to your own recipe, and it is the easiest way to get a confidently wrong answer here: a probe that never transferred anything produces a *low or zero rate*, which can be misread as "slow" and push the investigation toward a shared-path hypothesis — a conclusion drawn from a measurement that never happened. Two checks, both cheap:
 
-- **Channel A**: is `size_download` close to the object's real size? A DNS failure (curl exit 6), a refused connection (exit 7), or a 404 error page all return quickly and tiny — which can even read as *fast* and land you in the wrong row from the other direction. Only exit 28 (`--max-time` fired mid-transfer) means "the measurement is good, the object was just bigger than the budget".
-- **Channel B**: is `$B` plausibly non-zero? `2>/dev/null` in that command hides SSH's own errors, so a host you cannot authenticate to yields `B=0` silently. Re-run it once without `2>/dev/null` if the number looks wrong.
+- **Channel A**: require the expected HTTP status and intended payload, not just a byte count. Exit 0 is a valid complete measurement only when the complete expected object — or the exact requested `Range` — arrived and its payload was verified by the object's own format, known content or digest. Exit 28 can yield a valid **bounded** sample only when `$A_BODY` contains intended-object bytes that actually arrived before the deadline; use the observed `time_total` and do not call the object complete. DNS/connection/TLS errors, zero bytes, redirects to a login page, and error bodies are invalid measurements, regardless of how fast or slow they were. Remove the temporary body after the payload check.
+- **Channel B**: is `$B` plausibly non-zero? `2>/dev/null` in that command hides SSH's own errors, so a host you cannot authenticate to yields `B=0` silently. Re-run it once without `2>/dev/null` if the number looks wrong. Authentication/command errors and zero bytes are not slow-throughput measurements.
 
 Read the result as a four-way test — all four outcomes are reachable, and three of them tell you to stop what you were about to do:
 
 | Channel A | Channel B | Conclusion |
 | --- | --- | --- |
-| slow | slow | **The path.** Two unrelated stacks cannot be slow for unrelated reasons at the same rate. Stop tuning the application — nothing inside it will help. Go to "what changed about the path" below. |
-| slow | fast | **The application/service.** The path can clearly move bytes; A cannot. You now have a working control to bisect against. |
-| fast | slow | **Neither conclusion yet — your control is the anomaly.** SSH-specific cost (cipher on a weak CPU, a hop that shapes SSH), or B crossed a different path. Do not conclude "the service is fine"; replace B with a third stack and re-run. |
-| fast | fast | **The probe did not reproduce the symptom.** Do not declare the incident closed. The real workload differs in some dimension you have not replicated — direction (upload vs download), concurrency, object size, or time of day. Change one of those and re-measure before believing the green result. |
+| slow | slow | **A shared-path limit is likely, not proven.** Application/workload factors common to both channels and independent application bottlenecks remain possible. Confirm the shared transport/route and inspect those factors before changing the path; do not treat A-only tuning as futile on this evidence alone. If path evidence confirms the hypothesis, go to "what changed about the path" below. |
+| slow | fast | **A-specific application/service or path is suspect only under a matched control.** If B matched A's transport, route and workload, its fast result supports an A-side bottleneck. Otherwise it establishes only that B's tested conditions were fast; align the control before acquitting A's path. |
+| fast | slow | **Neither conclusion yet — your control is the anomaly.** A's fast result is scoped to its tested transport/route/workload. Check SSH-specific cost (cipher on a weak CPU, a hop that shapes SSH), or whether B crossed a different path. Do not conclude "the service is fine"; replace B with a third stack and re-run. |
+| fast | fast | **The probe did not reproduce the symptom.** Both green results are scoped to the transport/route/workload actually tested. The real workload differs in some dimension you have not replicated — direction (upload vs download), concurrency, object size, or time of day. Change one of those and re-measure before believing the green result. |
 
 **How close is "the same rate"?** Treat agreement within **~20%** as the same rate for this purpose — the two channels differ in framing, encryption and per-object overhead, so exact equality is not expected and not required. The judgement is order-of-magnitude: two stacks reading 0.09 and 0.11 MB/s agree; 0.1 and 12 MB/s do not. If the gap is between ~20% and ~2×, treat it as unresolved and widen the budget or the object size rather than picking a side.
 
@@ -252,6 +259,30 @@ Read the result as a four-way test — all four outcomes are reachable, and thre
 **Then find what changed about the path.** Once the path is implicated, the variable is usually topology, not hardware: which route the traffic actually takes today versus yesterday. For mesh VPNs (Tailscale, Nebula, ZeroTier) and split-tunnel proxies, the same logical address can be served by a LAN-direct path, a WAN-direct path, or a relay — with order-of-magnitude different capacity and **no change in the status field or the address you connect to**. Ask the transport to report the path it is actually using (`tailscale ping <host>` prints the endpoint and whether the reply came via a relay).
 
 If no prior known-good measurement exists to compare against — the common case in a first incident — you can still make progress without one, because the question "did this change?" has a cheaper substitute: **measure the same path from somewhere else.** A second client on a different network, or the host measuring *itself* over loopback, brackets the problem without any history. Then record today's number as the baseline you did not have; the second occurrence of this incident is much cheaper than the first, and only if someone writes the number down.
+
+**Reuse a compatible successful transfer before inventing another.** For an upload,
+check the existing successful command/configuration and its observed result first.
+Match direction, route, object sizes, tool/SDK version, account permissions and
+resume/completion semantics; reuse the compatible parts without copying credentials
+or weakening overwrite protection. Treat a successful configuration as a starting
+point to validate, not proof of today's capacity or a permanent optimum.
+
+**Bound concurrency at both levels.** Record simultaneous files × in-flight parts
+per file as the approximate part-request budget, plus retries and other traffic.
+Vary one level at a time within the existing resource/permission limits. Compare
+matched workload windows using newly acknowledged, non-duplicated payload bytes
+divided by actual elapsed wall time; record units, window and errors. A sender's
+queued bytes, cumulative totals including old work, or a short burst against a
+degraded historical baseline cannot establish sustained benefit. Keep the simplest
+configuration that improves the measured job without added failures; if the
+benefit disappears or errors rise, restore the known working configuration.
+
+Keep transfer evidence separate: part acknowledgements establish progress; a
+successful completion response needs object-length/completeness verification;
+matching remote size/type/metadata does not establish a whole-content digest.
+Use the original job's required integrity check and user-visible result before
+calling it delivered. Do not turn a throughput probe into an unnecessary full
+redownload or duplicate payload backup.
 
 **Finally, audit what the wrong assumption already broke.** A degraded link does not just make things slow — it silently invalidates every timeout you calibrated on the fast path, and those timeouts produce *corrupt artifacts that look like successes*. Before declaring the incident over, re-verify anything transferred during the degraded window; see trap 18 and Step 7.
 
@@ -356,6 +387,11 @@ If you cannot state a concrete refuter, the hypothesis is unfalsifiable. Flag it
 
 ### Step 3: Decisive experiment
 
+For a request rejected only with a content encoding, follow the
+[same-byte compression comparison](references/compressed-request-comparison.md).
+It separates captured wire bytes from reconstructed JSON and synthetic fixtures,
+and keeps transport selection and bounded A/B/A controls observable.
+
 For network-layer problems, use **layered isolation** with verified path differences. Example for `Client → CDN → LB → Origin`:
 
 | Path | Route | Difference from the full path |
@@ -373,6 +409,11 @@ For non-network domains:
 - Intermittent: sampled tracing plus a bounded return to the original condition; retain uncertainty when the contrast does not recur
 
 ### Step 4: Instrumentation when needed
+
+For intermittent incidents that need unattended pre-failure evidence, first use
+[the collection SOP](references/intermittent-evidence-collection.md). It covers
+raw-before-parse preservation, independent planes, capture validation, bounded
+shutdown, clock uncertainty and authentication/restart gaps.
 
 If the decisive experiment requires an observation that cannot currently be made, add it — do not skip it. The canonical pattern is env-gated instrumentation that:
 

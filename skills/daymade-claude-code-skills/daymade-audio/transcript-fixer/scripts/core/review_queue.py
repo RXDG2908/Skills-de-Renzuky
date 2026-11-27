@@ -148,12 +148,6 @@ def _utcnow() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 
 
-# A frontmatter `key:` line. Deliberately unindented, matching
-# `dictionary_processor._mask_ledger_spans`: an indented key is part of a
-# multi-line YAML value, which neither the masker nor this parser reads.
-_FRONTMATTER_KEY_RE = re.compile(r"^([A-Za-z_][\w-]*):")
-
-
 def is_temp_path(path: str | Path) -> bool:
     """True when the path lives under the OS temp dir — a caller pipeline's
     staging copy. Queue items must not anchor to files that vanish."""
@@ -242,6 +236,65 @@ class ReviewQueue:
             PRIMARY KEY(item_id, fingerprint))""")
         return conn
 
+    def _execution_connect(self) -> sqlite3.Connection:
+        # A refused command must preserve even the main database bytes.
+        # This companion contains diagnostics only, never verdict/authority.
+        conn = sqlite3.connect(str(self.db_path) + ".review-attempts.sqlite3", timeout=15)
+        conn.row_factory = sqlite3.Row
+        conn.execute("""CREATE TABLE IF NOT EXISTS review_execution_blockers (
+            item_id INTEGER PRIMARY KEY, code TEXT NOT NULL,
+            message TEXT NOT NULL, operation TEXT NOT NULL,
+            attempted_at TEXT NOT NULL)""")
+        return conn
+
+    def record_blocker(self, item_id: int, code: str, message: str,
+                       operation: str = "resolve") -> bool:
+        with self._connect() as conn:
+            pending = conn.execute("SELECT 1 FROM review_items WHERE id=? AND status='pending'", (item_id,)).fetchone()
+        if pending:
+            try:
+                with self._execution_connect() as conn:
+                    conn.execute("INSERT OR REPLACE INTO review_execution_blockers VALUES (?,?,?,?,?)",
+                                 (item_id, code, message, operation, _utcnow()))
+                    conn.commit()
+            except (OSError, sqlite3.Error):
+                return False
+        return True
+
+    def clear_blocker(self, item_id: int) -> None:
+        if not Path(str(self.db_path) + ".review-attempts.sqlite3").is_file():
+            return
+        try:
+            with self._execution_connect() as conn:
+                conn.execute("DELETE FROM review_execution_blockers WHERE item_id=?", (item_id,))
+                conn.commit()
+        except (OSError, sqlite3.Error):
+            pass  # Diagnostics must never overturn a successful verdict.
+
+    def workflow_state(self, item_id: int) -> dict[str, Any]:
+        """Execution history cannot prove that an unattempted row lacks evidence."""
+        with self._connect() as conn:
+            item = conn.execute("SELECT status FROM review_items WHERE id=?", (item_id,)).fetchone()
+        if item is None or item[0] != PENDING:
+            return {"state": "decided"}
+        row = None
+        if Path(str(self.db_path) + ".review-attempts.sqlite3").is_file():
+            try:
+                with self._execution_connect() as conn:
+                    row = conn.execute("SELECT * FROM review_execution_blockers WHERE item_id=?", (item_id,)).fetchone()
+            except (OSError, sqlite3.Error) as exc:
+                return {"state": "unknown", "diagnostics_error": str(exc), "evidence_sufficiency": "unknown"}
+        if row is None:
+            return {"state": "needs_adjudication", "evidence_sufficiency": "unknown"}
+        code = row["code"]
+        category = ("anchor" if code in {"re_anchor_needed", "reanchor_failed"}
+                    else "authority" if code in {"target_unknown", "target_is_variant", "invalid_authority_record",
+                        "nonperson_roster_conflict", "nonperson_authority_required", "wording_authority_required",
+                        "wording_reference_scope"} else "execution")
+        return {"state": "blocked", "category": category, "code": code,
+                "message": row["message"], "operation": row["operation"],
+                "attempted_at": row["attempted_at"], "evidence_sufficiency": "unknown"}
+
     # ==================== Enqueue ====================
 
     def enqueue(self, items: list[dict[str, Any]]) -> dict[str, Any]:
@@ -261,6 +314,29 @@ class ReviewQueue:
         anchor_cache: dict[str, Optional[str]] = {}  # path -> file content (read once per file)
         consolidated: set[str] = set()
         with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            # Check the complete batch before consolidation or insertion writes.
+            # General is the default for a new/unclassified file, not a fallback
+            # for forgetting the project domain on an already classified file.
+            for raw in items:
+                item = self._normalize(raw)
+                if not item["file_path"] or is_temp_path(item["file_path"]):
+                    continue
+                known = {row[0] for row in conn.execute(
+                    "SELECT DISTINCT domain FROM review_items WHERE file_path=?",
+                    (item["file_path"],))} - {"general"}
+                explicit = isinstance(raw.get("domain"), str) and bool(raw["domain"].strip())
+                if known and not explicit:
+                    raise ReviewQueueError(
+                        f"domain required for classified file {item['file_path']}; "
+                        f"existing domains: {', '.join(sorted(known))}; pass --domain or item.domain")
+                if known and item["domain"] not in known:
+                    reason = raw.get("domain_reason")
+                    if not isinstance(reason, str) or not reason.strip():
+                        raise ReviewQueueError(
+                            f"domain conflict for {item['file_path']}: {item['domain']} versus "
+                            f"{', '.join(sorted(known))}; intentional multi-domain additions "
+                            "require item.domain_reason")
             for raw in items:
                 item = self._normalize(raw)
                 if item["file_path"] and is_temp_path(item["file_path"]):
@@ -386,11 +462,59 @@ class ReviewQueue:
                 self._store_anchor(conn, item_id, item)
                 self._audit(conn, "review_enqueue", item_id, None,
                             {"source": item["source"], "domain": item["domain"],
-                             "original": item["original_text"][:80]})
+                             "original": item["original_text"][:80],
+                             "domain_reason": raw.get("domain_reason")})
             conn.commit()
         return {"added": added, "skipped_duplicates": skipped_dup, "skipped_temp": skipped_temp,
                 "rejected_unanchored": rejected_unanchored, "repaired_hints": repaired_hints,
                 "merged_candidates": merged_candidates}
+
+    def repair_domain(self, ids: list[int], *, file_path: str,
+                      from_domain: str, to_domain: str, reason: str,
+                      by: str, apply: bool = False) -> dict[str, Any]:
+        """Preview or atomically reclassify unlinked pending rows; never resolve.
+
+        Exact IDs, file and old domain are compare-and-swap predicates. Historical
+        decisions and linked occurrence families require their owning recovery
+        route instead of being silently reclassified here.
+        """
+        if (not ids or len(ids) > 1000 or len(set(ids)) != len(ids)
+                or any(type(i) is not int or i <= 0 for i in ids)):
+            raise ReviewQueueError("ids must be 1–1000 distinct positive integers")
+        if any(not isinstance(v, str) or not v.strip()
+               for v in (file_path, from_domain, to_domain, reason, by)):
+            raise ReviewQueueError("file, old/new domain, reason and actor are required")
+        if from_domain == to_domain:
+            raise ReviewQueueError("old and new domain must differ")
+        path = str(Path(file_path).expanduser().resolve())
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            rows = []
+            for item_id in ids:
+                row = conn.execute("SELECT * FROM review_items WHERE id=?", (item_id,)).fetchone()
+                if (row is None or row["file_path"] != path or row["domain"] != from_domain
+                        or row["status"] != PENDING or row["occurrence_parent"] is not None
+                        or conn.execute("SELECT 1 FROM review_items WHERE occurrence_parent=?",
+                                        (item_id,)).fetchone()):
+                    raise ReviewQueueError(
+                        f"domain repair precondition failed for {item_id}; "
+                        "expected exact file/old domain, pending and no occurrence links; no rows changed")
+                rows.append(row)
+            if apply:
+                for row in rows:
+                    cursor = conn.execute(
+                        "UPDATE review_items SET domain=? WHERE id=? AND domain=? "
+                        "AND file_path=? AND status='pending' AND occurrence_parent IS NULL",
+                        (to_domain, row["id"], from_domain, path))
+                    if cursor.rowcount != 1:
+                        raise ReviewQueueError("domain repair raced; transaction rolled back")
+                    self._audit(conn, "review_domain_repair", row["id"], by,
+                                {"from_domain": from_domain, "to_domain": to_domain,
+                                 "file": path, "reason": reason})
+            conn.commit()
+        return {"applied": apply, "ids": ids, "file": path,
+                "from_domain": from_domain, "to_domain": to_domain,
+                "reason": reason, "verdicts_unchanged": True}
 
     @staticmethod
     def _store_anchor(conn, item_id: int, item: dict[str, Any]) -> None:
@@ -599,6 +723,64 @@ class ReviewQueue:
 
     # ==================== Re-anchor ====================
 
+    def _context_after_recorded_edits(self, item: ReviewItem, content: str) -> Optional[str]:
+        """Replay only successful, occurrence-bound neighbouring queue edits.
+
+        No fuzzy matching: overlapping old snippets must agree byte-for-byte,
+        include both selected slots, and yield one exact current-file context.
+        """
+        context, selected = item.context_snippet, item.context_offset
+        if (not isinstance(context, str) or not context.strip() or type(selected) is not int
+                or type(item.line_number) is not int or item.line_number < 1
+                or context[selected:selected + len(item.original_text)] != item.original_text):
+            return None
+        with self._connect() as conn:
+            rows = conn.execute("""SELECT * FROM review_items WHERE file_path=? AND id!=?
+                AND status IN ('accepted','overridden') AND applied_at IS NOT NULL
+                ORDER BY applied_at, id""", (item.file_path, item.id)).fetchall()
+        changed = False
+        for row in rows:
+            old, new, prior = row["original_text"], row["resolved_text"], row["context_snippet"]
+            slot = row["context_offset"]
+            if (not all(isinstance(v, str) and v.strip() for v in (old, new, prior))
+                    or row["line_number"] != item.line_number
+                    or old == new or type(slot) is not int
+                    or prior[slot:slot + len(old)] != old or old == item.original_text):
+                continue
+            try:
+                logs = json.loads(row["apply_log"] or "[]")
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(logs, list) or not any(isinstance(log, dict)
+                       and log.get("ok") is True and not log.get("skipped")
+                       and log.get("applied_new") == new
+                       and isinstance((action := log.get("action")), dict)
+                       and action.get("type") == "file_edit"
+                       and action.get("path") == item.file_path
+                       and action.get("old") == old and action.get("new") == new for log in logs):
+                continue
+            alignments = []
+            for shift in range(-len(prior) + 1, len(context)):
+                lo, hi = max(0, shift), min(len(context), shift + len(prior))
+                p = shift + slot
+                if (hi - lo >= 16 and lo <= p and p + len(old) <= hi
+                        and lo <= selected and selected + len(item.original_text) <= hi
+                        and context[lo:hi] == prior[lo - shift:hi - shift]
+                        and (p + len(old) <= selected or p >= selected + len(item.original_text))):
+                    alignments.append(p)
+            if len(set(alignments)) != 1:
+                continue
+            p = alignments[0]
+            context = context[:p] + new + context[p + len(old):]
+            if p < selected:
+                selected += len(new) - len(old)
+            changed = True
+        lines = content.splitlines()
+        if (changed and content.count(context) == 1 and item.line_number <= len(lines)
+                and context in lines[item.line_number - 1]):
+            return self._focused_context(item.original_text, context, selected)
+        return None
+
     def reanchor(self, item_id: int, search_roots: Optional[list[str]] = None,
                  reanchor_to: Optional[str] = None,
                  context_offset: Optional[int] = None) -> dict[str, Any]:
@@ -615,6 +797,9 @@ class ReviewQueue:
            caller's judgment), and is itself refused if `original_text` is not
            in it.
         Fail-closed throughout: no match or an ambiguous match changes nothing.
+
+        An explicit identical-byte copy preserves existing anchors and only
+        moves their file binding, reported as anchor_refreshed=False.
         """
         item = self.get(item_id)
         if item is None:
@@ -634,7 +819,8 @@ class ReviewQueue:
         path = Path(item.file_path)
         repointed = False
         if reanchor_to:
-            explicit = Path(reanchor_to).expanduser().resolve()
+            explicit_input = Path(reanchor_to).expanduser()
+            explicit = explicit_input.resolve()
             if not explicit.is_file():
                 raise ReviewQueueError(f"--reanchor-to target not a file: {explicit}")
             probe = self._read_file(explicit)
@@ -642,6 +828,24 @@ class ReviewQueue:
                 raise ReviewQueueError(
                     f"original {item.original_text[:60]!r} not in explicit target "
                     f"{explicit.name} — refusing an unverified re-point")
+            # Moving an identical current file must not turn old anchor drift
+            # into a new adjudication. Preserve that anchor and its uncertainty;
+            # resolve still applies the normal occurrence checks afterwards.
+            if (context_offset is None and isinstance(item.original_text, str)
+                    and bool(item.original_text.strip())
+                    and path.is_absolute() and explicit_input.is_absolute()
+                    and path.is_file()
+                    and not path.is_symlink() and not explicit_input.is_symlink()
+                    and path.resolve() != explicit):
+                try:
+                    original_bytes = path.read_bytes()
+                    target_bytes = explicit.read_bytes()
+                except OSError:
+                    pass  # The existing anchor-repair path remains authoritative.
+                else:
+                    if original_bytes and original_bytes == target_bytes:
+                        return self._repoint_identical_file(
+                            item, path, explicit, original_bytes)
             path, content, repointed = explicit, probe, True
         elif path.is_file():
             content = self._read_file(path)
@@ -674,6 +878,10 @@ class ReviewQueue:
         lines = content.splitlines()
         matches = [i + 1 for i, ln in enumerate(masked_lines) if item.original_text in ln]
         focused = self._focused_context(item.original_text, item.context_snippet, item.context_offset)
+        if focused and focused not in masked:
+            recovered = self._context_after_recorded_edits(item, masked)
+            if recovered is not None:
+                focused = recovered
         verdict = self._already_applied_verdict(
             masked, item.original_text, item.suggested_text or "",
             focused, item.line_number, selected_slot=item.context_offset is not None)
@@ -802,9 +1010,53 @@ class ReviewQueue:
             self._audit(conn, "review_reanchor", item_id, None,
                         {"file": str(path), "line": line_no, "repointed": repointed})
             conn.commit()
+        self.clear_blocker(item_id)
         return {"id": item_id, "file_path": str(path), "line_number": line_no,
                 "context_snippet": new_context, "context_offset": new_offset,
                 "file_repointed": repointed}
+
+    def _repoint_identical_file(self, item: ReviewItem, source: Path,
+                                target: Path, expected: bytes) -> dict[str, Any]:
+        """Move only an existing pending file binding; keep all anchor evidence."""
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT * FROM review_items WHERE id=?", (item.id,)).fetchone()
+            if (row is None or row["status"] != PENDING
+                    or row["file_path"] != str(source)):
+                raise ReviewQueueError(
+                    f"item {item.id} changed file or status while re-pointing")
+            try:
+                stable = (bool(expected) and source.resolve() != target.resolve()
+                          and not source.is_symlink() and not target.is_symlink()
+                          and source.read_bytes() == expected and target.read_bytes() == expected)
+            except OSError as exc:
+                raise ReviewQueueError("identical-file re-point source or target unavailable") from exc
+            if not stable:
+                raise ReviewQueueError("identical-file re-point source or target changed")
+            actions = json.loads(row["actions_json"]) if row["actions_json"] else []
+            updated = []
+            for action in actions:
+                value = dict(action)
+                if (value.get("type") in {"file_edit", "append_note"}
+                        and value.get("path") == str(source)):
+                    value["path"] = str(target)
+                updated.append(value)
+            cur = conn.execute(
+                "UPDATE review_items SET file_path=? WHERE id=? AND status=? AND file_path=?",
+                (str(target), item.id, PENDING, str(source)))
+            if cur.rowcount != 1:
+                raise ReviewQueueError(f"item {item.id} changed while re-pointing")
+            if updated != actions:
+                conn.execute("UPDATE review_items SET actions_json=? WHERE id=?",
+                             (json.dumps(updated, ensure_ascii=False), item.id))
+            self._audit(conn, "review_reanchor", item.id, None, {
+                "file": str(target), "from_file": str(source), "repointed": True,
+                "file_sha256": hashlib.sha256(expected).hexdigest(),
+                "anchor_refreshed": False})
+            conn.commit()
+        return {"id": item.id, "file_path": str(target), "line_number": row["line_number"],
+                "context_snippet": row["context_snippet"], "context_offset": row["context_offset"],
+                "file_repointed": True, "anchor_refreshed": False}
 
     def attach_evidence(self, item_id: int, text: str,
                         by: Optional[str] = None) -> str:
@@ -979,6 +1231,34 @@ class ReviewQueue:
                 "SELECT * FROM review_items WHERE id = ?", (item_id,)
             ).fetchone()
         return self._row_to_item(row) if row else None
+
+    def pending_dictionary_conflicts(self, from_text: str) -> list[ReviewItem]:
+        """Open questions whose source or candidate the literal FROM would replace.
+
+        Check appended proposals under the occurrence parent as well as the main
+        suggestion. Sharing only the destination word does not make an unrelated
+        question affected. Use literal substring matching, as Stage 1 does, so a rule
+        cannot silently rewrite a longer pending source/candidate either.
+        """
+        if not isinstance(from_text, str) or not from_text.strip():
+            raise ValueError("dictionary FROM must be nonempty text")
+        with self._connect() as conn:
+            rows = conn.execute(
+                """SELECT * FROM review_items
+                    WHERE status = ?
+                      AND (instr(COALESCE(original_text, ''), ?) > 0
+                           OR instr(COALESCE(suggested_text, ''), ?) > 0
+                           OR EXISTS (
+                               SELECT 1 FROM review_candidates AS candidate
+                               WHERE candidate.item_id = COALESCE(
+                                   review_items.occurrence_parent, review_items.id)
+                                 AND instr(COALESCE(json_extract(
+                                     candidate.payload_json, '$.suggested_text'), ''), ?) > 0
+                           ))
+                    ORDER BY id ASC""",
+                [PENDING, from_text, from_text, from_text],
+            ).fetchall()
+        return [self._row_to_item(row) for row in rows]
 
     def pending_text_conflicts(self, texts: list[str]) -> list[ReviewItem]:
         """Open (pending) items whose original or suggested text IS one of
@@ -1909,33 +2189,16 @@ class ReviewQueue:
 
 
 def _ledger_line_flags(content: str) -> list[bool]:
-    """One flag per line: True when the line is part of the correction ledger
-    (an `asr_note:` key inside the leading YAML frontmatter block, or an
-    `asr_note:` line anywhere). Those lines quote old forms deliberately
-    ("修正含：<旧形>→<正确形>"), so they are never legitimate targets for a
-    revert or a re-anchor — editing one rewrites the audit trail (2026-09-20
-    #2241: a reopen revert turned 「旧词→新词」 into 「旧词→旧词」 because the new
-    form survived only in the ledger line).
+    """Use the accept/matcher audit boundary for reversal too.
 
-    Only the `asr_note:` KEY is a ledger. An earlier version flagged the whole
-    frontmatter block, which made every other frontmatter key un-revertible
-    while the accept path could still edit it (`title: 旧词 → 新词` accepted
-    fine, then reopen refused with "survives only in the asr_note ledger" — a
-    verdict that pointed the operator at the wrong place entirely). The accept
-    path's own notion of the ledger is `dictionary_processor._mask_ledger_spans`,
-    and it masks exactly `asr_note:` values; the two sides now agree. Writing
-    into a frontmatter key that is not a ledger and not being able to take it
-    back is the defect, and widening the revert refusal would only have widened
-    the asymmetry."""
+    Only masked value lines are protected, so ordinary metadata remains
+    reversible. Preserve the legacy standalone asr_note-line exclusion.
+    """
     lines = content.split("\n")
-    flags = [ln.startswith("asr_note:") for ln in lines]
-    if lines and lines[0].lstrip("﻿").strip() == "---":
-        for i in range(1, len(lines)):
-            if lines[i].strip() == "---":
-                break
-            m = _FRONTMATTER_KEY_RE.match(lines[i])
-            flags[i] = bool(m) and m.group(1) == "asr_note"
-    return flags
+    masked, _ = _mask_ledger_spans(content)
+    projected = masked.split("\n")
+    return [line.startswith("asr_note:") or line != projection
+            for line, projection in zip(lines, projected)]
 
 
 def _revert_one_body_occurrence(
@@ -1945,8 +2208,7 @@ def _revert_one_body_occurrence(
     new_content is None when nothing was written.
 
     The ledger is excluded on both sides of the count: a new form that
-    survives ONLY in an asr_note line is a ledger citation, not an un-reverted
-    edit — reverting it would corrupt the audit trail (#2241, 2026-09-20).
+    survives only in protected audit data is not an un-reverted body edit.
 
     The count has to be exact in BOTH dimensions. Counting lines alone let a
     line carrying the replacement text twice through as "reverted": the accept
@@ -1975,7 +2237,7 @@ def _revert_one_body_occurrence(
         if any(new_text in ln for ln, is_ledger in zip(lines, ledger) if is_ledger):
             return None, (
                 "not reverted: the replacement text survives only in the "
-                "asr_note ledger, which quotes old forms on purpose — leave "
+                "audit metadata (asr_note ledger / asr_pending), which quotes old forms on purpose — leave "
                 "the ledger alone and revert the body by hand if needed"
             )
         if new_text in content:

@@ -18,6 +18,8 @@ Choose sections by the requested delivery: public sanitization before public dis
 
 **Scope the pass by destination, not by topic.** Only the artifact that ships publicly — the skill bundle itself — gets sanitized. Companion documents that stay in a private repo (the incident report the skill was distilled from, internal runbooks, the project's CLAUDE.md) keep their real hostnames, paths, and timestamps: redacting those destroys their audit value, and you will end up reverting it. One distillation session went through three rounds of rework precisely because the redaction pass was applied to everything the source material touched instead of just the public skill.
 
+**Exception — private independent-review archives.** A review archive stored in a team-readable private repository follows the review-archive redaction rule in [sanitization_checklist.md](sanitization_checklist.md#include-tests-fixtures-and-private-review-artifacts): preserve commit SHAs, evidence coordinates and failure shape, but replace personal absolute paths and operational identifiers with role placeholders and run that repository's PII guard. Other private companion documents retain the owner-controlled policy above; do not generalize this exception to them.
+
 **Check the destination first.** Run
 `gh repo view --json isPrivate` on the repo the skill will live in (or read the note
 `quick_validate` already printed).
@@ -35,7 +37,7 @@ publication. The cost is not cosmetic — a real path is what lets the next read
 check the value; "the project's own token file" cannot be opened.
 
 So make it a lookup, not a judgment: **read `isPrivate` for the destination, and if it
-is `true`, sanitizing requires the owner to ask for it.** A private→private move is a
+is `true`, sanitizing requires the owner to ask for it, except for private independent-review archives, which follow their explicit redaction contract above.** A private→private move is a
 move, not a release. **When neither probe answers** (no remote yet, `quick_validate` not
 run), you have no lookup — fall back to treating it as public *and say so*, because the
 asymmetry runs that way: an unnecessary question costs a sentence, an unnecessary leak
@@ -56,23 +58,24 @@ Resolve a missing sanitization-scope decision through
 
 ### Step 6: Security Review
 
-Before packaging or distributing a skill, run the security scanner to detect hardcoded secrets and personal information:
+Before packaging or distributing a skill, resolve the loaded creator's absolute source directory and the target Skill's absolute directory. Run the security scanner from any working directory using that owner's locked project and script:
 
 ```bash
 # Required before packaging
-uv run --frozen python -m scripts.security_scan <path/to/skill-folder>
+uv run --project "<skill-creator-path>" --frozen python "<skill-creator-path>/scripts/security_scan.py" "<absolute-skill-dir>"
 
-# Verbose mode includes additional checks for paths, emails, and code patterns
-uv run --frozen python -m scripts.security_scan <path/to/skill-folder> --verbose
+# Keep both required gates; add educational path/email/code-pattern checks
+uv run --project "<skill-creator-path>" --frozen python "<skill-creator-path>/scripts/security_scan.py" "<absolute-skill-dir>" --verbose
 ```
 
 **Detection coverage:**
 - Hardcoded secrets (API keys, passwords, tokens) via gitleaks
+- Intraprocedural Python archive-path writes via the locked local Semgrep engine in both modes; follow [code-check scope and calibration](code-security-checks.md).
 - Personal information (usernames, emails, company names) in verbose mode
 - Unsafe code patterns (command injection risks) in verbose mode
 - The complete shipping set is defined only by [scripts/packaging_policy.py](../scripts/packaging_policy.py). Packaging, security attestation, content hashing, and regression auditing must consume that shared policy; do not maintain a second exclusion list in prose or in a consumer-specific filter.
 
-**What it does NOT cover** — why Step 5's read-through is still required: gitleaks and the regex rules only match *known secret formats and patterns you listed*. They are structurally blind to private content with no keyword — a real person/project name in a non-English language, a verbatim line from a real transcript, a real example lifted from your own work. A green `security_scan` means "no known-format secret was found", **not** "the skill is sanitized". Never treat it as the latter.
+**Interpret a successful scan within its declared scope.** Treat Gitleaks and verbose regex checks as known-pattern detection: they cannot establish that names, examples or transcript lines are public. Treat the code check as a bounded Python dataflow check, with the limitations in its linked scope. Keep Step 5's semantic read-through and behavior-specific verification; neither privacy nor general code safety follows from exit 0.
 
 **First-time setup:** Install gitleaks if not present:
 
@@ -83,16 +86,25 @@ brew install gitleaks
 # Linux/Windows - see script output for installation instructions
 ```
 
+`--project` selects the locked environment; it does not change the caller's working
+directory or make `scripts.security_scan` importable there. Keep both owner paths
+and the target absolute, including their shell quoting.
+
 Read the [security scanner](../scripts/security_scan.py) for executable exit
 semantics; resolve findings and scan/runtime failures before distribution.
+Restore the pinned Semgrep dependency with the owner's `uv sync --frozen`.
+Reject legacy secret-only markers and rerun the combined scan. Packaging requires
+the current content hash, detector-policy hash, examined Python count and engine
+version; source or policy changes invalidate that evidence.
 
-**In a private skill, a finding is information, not a work order.** The scanner cannot
+**For credentials in a private skill, treat a finding as information, not a work order.** The scanner cannot
 tell a leaked credential from a credential that is *supposed* to be there — a template whose
 whole value is that it comes pre-filled, a script pointing at the one machine it runs on.
 Never auto-fix in a private repo: report what was found and let the owner choose. Option A
 below ("fix automatically") is for skills headed somewhere public.
 
-**If issues are found**, present them via **AskUserQuestion**:
+For credential/PII findings without an existing owner disposition, present the
+finding and proposed action through the host's question mechanism:
 
 ```
 Security scan found [N] issues in "[skill-name]":
@@ -104,8 +116,12 @@ RECOMMENDATION: Fix automatically — these look like [accidental leaks / false 
 Options:
 A) Fix all issues automatically (Recommended)
 B) Review each finding — let me decide per-item (some may be intentional)
-C) Override and proceed — I accept the risk for internal distribution
+C) Retain the private configuration — record the owner disposition; do not claim a clean scanner result
 ```
+
+Resolve code findings through the authorized repair workflow. For a false
+positive, reproduce the healthy behavior and the original unsafe case before
+changing the rule. Do not handwrite a passing marker or disable the gate.
 
 ### Step 7: Packaging a Skill
 
@@ -127,7 +143,7 @@ uv run --frozen python -m scripts.package_skill \
   --regression-review <workspace>/skill-regression-review.json
 ```
 
-Optional output directory, and `--include-evals` to ship the root `evals/` directory (excluded by default as a development asset):
+Optional output directory and explicitly requested development assets:
 
 ```bash
 cd <skill-creator-path>
@@ -139,6 +155,41 @@ validation, regression-review and security prerequisites and archive creation.
 If security validation blocks packaging, run its complete recovery command for
 your shell from the original working directory, then retry the original packaging
 command. Keep the resolved paths and shell quoting intact.
+
+#### Self-contained executable acceptance
+
+When the user requests a self-contained executable Skill, or the delivery claims
+that property, verify it before calling the result ready, including when no archive
+is requested. Keep declared Python/SDK/system-tool and service prerequisites
+explicit; self-containment does not require vendoring them or credentials.
+
+1. Obtain the actual archive, or materialize the candidate's shipping set using
+   the shared [packaging policy](../scripts/packaging_policy.py). Preserve its
+   selected inclusion policy; do not invent another exclusion list. Check that
+   the promised entry, required helpers and runtime self-checks are in that set.
+2. Execute from a fresh directory outside the source checkout, with a path
+   containing spaces when supported. Remove source-only `PYTHONPATH` additions
+   and do not supply sibling checkouts or the author's undeclared imports.
+   Preserve the consumer's declared tools and external configuration.
+3. Run a representative operation and any promised self-check from that
+   distribution. Inspect meaningful output and the expected exercised cases;
+   help output or a test command that discovers no tests does not establish
+   operation. If a required self-check is excluded, make it a shipped resource
+   or resolve the delivery claim before release; source-tree success is insufficient.
+4. Where the changed interface requires configuration or identity, use synthetic
+   missing/invalid inputs to verify explicit failure before external writes, then
+   verify the supported valid path within the existing authorization. Keep secrets
+   and mutable state outside the bundle. Do not obtain new credentials or make
+   unrelated live requests merely to complete this check.
+5. If installation creates a separate runtime copy, follow
+   [consumed-entry verification](source-location-and-activation.md) and the runtime
+   owner's result check. Keep portable execution, installed adoption and the
+   original business outcome as separate claims.
+
+Manage input copies and extracted transport payloads through
+[materialization and retirement](materialization-budget.md). Reuse matching
+unchanged evidence, run only probes needed for the changed boundary, and retire
+temporary payloads after their consumers finish.
 
 ### Step 8: Update Marketplace
 

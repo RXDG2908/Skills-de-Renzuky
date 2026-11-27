@@ -16,8 +16,8 @@ reopen them or stop independent items.
 **Queue CLI** (all support `--json`):
 
 ```bash
-# Enqueue uncertain items (native_ai_full_workflow.md step 7; '-' reads stdin)
-uv run scripts/fix_transcription.py --enqueue-review items.json
+# Enqueue uncertain items; '-' reads stdin. Replace the synthetic domain with this file's verified domain.
+uv run scripts/fix_transcription.py --enqueue-review items.json --domain myproject
 # Inspect
 uv run scripts/fix_transcription.py --list-review            # pending, priority-sorted
 uv run scripts/fix_transcription.py --list-review --review-file /absolute/canonical.md --review-status all --json
@@ -29,6 +29,9 @@ uv run scripts/fix_transcription.py --resolve-review 12 --decision kept_original
 uv run scripts/fix_transcription.py --resolve-review 12 --decision reopen          # undo (reverts applied edits)
 ```
 
+Before appending to a project-bound file or repairing domain metadata, follow
+[domain admission and repair](queue_domain_repair.md).
+
 Each item carries: the original text (left untouched in the file), a pre-filled
 suggestion, `kind` (`entity`/`unknown` lead the queue because a wrong identity
 has higher business impact; the verdict is still file-only unless it separately
@@ -37,6 +40,24 @@ produced, and an optional **action pack** executed on accept: `file_edit`
 (replace in the transcript), `dict_add` (add to a `--domain` dictionary),
 `append_note` (add a trap line to a domain context file). No action pack + a
 file anchor = the default single `file_edit`.
+
+### Pending execution state
+
+CLI `--list-review` and `--show-review` expose additive `workflow` diagnostics.
+`needs_adjudication` means no recorded execution blocker, with evidence sufficiency
+`unknown`; it does not prove evidence is missing. `blocked` records the most recent
+failed resolve/re-anchor attempt, its code, timestamp and category (`authority`,
+`anchor` or `execution`). Fix that blocker and retry before describing the occurrence
+as an unresolved hearing question. An authority rejection does not prove the
+candidate is right; it identifies the guard that refused the write.
+
+The companion `<database-path>.review-attempts.sqlite3` stores only these diagnostics.
+Refusals preserve the transcript, verdict, evidence, audit and primary database;
+successful re-anchor/verdict clears the blocker. Diagnostics do not settle a row,
+change pending counts, or supply authority. If diagnostic storage fails, the error
+response reports `diagnostics_persisted: false` and keeps its original exit code.
+Rows from older versions retain `needs_adjudication` until an actual attempt is
+observed; do not reconstruct an unsupported evidence verdict from prose notes.
 
 ### One occurrence, multiple candidates
 
@@ -142,6 +163,49 @@ uv run scripts/fix_transcription.py --resolve-review 12 --decision accepted \
   --review-entity-type system --authority-record entity-reference.json --json
 ```
 
+#### A place name heard again in the same recording
+
+For an explicitly replayed municipal discussion whose selected place slot is
+followed by `，市长`, a verified replay may supply the written authority even
+without an adjacent `市` suffix. The executing agent must first verify the same
+utterance and recording; similar stories or several recognizers voting for a
+name do not establish that relationship. This route does not accept person names.
+
+Keep `kind=entity_reference` and `entity_type=place`. Add a `replay` object:
+
+```json
+{
+  "source_type": "same_recording_replay",
+  "source_sha256": "<SHA256 of the exact UTF-8 source file bytes>",
+  "occurrence_offset": 18,
+  "cue_offset": 125,
+  "quote_offset": 148,
+  "target_offset": 6,
+  "cue": "我再放一遍。",
+  "anchors": ["，市长介绍情况", "这座城市需要新的道路"]
+}
+```
+
+Compute offsets from the actual source, never copy the illustrative numbers.
+All offsets count Unicode characters in text read with universal newlines:
+`occurrence_offset` selects the complete queued context in `source_path`,
+`cue_offset` selects the replay cue in that same source, `quote_offset` selects
+the complete top-level `quote` there, and `target_offset` selects `target` inside
+that quote. The cue must lie between the complete first context and the replay.
+Supported cues are `我再放一遍。`, `再放一遍。`, `我们再听一遍。`, and
+`我再播放一遍。`. Both selected slots must be followed by `，市长` or `,市长`
+and discuss `城市` afterwards. Supply exactly two distinct anchors of at least
+six characters, unique and nonoverlapping after each slot, in the same order;
+the first starts within eight characters and each starts within 200 characters.
+
+The CLI validates the source bytes, exact passages, order, target and anchors,
+then uses the existing verdict/ledger transaction. It does not infer replay
+identity, hear audio, or override a known person's roster spelling. Missing,
+empty, conflicting or changed evidence refuses without changing the transcript,
+queue or audit. Resolve only this occurrence; a place verdict is not a reusable
+bare dictionary mapping. Existing adjacent-cue and company-reference records
+keep their prior interface.
+
 ### Written evidence for ordinary wording
 
 `kind=wording` does not bypass the person-name guard: short CJK phrases can have
@@ -156,6 +220,24 @@ whole `[还]有XX来` clause, with two CJK characters in place of `XX`. The sele
 candidate must remain `kind=wording`, `entity_type=unknown`; person/entity kinds,
 other syntax and known roster names/variants retain their existing authority route.
 This is a bounded nonperson discriminator, not a general grammar classifier.
+
+Two further finite constructions use `source_type=transcript_restatement` and the
+same required binding/source fields shown below:
+
+- `video_editing`: `减了数量条→剪了数量条` or `减不下去了→剪不下去了`.
+  The source quote must contain the exact recorded context once and a distinct
+  literal `剪数量条` cue from the same utterance; `quote_offset` selects that cue.
+  Quantity accepts Arabic digits or `一二三四五六七八九十百零两`; it stays unchanged.
+- `weekly_meeting`: `周慧/周汇/周惠→周会` only in `我…没讲清楚/没说清楚`,
+  where the prefix is initial `我` or ends `是不是我` / `因为我` / `是我`.
+  The source quote must literally restate `我周会的时候说话` or `我周会的时候讲`;
+  `quote_offset` selects `周会`. Independently verify that this is the same speaker
+  restating the disputed meeting context; a generic mention elsewhere is insufficient.
+
+Known roster entries and ASR variants in either original or target still refuse
+these constructions. Unsupported syntax, name/address cues and other entities
+retain the existing person-name authority route. These are written evidence,
+never an invented user verdict or an audio check.
 
 Synthetic example: the selected context is `有消吸来。先看记录，再决定。`, and a
 verified parallel export contains `这两天没更新。还有消息来。`. Bind the exact
@@ -179,8 +261,8 @@ current queue item and literal strings, not this example's ID or source path:
 ```
 
 Offsets are zero-based Unicode-character offsets. `context_offset` must select
-the recorded original occurrence, and `quote_offset` the exact target within the
-quote. Both selected clauses must be whole: a target embedded in a person's name,
+the recorded original occurrence. For `message_arrival`, `quote_offset` selects
+the exact target within the quote. Both selected arrival clauses must be whole: a target embedded in a person's name,
 an attribution or another phrase does not qualify. Missing, null, blank, wrong-item
 or wrong-target fields refuse without changing the verdict/evidence or transcript.
 The CLI reads `source_path` and verifies the quote literally; the operator must
@@ -330,10 +412,26 @@ mere distance, refreshes line + verbatim context) and **file gone** (searches
 the recorded parent dir plus every `--reanchor-root` for `*.md` containing
 `original`; exactly one candidate re-points the anchor, zero changes nothing,
 and multiple asks for `--reanchor-to FILE` — the explicit-target form, which
-is itself refused if `original` is not in it). After a successful re-anchor,
+is itself refused if `original` is not in it). After an occurrence anchor is refreshed,
 the guard's context check passes and `A`/`W`/CLI resolve proceed normally
 (explicit action packs get their `file_edit` path rewritten to the new file).
 The refusal messages themselves name this command.
+
+For an explicitly selected slot, re-anchor can also replay successful recorded
+neighbouring queue edits on the same file and hinted line. Both old occurrence
+contexts must overlap exactly and identify both slots; only real successful
+`file_edit` logs qualify. The reconstructed context must match current text
+exactly once, on that same line. This repairs a pending anchor after another
+accepted edit in its sentence without treating unrelated changes as evidence.
+Unknown neighbouring changes, a different paragraph, duplicate context, missing
+context/logs and an already corrected target remain refused. Read back the
+refreshed context/offset, then build any authority record against that current row.
+
+With explicit `--reanchor-to`, an existing old file and a target with identical
+whole bytes permit a path-only move. The queue keeps IDs, status, anchors,
+candidates and verdicts; only the file binding and actions pointing to that same
+old file move. `anchor_refreshed: false` reports this case. Stale anchors remain
+unresolved and retain the normal resolve-time checks; no transcript is edited.
 
 **Promote each `decision_note`; the queue only stores it.** The dashboard's
 备注 field and the CLI's `--note` record the reviewer's reason, but neither

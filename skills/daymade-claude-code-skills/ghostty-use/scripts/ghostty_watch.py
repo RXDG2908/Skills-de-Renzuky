@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Observe Ghostty descendants on a calendar; save complete manifests only on change.
 
-Runtime reads one bounded process graph, selected process cwd and one small prior
-manifest/profile map. No history index, transcript, GUI, or restore API is used.
+Runtime shares the manual inventory's bounded identity resolver (cwd/start-time
+transcript metadata for Claude/Codex; read-only conversation_summaries.db + lsof-brain
+for agy). No liveness, GUI or restore API is used.
+Every attempt leaves timestamped telemetry, independently of snapshot changes.
 """
 import argparse
+import ctypes
 import hashlib
 import json
 import os
@@ -14,6 +17,7 @@ import re
 import shlex
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import time
@@ -84,6 +88,43 @@ def executable_tokens(command):
     return tokens
 
 
+def decode_darwin_argv(raw):
+    """Read exactly argc arguments; never decode the following environment."""
+    if len(raw) < 5:
+        raise ValueError('kernel argument vector unavailable')
+    count = struct.unpack_from('i', raw)[0]
+    if not 1 <= count <= 65536:
+        raise ValueError('invalid kernel argument count')
+    try:
+        offset = raw.index(b'\0', 4) + 1
+        while offset < len(raw) and raw[offset] == 0:
+            offset += 1
+        args = []
+        for _ in range(count):
+            end = raw.index(b'\0', offset)
+            args.append(os.fsdecode(raw[offset:end]))
+            offset = end + 1
+    except ValueError:
+        raise ValueError('incomplete kernel argument vector') from None
+    if not args[0]:
+        raise ValueError('kernel executable argument unavailable')
+    return args
+
+def darwin_argv(pid):
+    if type(pid) is not int or pid <= 0:
+        raise ValueError('positive process identity required')
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.sysctl.argtypes = [ctypes.POINTER(ctypes.c_int), ctypes.c_uint, ctypes.c_void_p,
+                           ctypes.POINTER(ctypes.c_size_t), ctypes.c_void_p, ctypes.c_size_t]
+    libc.sysctl.restype = ctypes.c_int
+    mib = (ctypes.c_int * 3)(1, 49, pid)  # CTL_KERN, KERN_PROCARGS2
+    buffer = ctypes.create_string_buffer(os.sysconf('SC_ARG_MAX'))
+    size = ctypes.c_size_t(len(buffer))
+    if libc.sysctl(mib, 3, buffer, ctypes.byref(size), None, 0) != 0:
+        raise OSError(ctypes.get_errno(), 'kernel process arguments unavailable')
+    return decode_darwin_argv(buffer.raw[:size.value])
+
+
 # Static option arity from the installed CLIs' --help; never query help per round.
 CLAUDE_REQUIRED = set("--agent --agents --append-system-prompt --autocompact --debug-file --effort --environment --fallback-model --input-format --json-schema --max-budget-usd --model -n --name --output-format --permission-mode --permission-prompts --plugin-dir --plugin-url --remote-control-session-name-prefix --session-id --setting-sources --settings --system-prompt --system-prompt-snapshot".split())
 CLAUDE_OPTIONAL = set("-d --debug --cloud --from-pr --prompt-suggestions --remote-control -r --resume --teleport -w --worktree".split())
@@ -94,6 +135,13 @@ CODEX_REQUIRED = set("-c --config --enable --disable --remote --remote-auth-toke
 CODEX_VARIADIC = set("-i --image".split())
 CODEX_BOOLEAN = set("--strict-config --oss --approve-for-me --dangerously-bypass-approvals-and-sandbox --dangerously-bypass-hook-trust --worktree --search --no-alt-screen --no-daemon --last --all --include-non-interactive --full-auto -h --help -V --version".split())
 CODEX_OTHER_COMMANDS = set("agents exec e review login logout mcp plugin app-server remote-control app completion update doctor sandbox debug apply queue archive delete migrate-rollouts unarchive cloud exec-server features help mcp-server daemon companion".split())
+AGY_REQUIRED = set("--add-dir --agent --conversation --effort -i --prompt-interactive --input-format --json-schema --log-file --mode --model --output-format --print-timeout --project -r --resume --settings".split())
+AGY_OPTIONAL = set()
+AGY_VARIADIC = set()
+AGY_BOOLEAN = set("-c --continue --dangerously-skip-permissions --disable-slash-commands --new-project -p --print --prompt --remote-agent --remote-control --sandbox -h --help -v --version".split())
+AGY_OTHER_CONTEXT = set("-p --print --prompt -h --help -v --version".split())
+AGY_OTHER_COMMANDS = set("acp agent agents changelog help install mcp mic-serve models plugin plugins remote-control update".split())
+SUPPORTED_TOOLS = ("codex", "claude", "agy")
 
 
 def cli_identity(row):
@@ -101,9 +149,9 @@ def cli_identity(row):
     if not raw:
         return None
     first = Path(raw[0]).name
-    if first not in ("codex", "claude", "node", "nodejs"):
+    if first not in ("codex", "claude", "agy", "node", "nodejs"):
         return None
-    if first in ("node", "nodejs") and (len(raw) < 2 or Path(raw[1]).name not in ("codex", "claude")):
+    if first in ("node", "nodejs") and (len(raw) < 2 or Path(raw[1]).name not in SUPPORTED_TOOLS):
         return None
     index = 1 if first in ('node', 'nodejs') else 0
     try:
@@ -113,10 +161,12 @@ def cli_identity(row):
         # Preserve the row as opaque evidence; never infer argv, SID or profile.
         return Path(raw[index]).name, None, None, index
     tool = Path(tokens[index]).name
-    required = CLAUDE_REQUIRED if tool == 'claude' else CODEX_REQUIRED
-    optional = CLAUDE_OPTIONAL if tool == 'claude' else set()
-    variadic = CLAUDE_VARIADIC if tool == 'claude' else CODEX_VARIADIC
-    boolean = CLAUDE_BOOLEAN if tool == 'claude' else CODEX_BOOLEAN
+    if tool == 'claude':
+        required, optional, variadic, boolean = CLAUDE_REQUIRED, CLAUDE_OPTIONAL, CLAUDE_VARIADIC, CLAUDE_BOOLEAN
+    elif tool == 'codex':
+        required, optional, variadic, boolean = CODEX_REQUIRED, set(), CODEX_VARIADIC, CODEX_BOOLEAN
+    else:
+        required, optional, variadic, boolean = AGY_REQUIRED, AGY_OPTIONAL, AGY_VARIADIC, AGY_BOOLEAN
     tail = tokens[index + 1:]
     if tool == 'claude' and (tail[:1] in (['code-mode'], ['chrome'], ['--chrome-native-host'])
                              or tail[:2] == ['Computer', 'Use']):
@@ -142,6 +192,8 @@ def cli_identity(row):
                 if tool == 'claude' and option in CLAUDE_OTHER_CONTEXT:
                     return None
                 if tool == 'codex' and option in ('-h', '--help', '-V', '--version'):
+                    return None
+                if tool == 'agy' and option in AGY_OTHER_CONTEXT:
                     return None
                 if option in boolean:
                     if option == '--fork-session':
@@ -170,6 +222,15 @@ def cli_identity(row):
                         ids.add(value)
                     else:
                         ambiguous = True
+                if tool == 'agy' and option in ('-r', '--resume', '--conversation'):
+                    if value and gs.UUID_RE.fullmatch(value):
+                        ids.add(value)
+                    else:
+                        ambiguous = True
+                if tool == 'agy' and option in ('-i', '--prompt-interactive'):
+                    # Initial prompt text loses quoting in ps output; stay interactive
+                    # without trusting argv selectors and never match subcommands.
+                    ambiguous = True
             if ambiguous:
                 break
             continue
@@ -187,6 +248,11 @@ def cli_identity(row):
                     ambiguous = True
             elif command == 'resume' and ids:
                 ambiguous = True  # trailing positional prompt is not replay-safe
+        elif tool == 'agy':
+            if command is None and not positional_only and not ids and token in AGY_OTHER_COMMANDS:
+                return None
+            ambiguous = True
+            break
         else:
             # ps loses argv quoting: prompt-bearing Claude invocations are
             # unresolved even when an earlier selector looked valid.
@@ -211,7 +277,9 @@ def parse_cwds(text, pids):
     return {pid: values[0] for pid, values in paths.items()}
 
 
-def observe(deadline=None, *, include_terminals=False):
+def observe(deadline=None, *, include_terminals=False, scope='ghostty', preserve_duplicates=False):
+    if scope not in ('ghostty', 'all-cli'):
+        raise ValueError('scope must be ghostty or all-cli')
     deadline = deadline or time.monotonic() + DEADLINE_SECONDS
     counters = {'ps_calls': 1, 'lsof_calls': 0, 'commands': 0, 'history_body_reads': 0}
     text = run_bounded(['/bin/ps', '-ww', '-axo', 'pid=,ppid=,tty=,command='], deadline, counters)
@@ -227,10 +295,11 @@ def observe(deadline=None, *, include_terminals=False):
         while current in procs and current not in roots and current not in chain:
             chain.add(current)
             current = procs[current]['ppid']
-        if current not in roots:
+        in_ghostty = current in roots
+        if not in_ghostty and scope == 'ghostty':
             continue
         terminal = row['tty'].startswith(('ttys', 'pts/'))
-        if include_terminals and terminal:
+        if include_terminals and terminal and in_ghostty:
             # The shallowest process represents a terminal surface. A surface
             # is a TTY, not a tab: splits and window membership remain unknown.
             depth = len(chain)
@@ -241,18 +310,22 @@ def observe(deadline=None, *, include_terminals=False):
         if identity is None:
             continue
         tool, sid, tokens, index = identity
-        if not terminal:
+        if not terminal and scope == 'ghostty':
             continue
-        cli_ttys.add(row['tty'])
         parent = procs.get(row['ppid'])
         wrapper = cli_identity(parent) if parent else None
         if (wrapper and wrapper[0] == tool and wrapper[3] == 1
                 and parent['tty'] == row['tty'] and (sid is None or sid == wrapper[1])):
             continue  # native vendor child of the same Node TUI
-        if sid is not None and (tool, sid) in seen:
+        if not preserve_duplicates and sid is not None and (tool, sid) in seen:
             continue
         if sid is not None:
             seen.add((tool, sid))
+        surface = row['tty'] if terminal else 'pid:' + str(pid)
+        cli_ttys.add(surface)
+        if include_terminals and not in_ghostty:
+            # Headless processes share "??"; keep their surfaces distinct by PID.
+            terminals[surface] = (0, row)
         candidates.append((row, tool, sid, tokens))
         if len(candidates) > MAX_SESSIONS:
             raise ValueError('Ghostty session count exceeds observation limit')
@@ -276,13 +349,22 @@ def observe(deadline=None, *, include_terminals=False):
             entry = {'tool': tool, 'cwd': cwds[row['pid']], 'cmdline': row['cmdline'],
                      'profile': 'unknown' if tokens is None else gs._detect_profile(row['cmdline']),
                      'tty': row['tty']}
+            if preserve_duplicates:
+                entry['pid'] = row['pid']
+            if scope == 'all-cli':
+                ancestry, parent_pid = [], row['ppid']
+                while parent_pid in procs and parent_pid not in ancestry:
+                    ancestry.append(parent_pid)
+                    parent_pid = procs[parent_pid]['ppid']
+                entry.update(pid=row['pid'], ppid=row['ppid'], ancestor_pids=ancestry,
+                             terminal_owner='ghostty' if roots.intersection(ancestry) else 'non-ghostty')
             if sid is None:
                 entry.update(pid=row['pid'], reason=OPAQUE_REASON if tokens is None else 'CLI UUID absent from argv')
                 unresolved.append(entry)
             else:
                 entry['sid'] = sid
                 selected.append(entry)
-    result = {'sessions': selected, 'unresolved': unresolved,
+    result = {'sessions': selected, 'unresolved': unresolved, 'scope': scope,
               'ghostty_processes': len(roots), 'counters': counters}
     if include_terminals:
         inventory = [{'tty': tty, 'pid': row['pid'], 'cwd': cwds[row['pid']],
@@ -314,7 +396,7 @@ def canonical(sessions, mapping):
     for row in sessions:
         if not isinstance(row, dict):
             raise ValueError('snapshot session must be an object')
-        if row.get('tool') not in ('codex', 'claude') or not gs.UUID_RE.fullmatch(str(row.get('sid', ''))):
+        if row.get('tool') not in SUPPORTED_TOOLS or not gs.UUID_RE.fullmatch(str(row.get('sid', ''))):
             raise ValueError('invalid snapshot session identity')
         identity = (row['tool'], row['sid'])
         if identity in identities:
@@ -342,25 +424,179 @@ def canonical_unresolved(rows):
     return sorted(values, key=lambda row: json.dumps(row, sort_keys=True))
 
 
-def cycle(state, observer=observe):
+def observe_resolved(deadline=None):
+    live = gs.list_sessions(deadline=deadline or time.monotonic() + DEADLINE_SECONDS)
+    result = dict(live.observation, sessions=list(live), unresolved=live.unresolved)
+    result['counters'] = dict(result['counters'], identity_resolution='bounded-cwd-start-metadata',
+                              uuidless_resolved=sum(row.get('anchor') in ('transcript', 'lsof-brain') for row in live))
+    return result
+
+
+def _command_total(counters):
+    if not isinstance(counters, dict):
+        return None
+    values = [counters.get('ps_calls'), counters.get('lsof_calls'),
+              counters.get('process_start_calls', 0)]
+    return sum(values) if all(type(value) is int and value >= 0 for value in values) else None
+
+
+def cycle_status(state):
+    path = Path(state) / 'watcher' / 'last-cycle.json'
+    if not path.exists():
+        return {'state': 'unknown', 'error': 'no recorded observation attempt'}
+    with path.open('rb') as handle:
+        raw = handle.read(65537)
+    if len(raw) > 65536:
+        raise ValueError('cycle telemetry exceeds byte limit')
+    result = json.loads(raw)
+    if not isinstance(result, dict):
+        raise ValueError('cycle telemetry must be an object')
+    for field in ('sessions', 'identified', 'unresolved', 'retained_unverified'):
+        result.pop(field, None)  # current inventory statistics belong to status.latest_snapshot
+    counters = result.get('counters')
+    total = _command_total(counters)
+    if total is not None:
+        counters['commands'] = total
+    action = result.get('snapshot_state')
+    if action in ('changed', 'unchanged', 'stand-down'):
+        result['snapshot_changed'] = action == 'changed'
+    states = {'partial': 'partial', 'failure': 'unknown', 'timeout': 'unknown',
+              'running': 'unknown', 'stand-down': 'Ghostty absent',
+              'changed': 'complete', 'unchanged': 'complete'}
+    if result.get('state') in states:
+        result['coverage'] = states[result['state']]
+    return result
+
+
+def begin_attempt(state, *, attempt_id=None, attempted_at=None):
+    prior = cycle_status(state)
+    attempt = {key: prior.get(key) for key in ('last_successful_observation_at',
+               'last_observed_at', 'last_snapshot_change_at')}
+    attempt.update(attempt_id=attempt_id or uuid.uuid4().hex,
+                   attempted_at=attempted_at or datetime.now(timezone.utc).isoformat(),
+                   state='running', completed_at=None, error=None)
+    atomic_bytes(Path(state) / 'watcher' / 'last-cycle.json',
+                 (json.dumps(attempt, ensure_ascii=False) + '\n').encode())
+    return attempt
+
+
+def finish_attempt(state, attempt, result=None, *, error=None, timeout=False):
+    completed = datetime.now(timezone.utc).isoformat()
+    record = dict(attempt, completed_at=completed)
+    if error is not None:
+        record['deploy'] = deploy_freshness(state)
+        record.update(state='timeout' if timeout else 'failure', error=str(error)[:2048],
+                      counters=None)
+    else:
+        record.update({key: value for key, value in result.items() if key not in (
+            'sessions', 'identified', 'unresolved', 'retained_unverified', 'coverage', 'snapshot_changed')})
+        record.update(snapshot_state=result['state'],
+                      error=None, last_observed_at=completed)
+        if result.get('unresolved', 0):
+            record.update(state='partial', error='live TUI identities unresolved')
+        else:
+            record.update(last_successful_observation_at=completed)
+        if result['state'] == 'changed':
+            record['last_snapshot_change_at'] = completed
+    counters = record.get('counters')
+    if _command_total(counters) is not None:
+        record['counters'] = {key: value for key, value in counters.items() if key != 'commands'}
+    line = (json.dumps(record, ensure_ascii=False, sort_keys=True) + '\n').encode()
+    directory = Path(state) / 'watcher'
+    log = directory / 'cycles.jsonl'
+    previous = b''
+    if log.exists():
+        with log.open('rb') as handle:
+            handle.seek(max(0, log.stat().st_size - MAX_LOG_BYTES))
+            previous = handle.read(MAX_LOG_BYTES)
+        if len(previous) + len(line) > MAX_LOG_BYTES:
+            previous = previous[-(MAX_LOG_BYTES - len(line)):]
+            previous = previous.partition(b'\n')[2]
+    atomic_bytes(log, previous + line)
+    atomic_bytes(directory / 'last-cycle.json', line)
+    return record
+
+
+def deploy_freshness(state):
+    """Compare installed watcher copies against the source recorded at install.
+
+    Returns {'deploy': current|stale|source-unavailable|no-stamp, ...}; never
+    raises — deployment telemetry must not break an observation round.
+    """
+    watcher = Path(state) / 'watcher'
+    result = {'deploy': 'unknown', 'source_dir': None, 'differing': []}
+    try:
+        stamp = json.loads((watcher / 'install-source.json').read_text())
+        source = Path(stamp['source_dir'])
+        fingerprints = stamp['files']
+        if not isinstance(fingerprints, dict):
+            raise TypeError('stamp files must be a mapping')
+    except (OSError, ValueError, KeyError, TypeError):
+        result['deploy'] = 'no-stamp'
+        return result
+    result['source_dir'] = str(source)
+    if not source.is_dir():
+        result['deploy'] = 'source-unavailable'
+        return result
+    for filename in sorted(fingerprints):
+        safe = os.path.basename(filename) == filename and filename not in ('.', '..')
+        try:
+            same = safe and (watcher / 'scripts' / filename).read_bytes() == (source / filename).read_bytes()
+        except OSError:
+            same = False
+        if not same:
+            result['differing'].append(filename if safe else filename + ' (unmanaged key)')
+    try:
+        present = {entry.name for entry in (watcher / 'scripts').iterdir() if entry.suffix == '.py'}
+    except OSError:
+        present = set(fingerprints)
+    for extra in sorted(present - set(fingerprints)):
+        result['differing'].append(extra + ' (untracked by stamp)')
+    result['deploy'] = 'stale' if result['differing'] else 'current'
+    return result
+
+
+def cycle(state, observer=None, *, attempt=None):
+    attempt = attempt or begin_attempt(state)
+    started = time.monotonic()
+    try:
+        result = _cycle(state, observer or observe_resolved)
+    except (ValueError, OSError, subprocess.SubprocessError) as error:
+        attempt['duration_seconds'] = time.monotonic() - started
+        finish_attempt(state, attempt, error=error, timeout=isinstance(error, subprocess.TimeoutExpired)
+                       or 'deadline expired' in str(error))
+        raise
+    result['duration_seconds'] = time.monotonic() - started
+    result['deploy'] = deploy_freshness(state)
+    finish_attempt(state, attempt, result)
+    return result
+
+
+def _cycle(state, observer):
     state = Path(state)
     started = time.monotonic()
+    from ghostty_windows import (canonical_layout, capture_window_structure,
+                                 join_windows_to_sessions)
     with snapshot_lock(state):
         result = observer(started + DEADLINE_SECONDS)
         if result['ghostty_processes'] == 0:
-            return {'state': 'stand-down', 'sessions': 0, 'duration_seconds': time.monotonic() - started,
+            return {'state': 'stand-down', 'sessions': 0, 'identified': 0, 'unresolved': 0,
+                    'coverage': 'Ghostty absent', 'duration_seconds': time.monotonic() - started,
                     'counters': result['counters']}
         if not result['sessions']:
             raise ValueError('coverage unknown: no identified Ghostty sessions; prior backup retained')
         mapping = profile_mapping(state)
         latest = state / 'snapshots' / 'latest.json'
         previous = None
-        old_rows, old_unknown = [], []
+        old_rows, old_unknown, old_layout = [], [], None
         if latest.exists():
             previous = read_manifest(latest)
             old_rows = canonical(previous['sessions'], mapping)
             old_unknown = canonical_unresolved(previous.get('unresolved', []))
+            old_layout = canonical_layout(previous.get('windows'))
             if previous.get('kind') == AUTO_KIND and (
+                'canonical_inventory' in previous or 'canonical_unresolved' in previous
+            ) and (
                 previous.get('canonical_inventory') != old_rows
                 or previous.get('canonical_unresolved', []) != old_unknown
             ):
@@ -372,29 +608,62 @@ def cycle(state, observer=observe):
         if result['unresolved'] and previous:
             known = {(row['tool'], row['sid']) for row in observed}
             for row in previous['sessions']:
+                if previous.get('scope') == 'all-cli' and row.get('terminal_owner') != 'ghostty':
+                    # The original wider manual archive remains a recovery source;
+                    # unknown/non-Ghostty provenance is not automatic membership.
+                    continue
                 if (row['tool'], row['sid']) not in known:
                     observed.append(dict(row, membership='retained-unverified'))
                     retained += 1
         rows = canonical(observed, mapping)
         unknown = canonical_unresolved(result['unresolved'])
-        summary = {'sessions': len(rows), 'unresolved': len(unknown), 'retained_unverified': retained,
+        summary = {'sessions': len(rows), 'identified': len(result['sessions']),
+                   'unresolved': len(unknown), 'retained_unverified': retained,
+                   'identity_errors': sorted({str(row.get('reason', 'identity unknown'))[:256]
+                                              for row in result['unresolved']})[:32],
                    'duration_seconds': time.monotonic() - started, 'counters': result['counters']}
-        if previous is not None and previous.get('kind') == AUTO_KIND and rows == old_rows and unknown == old_unknown:
-            return dict(summary, state='unchanged')
+        retained_ids = {(row['tool'], row['sid']) for row in observed
+                        if row.get('membership') == 'retained-unverified'}
+        old_retained_ids = {(row['tool'], row['sid']) for row in (previous or {}).get('sessions', [])
+                            if row.get('membership') == 'retained-unverified'}
+        capture_budget = max(0.2, min(15.0, DEADLINE_SECONDS - (time.monotonic() - started) - 0.5))
+        windows = capture_window_structure(timeout=capture_budget)
+        current_layout = None
+        if windows.get('captured'):
+            windows = join_windows_to_sessions(windows, observed)
+            current_layout = canonical_layout(windows)
         if time.monotonic() - started >= DEADLINE_SECONDS:
-            raise ValueError('observation deadline expired before snapshot publish')
+            raise ValueError('observation deadline expired during window capture')
+        layout_unchanged = current_layout is None or (
+            current_layout == old_layout and previous.get('window_tab_mapping') == 'known'
+            and not previous.get('windows', {}).get('carried_forward'))
+        if (previous is not None and previous.get('kind') == AUTO_KIND and rows == old_rows
+                and unknown == old_unknown and retained_ids == old_retained_ids and layout_unchanged):
+            return dict(summary, state='unchanged')
         sessions = []
         by_id = {(row['tool'], row['sid']): row for row in rows}
         for row in observed:
             entry = dict(row)
-            entry.update(status='unknown', error='not-observed', last_interaction=None, age_hours=None,
-                         restore_command=by_id[(row['tool'], row['sid'])]['restore_command'])
+            for key in ('status', 'error', 'last_interaction', 'age_hours'):
+                entry.pop(key, None)  # automatic liveness is unobserved at the document level
+            entry['restore_command'] = by_id[(row['tool'], row['sid'])]['restore_command']
             sessions.append(entry)
-        doc = {'kind': AUTO_KIND, 'captured_at': datetime.now(timezone.utc).isoformat(),
+        doc = {'kind': AUTO_KIND, 'scope': 'ghostty', 'captured_at': datetime.now(timezone.utc).isoformat(),
                'active_hours_threshold': gs.ACTIVE_HOURS, 'liveness': 'not-observed',
-               'coverage': 'partial' if unknown else 'identified Ghostty descendants',
-               'unresolved': result['unresolved'], 'retained_unverified': retained,
-               'canonical_inventory': rows, 'canonical_unresolved': unknown, 'sessions': sessions}
+               'unresolved': result['unresolved'], 'sessions': sessions}
+        doc['window_tab_mapping'] = 'unknown'
+        if 'terminal_inventory' in result:
+            doc['terminal_inventory'] = result['terminal_inventory']
+        if windows.get('captured'):
+            doc['window_tab_mapping'] = 'known'
+            doc['windows'] = windows
+        elif previous and isinstance(previous.get('windows'), dict) and previous['windows'].get('captured'):
+            inherited = dict(previous['windows'])
+            inherited['carried_forward'] = True
+            inherited['capture_error'] = windows.get('reason', 'window capture unavailable')[:300]
+            doc['windows'] = inherited
+        else:
+            doc['windows'] = windows
         archive = latest.parent / ('snapshot-auto-' + datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S-%f') + '-' + uuid.uuid4().hex[:8] + '.json')
         atomic_manifest(archive, doc, replace=False)
         atomic_manifest(latest, doc)
@@ -518,13 +787,20 @@ def install(state, every_minutes=DEFAULT_EVERY_MINUTES, apply=False):
         system_run([uv, 'venv', '--python', '3.12', str(watcher / 'venv')])
     system_run([str(interpreter), '-c', 'import fcntl, json, plistlib; print("owned runtime ready")'])
     source = Path(__file__).resolve().parent
-    for filename in ('ghostty_watch.py', 'ghostty_storage.py', 'ghostty_session.py'):
+    if source.resolve() == (watcher / 'scripts').resolve():
+        raise ValueError('install must run from the skill source, not the installed copy; refusing self-referential stamp')
+    fingerprints = {}
+    for filename in ('ghostty_watch.py', 'ghostty_storage.py', 'ghostty_session.py', 'ghostty_windows.py'):
         data = (source / filename).read_bytes()
+        fingerprints[filename] = hashlib.sha256(data).hexdigest()
         installed = watcher / 'scripts' / filename
         if not installed.exists() or installed.read_bytes() != data:
             atomic_bytes(installed, data)
         if installed.read_bytes() != data:
             raise ValueError('installed watcher source readback mismatch')
+    atomic_bytes(watcher / 'install-source.json', (json.dumps(
+        {'source_dir': str(source), 'installed_at': datetime.now(timezone.utc).isoformat(),
+         'files': fingerprints}, sort_keys=True) + '\n').encode())
     for filename in ('out.log', 'err.log'):
         log = watcher / filename
         if not log.exists():
@@ -586,19 +862,23 @@ def status(state):
     latest = Path(state) / 'snapshots' / 'latest.json'
     if latest.exists():
         doc = read_manifest(latest)
+        retained = sum(row.get('membership') == 'retained-unverified' for row in doc['sessions'])
         result['latest_snapshot'] = {'captured_at': doc.get('captured_at'), 'kind': doc.get('kind', 'manual'),
                                      'recorded_sessions': len(doc['sessions']),
-                                     'identified_at_capture': len(doc['sessions']) - doc.get('retained_unverified', 0),
-                                     'coverage': doc.get('coverage', 'manual'),
-                                     'unresolved': len(doc.get('unresolved', [])), 'retained_unverified': doc.get('retained_unverified', 0)}
-    result['meaning'] = 'snapshot time is last change, not last successful observation; inspect launchd exit state'
+                                     'identified_at_capture': len(doc['sessions']) - retained,
+                                     'coverage': gs.snapshot_coverage(doc),
+                                     'unresolved': len(doc.get('unresolved', [])), 'retained_unverified': retained}
+    result.update(deploy_freshness(state))
+    result['last_cycle'] = cycle_status(state)
+    result['meaning'] = ('last_cycle.attempted_at is the last attempt; last_successful_observation_at '
+                         'is complete coverage; last_snapshot_change_at is the last saved change')
     return result
 
 
 def report_error(state, message):
     path = Path(state) / 'watcher' / 'err.log'
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    line = 'Ghostty snapshot observation unknown: ' + str(message)[:2048]
+    line = datetime.now(timezone.utc).isoformat() + ' Ghostty snapshot observation unknown: ' + str(message)[:2048]
     fd = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW, 0o600)
     try:
         os.fchmod(fd, 0o600)
@@ -615,11 +895,25 @@ def report_error(state, message):
 
 
 def supervise(state):
+    attempt = begin_attempt(state)
+    started = time.monotonic()
+    try:
+        return _supervise(state, attempt)
+    except (ValueError, OSError, subprocess.SubprocessError) as error:
+        recorded = cycle_status(state)
+        if recorded.get('attempt_id') != attempt['attempt_id'] or recorded.get('state') == 'running':
+            attempt['duration_seconds'] = time.monotonic() - started
+            finish_attempt(state, attempt, error=error, timeout='deadline expired' in str(error))
+        raise
+
+
+def _supervise(state, attempt):
     interpreter = owned_interpreter(state)
     script = owned_script(state)
     if not interpreter.is_file() or not script.is_file():
         raise ValueError('owned watcher runtime missing; run install --apply')
-    command = [str(interpreter), str(script), '_cycle', '--state-dir', str(state)]
+    command = [str(interpreter), str(script), '_cycle', '--state-dir', str(state),
+               '--attempt-id', attempt['attempt_id'], '--attempted-at', attempt['attempted_at']]
     process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                                text=True, start_new_session=True)
     try:
@@ -630,6 +924,11 @@ def supervise(state):
         raise ValueError('supervisor deadline expired; prior backup retained')
     if process.returncode:
         raise ValueError(error.strip() or f'observation worker exit {process.returncode}')
+    recorded = cycle_status(state)
+    if (recorded.get('attempt_id') != attempt['attempt_id']
+            or recorded.get('state') not in ('changed', 'unchanged', 'stand-down', 'partial')
+            or not recorded.get('completed_at')):
+        raise ValueError('observation worker exited without completed cycle telemetry')
     return 0
 
 
@@ -642,17 +941,21 @@ def main(argv=None):
         if command == 'install':
             item.add_argument('--apply', action='store_true')
             item.add_argument('--every-minutes', type=int, choices=(1, 2, 3, 5, 10, 15, 20, 30, 60), default=DEFAULT_EVERY_MINUTES)
+        if command == '_cycle':
+            item.add_argument('--attempt-id')
+            item.add_argument('--attempted-at')
     args = parser.parse_args(argv)
     state = Path(args.state_dir).expanduser().absolute()
     try:
         if args.command == 'run':
             return supervise(state)
         if args.command == '_cycle':
-            cycle(state)
-            return 0  # no stdout or routine writes on successful unchanged rounds
+            attempt = begin_attempt(state, attempt_id=args.attempt_id, attempted_at=args.attempted_at)
+            cycle(state, attempt=attempt)
+            return 0
         if args.command == 'probe':
             started = time.monotonic()
-            result = observe()
+            result = observe_resolved()
             result['duration_seconds'] = time.monotonic() - started
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 1 if result['unresolved'] or not result['sessions'] else 0

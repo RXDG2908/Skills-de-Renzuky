@@ -11,6 +11,7 @@ Design patterns for the four contract clauses in SKILL.md, each with the sanitiz
 - Pattern 6: Batch loops throttle by default
 - Pattern 7: A green success log is not a health signal
 - Pattern 8: A stale failure signal is history, not current state
+- Pattern 9: Terminal phase is sticky across heartbeats
 
 ## Pattern 1: Premise-state self-check
 
@@ -31,6 +32,8 @@ Design patterns for the four contract clauses in SKILL.md, each with the sanitiz
 ## Pattern 3: Escalating auto-cooldown
 
 **Pattern.** When the full remediation ladder fails, record an exhausted round and stand down for an escalating tier (e.g. 30 min → 2 h → 6 h). During cool-down: no probes, no remediation, no notifications, entry logged. On expiry: one retry round. Success clears the counter; failure advances the tier.
+
+**Cleanup is not a future round.** Auto cool-down may suppress the next probe/remediation, but must not suppress restoration promised by the round that just failed. Save the exact target identity and original state before the first disruptive action; restore only a service that was originally connected and that this round interrupted. Manual pause, user quit and later user intent still prohibit action. An originally disconnected service must stay disconnected. Independently read back restoration instead of treating the cleanup command's return as proof.
 
 **War story.** A proxy-repair watchdog's ladder ended with `notify "all failed, needs human"` and **did not reset its dead counter**. Next cycle the counter still exceeded the patient threshold → full ladder again → notify again. On an unfixable network (real-IP reachable, domain path hijacked — a captive portal the watchdog cannot fix), this re-ran the entire ladder plus a chat notification every 5 minutes forever, each round re-launching the proxy app to the foreground. The user's report: "it keeps opening the app; I quit it and it comes back." `ThrottleInterval` cannot fix this — the job exits 0 every time; the spam is application-level, so the silence must be too.
 
@@ -54,6 +57,8 @@ sr_open() {  # name yours after the target
 
 **Pattern.** Enumerate the traffic planes your watchdog's service carries (proxied vs direct, read vs write, control vs data) and probe each one. "Healthy" must name the plane: `proxy-plane=ok direct-plane=dead`.
 
+**Return and notification semantics are part of the probe.** A helper that verifies a second plane must return an explicit result to its caller; a failed DIRECT heal cannot fall through to an unqualified `healthy`, `recovered`, or `failure state cleared` message. If the failed heal just recreated an exhausted/cool-down state, the same round must report that state rather than claiming it was cleared. Cover both the ordinary healthy path and the automatic-recovery path with a `proxy OK + DIRECT fail` fixture.
+
 **War story.** A proxy watchdog probed only `google.com/generate_204` through the tunnel. The tunnel's domestic-direct forwarding plane broke for 2+ hours while the proxied plane stayed healthy — domestic domains all failed TLS while overseas traffic flowed. The watchdog logged "Proxy already healthy" through the entire outage. Second story, same shape: the chain intermittently *dropped* ~40-50% of connections instead of dying, so a single probe passed ~60% of the time during a real outage — fixed by N=8 samples requiring ≥6 successes per cycle. A green check certifies the path it probed, at the rate it probed, nothing more.
 
 ## Pattern 6: Batch loops throttle by default
@@ -73,3 +78,13 @@ sr_open() {  # name yours after the target
 **Pattern.** `launchctl`'s LastExitStatus is the *most recent* exit, not the current one. An err.log whose last line predates the current instance's start is the previous incarnation's tail — typically `ThrottleInterval` retry noise — not a live failure. Judge health by *relative* freshness: err.log mtime frozen in the past while `ps -o etime` keeps growing = healthy; only err.log lines newer than the current instance's start warrant diagnosis. Before calling a port/listener a conflict, verify the holder's identity: compare the remote listener's process start with the local client's start — if they align to the second, the "squatter" is the job's own live session. When logs cross machines, convert timezones first (m6-0 logs at -0700, 15 h behind).
 
 **War story.** 2026-10-21, during a 100%-full disk emergency, two relays showed `last-exit 255` plus old err.log tracebacks and were one `kickstart` away from being "repaired". Recheck showed the 18084 listener was the relay's own current session (remote sshd-session started 01:12:21, local relay 01:12:20, second-aligned); the err.log's last line was written 60 s before the current instance started, then silent for 19 h 46 m. m6-0 was isomorphic (failure log frozen at the MacBook offline window; current instance stable 20 h+). Disposition: report, do not act — a kickstart would have cut two forwards that had been stable for 19-21 hours and manufactured a real second incident inside the emergency. Pattern 7 covers success-side silence (green log ≠ health); this pattern is its mirror: a stale *failure* signal is not a current fault.
+
+## Pattern 9: Terminal phase is sticky across heartbeats
+
+**Pattern.** A periodic worker must not publish a transient healthy phase at the start of a cycle. Set `observing`/`healthy` only after the whole cycle completes successfully. Heartbeats may refresh `observed_unix`, but they must not clear the previous terminal error or phase. Consumers likewise require a new completed successful cycle before writing `recovered`; a fresh timestamp alone is not recovery.
+
+**Why.** A producer that resets phase before preflight/copy/scan work creates a synthetic healthy window. If its heartbeat publishes that window, a downstream sampler can alternate incident/recovered even though the underlying fault never changed. This is sampling aliasing, not self-recovery.
+
+**War story.** An archive worker reset `phase=observing` at cycle start, then failed minutes later on a capacity guard. Its 5-second heartbeat published the transient phase. The inspector sampled at roughly the same cadence as the 30-second cycle and produced hundreds of archive incident/recovered transitions over four days, including a one-hour burst. The disk stayed just above its protection line throughout; no recovery had occurred.
+
+**Acceptance.** Replay a bad cycle followed by one or more heartbeats and assert the published phase/error stay degraded. Then replay a complete good cycle and assert it is the first state allowed to clear the incident. Cover a slow cycle whose heartbeat lands between start and terminal failure.

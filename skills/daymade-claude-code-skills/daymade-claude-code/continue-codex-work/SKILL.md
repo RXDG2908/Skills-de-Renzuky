@@ -43,6 +43,14 @@ Fail closed on a mismatched rollout, missing child rollout, ambiguous physical c
 missing parent, broken byte boundary, or continuation cue with no recoverable parent
 objective. Never continue from the “closest” file.
 
+**Isolated or remote `CODEX_HOME` staging**: When taking over a Codex session staged to
+a separate directory (for example on a remote worker or an isolated handover bundle),
+pass `CODEX_HOME=<staged-codex-home>` to `read-codex-history`
+(`find_codex_session.py <session-id> --format json` and
+`read_codex_session.py --session <session-id> --full`) rather than scanning the host's
+default `~/.codex`. Require `status: "unique"` and `identity_verified: true` from the
+staged index before proceeding.
+
 ## Step 2: Rebuild the continuation contract
 
 Before choosing the next action or reporting a stage complete, fill this internal
@@ -66,25 +74,59 @@ verified parent snapshot. A local cue is not a standalone goal.
 ## Step 3: Reconcile with current reality
 
 1. Read the current target project's `AGENTS.md`/`CLAUDE.md`.
-2. Confirm cwd, branch, working tree, relevant files, and external state.
-3. Verify that recorded patches, commits, pushes, downloads, jobs, or Agent outputs
+2. Confirm cwd, branch, working tree, relevant files, and external state. When continuing
+   on a remote host or a fresh pool checkout, inspect `git status` and `git rev-parse HEAD`
+   directly rather than assuming uncommitted working-tree state from the source machine
+   exists in the target checkout.
+3. Before independent takeover edits, reruns or dispatch, execute this Skill's
+   `scripts/start_work.py` against the loaded `agent-message` Skill. Retain the
+   recovered stable task key and owned paths across Forks, but obtain the actor
+   from the current host; never adopt a parent/history/context-pack ID. Native
+   parent/worker work retains the host task tree and skips independent registration.
+
+   ```bash
+   python3 '<loaded-continue-codex-work>/scripts/start_work.py' \
+     --peer-skill '<absolute-loaded-agent-message>' -- \
+     --repo '<absolute-target-checkout>' --path '<owned-repo-relative-file-or-directory>' \
+     --task '<stable-issue-or-deliverable>' --actor '<exact-current-host-address>'
+   ```
+
+   The wrapper runs the existing `peer.py coord start` and preserves its result
+   and exit code. On exit 3, use its existing owner/result lead before starting
+   replacement work. An empty registry retains unknown occupancy. Resolve a
+   missing dependency through the existing Skill owner; do not create a second
+   board. Follow agent-message's current work-entry/reconciliation contract for
+   non-Git resources, changed identities and released declarations. This checks
+   the invoked entry; it does not enforce all host file writes.
+4. Verify that recorded patches, commits, pushes, downloads, jobs, or Agent outputs
    actually landed; rollouts record attempted actions too.
-4. Retrieve and reuse prior successful assets before creating a replacement.
-5. For transient failures such as usage limits or service errors, verify whether the
+5. Retrieve and reuse prior successful assets before creating a replacement.
+6. For transient failures such as usage limits or service errors, verify whether the
    original process later resumed and finished before duplicating work.
    For an existing native Goal, use [Native Goal reconciliation](references/native-goal-reconciliation.md)
    to distinguish unfinished business, runtime status, supported recovery and observed
    automatic continuation. An absent recovery tool in one tool menu is not proof that
    the live host has no recovery control.
-6. Check what was **in flight** when the session died. A foreground long task
-   (remote diagnostic, download, build) dies with its session, and its unpersisted
-   output dies with the pipe — the rollout records that the task started, never its
-   result. Treat such a result as not done: probe whether the remote process or its
-   output file survived, and before re-running, give the rerun a detached
+7. Check what was **in flight** when the session stopped. A long task may survive
+   its controller; a start record proves neither completion nor process death.
+   Read its existing receipt/output and verify the current process before deciding
+   whether to monitor, finish archival or rerun. If the process is gone and the
+   result is unconfirmed, give an authorized rerun a detached
    result-to-disk channel (e.g. remote `( cmd > log 2>&1 </dev/null; echo $? > rc ) &`
    polled through the rc file — prefer `setsid`/`nohup` where the target has them,
    since a pty-backed session can still SIGHUP a bare subshell) so the next
    interruption cannot take the result again.
+
+**In-flight CI example:** An existing `result.json` names commit `H`, owner `O`
+and a running test phase; its lifecycle marker records PID `P`. Before starting
+another CI, match `P`'s live argv to `H` and the exact output path, match its cwd
+and child test phase to that receipt, and observe log growth or a child completing
+the documented timeout fixture. A matching live operation should be monitored
+through its original result, archive and cleanup, keeping its owner and accumulated
+budget. A vanished controller or an old receipt mtime does not authorize a second
+run; PID existence alone does not establish identity. Reconcile any final-head
+delta separately and rerun only the affected checks. This process check follows
+Step 1 for external takeover; native continuation still uses the entry gate above.
 
 ## Step 4: Execute the business task
 

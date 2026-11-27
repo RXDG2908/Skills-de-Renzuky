@@ -5,10 +5,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { findChrome } from '../bin/visual-check.mjs';
+import { findChrome } from '../archify/bin/visual-check.mjs';
 import { desktopBrowser, desktopPointerCheck } from './helpers/desktop-browser.mjs';
 
-const skillRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const skillRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'archify');
 const chrome = process.env.ARCHIFY_CHROME ? findChrome() : null;
 
 test('Intent Trace preserves input handoffs, transient geometry and cleanup', {
@@ -52,10 +52,9 @@ test('Intent Trace preserves input handoffs, transient geometry and cleanup', {
     return result.result?.value;
   }
   await send('Page.addScriptToEvaluateOnNewDocument', { source: `
-    window.intentErrors=[]; window.intentEnds=[];
+    window.intentErrors=[];
     addEventListener('error',e=>intentErrors.push(e.message));
     addEventListener('unhandledrejection',e=>intentErrors.push(String(e.reason)));
-    addEventListener('animationend',e=>{if(e.target.matches('.intent-trace-flow'))intentEnds.push({name:e.animationName,trusted:e.isTrusted});},true);
     try {localStorage.removeItem('archify-motion');} catch (_) {}
     window.intentWait=predicate=>new Promise((resolve,reject)=>{
       const start=performance.now();
@@ -134,6 +133,8 @@ test('Intent Trace preserves input handoffs, transient geometry and cleanup', {
     const api = await run(`(()=>{
       const p=Archify.intentTrace;const shown=p.show('api',{announce:true}),text=document.getElementById('intent-trace-status').textContent;
       const overlay=document.querySelector('[data-intent-trace-overlay]');
+      const staticMotion=[...overlay.querySelectorAll('.intent-trace-flow')].every(n=>getComputedStyle(n).animationName==='none');
+      if(!staticMotion)throw Error('Non-trace page animated its inspection overlay');
       const repeated=p.show('api',{announce:true}),same=overlay===document.querySelector('[data-intent-trace-overlay]');
       const missing=p.show('missing'),retained=document.getElementById('intent-trace-status').textContent===text;
       const empty=p.show(''),cleared=p.clear(),twice=p.clear();
@@ -171,6 +172,46 @@ test('Intent Trace preserves input handoffs, transient geometry and cleanup', {
     await move(); assert.equal((await snapshot('retained-focus')).active, 'api');
     await click('.diagram-nav'); await afterTimer();
     assert.equal((await snapshot('outside-pointerdown')).active, null);
+  });
+
+  await t.test('hover dimming keeps node masks opaque over underlying arrows', async () => {
+    await load('workflow', { theme: 'light' });
+    await run(`(()=>{
+      const svg=document.querySelector('.diagram-container > svg');
+      const node=svg.querySelector('[data-node-id="final"]');
+      const mask=node.querySelector(':scope > .c-mask');
+      const x=Number(mask.getAttribute('x')),y=Number(mask.getAttribute('y'));
+      const w=Number(mask.getAttribute('width')),h=Number(mask.getAttribute('height'));
+      const arrow=document.createElementNS('http://www.w3.org/2000/svg','path');
+      arrow.setAttribute('d','M '+(x-20)+' '+(y+h/2)+' L '+(x+w/2)+' '+(y+h/2));
+      arrow.setAttribute('stroke','#00b060');arrow.setAttribute('stroke-width','4');
+      arrow.setAttribute('marker-end','url(#arrowhead-emphasis)');
+      arrow.setAttribute('data-under-node-arrow','');
+      node.parentNode.insertBefore(arrow,node);
+    })()`);
+    await move('user');
+    await run(`intentWait(()=>Archify.intentTrace.active()==='user'&&
+      getComputedStyle(document.querySelector('[data-node-id="final"]')).fillOpacity==='0.2')`);
+    const covered = await run(`(()=>{
+      const node=document.querySelector('.diagram-container svg [data-node-id="final"]');
+      const mask=node.querySelector(':scope > .c-mask');
+      const ink=node.querySelector(':scope > text[data-node-label]');
+      return {group:getComputedStyle(node).opacity,mask:getComputedStyle(mask).fillOpacity,
+        ink:getComputedStyle(ink).fillOpacity,selected:getComputedStyle(document.querySelector('.diagram-container svg [data-node-id="user"]')).fillOpacity,
+        arrow:!!document.querySelector('[data-under-node-arrow]')};
+    })()`);
+    assert.deepEqual(covered, { group: '1', mask: '1', ink: '0.2', selected: '1', arrow: true });
+    await move();
+    const exit = await run(`new Promise(resolve=>{
+      const node=document.querySelector('.diagram-container svg [data-node-id="final"]');
+      const mask=node.querySelector(':scope > .c-mask');
+      const samples=[];
+      function sample(){samples.push({group:getComputedStyle(node).opacity,mask:getComputedStyle(mask).fillOpacity});
+        if(samples.length<6)requestAnimationFrame(sample);else resolve(samples);}
+      requestAnimationFrame(sample);
+    })`);
+    assert.ok(exit.every(frame => frame.group === '1' && frame.mask === '1'), JSON.stringify(exit));
+    assert.equal((await snapshot('hover-mask-opaque')).active, null);
   });
 
   await t.test('controlled timers preserve repeated-show, retained-input and input-filter semantics', async () => {
@@ -225,12 +266,12 @@ test('Intent Trace preserves input handoffs, transient geometry and cleanup', {
     await load();
     const blockers = await run(`(()=>{
       const html=document.documentElement,svg=document.querySelector('.diagram-container > svg'),container=svg.parentElement,p=Archify.intentTrace;
-      const cases=[[html,'data-embed','true'],[html,'data-guide-open','true'],[svg,'data-lens-active',''],[svg,'data-story-active',''],[svg,'data-relationship-preview-active','']];
+      const cases=[[html,'data-embed','true'],[html,'data-guide-open','true'],[svg,'data-lens-active',''],[svg,'data-relationship-preview-active','']];
       const results=cases.map(([el,name,value])=>{p.show('api');el.setAttribute(name,value);const before=p.active(),rejected=p.show('api'),after=p.active();el.removeAttribute(name);return {before,rejected,after};});
       container.classList.add('is-panning');results.push({rejected:p.show('api'),after:p.active()});container.classList.remove('is-panning');return results;
     })()`);
     for (const row of blockers) { assert.equal(row.rejected, false); assert.equal(row.after, null); }
-    assert.ok(blockers.slice(0, 5).every(row => row.before === 'api'));
+    assert.ok(blockers.slice(0, 4).every(row => row.before === 'api'));
     for (const [name, action, release] of [
       ['focus', `Archify.focus.set('api',{toggle:false})`, `Archify.focus.clear({updateUrl:false})`],
       ['route', `Archify.routeProbe.begin({source:'users'})`, `Archify.routeProbe.clear({updateUrl:false})`],
@@ -246,15 +287,36 @@ test('Intent Trace preserves input handoffs, transient geometry and cleanup', {
     }
   });
 
-  await t.test('real CSS completion, Motion ownership, reduced motion and themes preserve previews', async () => {
-    await load('trace'); await run(`intentWait(()=>document.documentElement.getAttribute('data-ambient-motion')==='settled')`);
+  await t.test('real CSS looping, Motion stop/restart, reduced motion and themes preserve previews', async () => {
+    await load('trace');
+    await run(`Archify.motionGovernor.resume()`);
+    assert.equal(await run(`document.documentElement.getAttribute('data-ambient-motion')`), 'running');
     await move('api'); await run(`intentWait(()=>Archify.motionGovernor.owner()==='intent')`);
-    await run(`intentWait(()=>intentEnds.some(e=>e.trusted&&e.name==='archify-intent-trace-flow'))`);
-    assert.equal((await snapshot('animation-complete')).active, 'api');
+    assert.equal(await run(`Array.from(document.querySelectorAll('.ambient-edge-flow')).every(e=>e.getAnimations().length===0)`), true);
+    const loopState=await run(`(async()=>{
+      const flows=[...document.querySelectorAll('.intent-trace-flow')];
+      if(!flows.length)throw Error('No active trace flows');
+      const animations=flows.flatMap(n=>n.getAnimations());
+      await intentWait(()=>animations.length>0&&animations.every(a=>a.playState==='running'&&!Number.isFinite(a.effect.getTiming().iterations)&&a.effect.getComputedTiming().currentIteration>=1));
+      return {active:Archify.intentTrace.active(),iterations:animations.map(a=>a.effect.getComputedTiming().currentIteration),opacity:flows.map(n=>Number(getComputedStyle(n).opacity))};
+    })()`);
+    assert.equal(loopState.active,'api');assert.ok(loopState.iterations.every(n=>n>=1));assert.ok(loopState.opacity.every(n=>n===0.94));
+    records.push({scenario:'active-loop-clock',...loopState});
+    await snapshot('animation-looping');
+    await run('Archify.motionGovernor.pause()');
+    await run(`intentWait(()=>[...document.querySelectorAll('.intent-trace-flow')].every(n=>n.getAnimations().length===0))`);
+    assert.equal(await run(`Archify.intentTrace.active()`),'api','Still mode retains the static target');
+    assert.equal(await run(`getComputedStyle(document.querySelector('.intent-trace-flow')).animationName`),'none');
+    await snapshot('active-stopped');
+    await run('Archify.motionGovernor.resume()');
+    await run(`intentWait(()=>[...document.querySelectorAll('.intent-trace-flow')].some(n=>n.getAnimations().some(a=>a.playState==='running'&&!Number.isFinite(a.effect.getTiming().iterations))))`);
+    await snapshot('active-restarted');
     const direction = await run(`getComputedStyle(document.querySelector('.intent-trace-flow[data-direction="in"]')).animationDirection`);
     assert.equal(direction, 'normal');
     await move(); await run(`intentWait(()=>Archify.motionGovernor.owner()==='')`);
-    await snapshot('owner-cleared');
+    const noTarget=await snapshot('owner-cleared');
+    assert.equal(noTarget.active,null);assert.equal(noTarget.overlays,0,'no target leaves no trace animation behind');
+    assert.equal(await run(`document.querySelector('.ambient-edge-flow').getAnimations().some(a=>a.playState==='running')`), true);
     for (const theme of ['dark', 'light']) {
       await load('trace', { theme, reduced: true });
       const scheduled = await run(`intentTimerFixture(({over,queue,delays,fire})=>{over('api');const before=Archify.intentTrace.active();fire();return {before,after:Archify.intentTrace.active(),delays};})`);

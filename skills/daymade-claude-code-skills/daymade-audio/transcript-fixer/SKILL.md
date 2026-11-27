@@ -23,14 +23,15 @@ Use the correction loop:
 - Skip Native AI only when the human explicitly limits this run to the dictionary pass or a dated artifact proves Native AI already ran on this exact transcript.
 - In Claude Code or Codex, do not run Stage 3. Use Stage 1 plus the native workflow.
 - Never rewrite speech for fluency. A correction must explain a plausible ASR error and preserve who said what.
-- A standard term elsewhere or a known participant is a candidate source, not proof of this occurrence's wording. Apply the occurrence-specific contrasts in [Native review packets](references/native_review_packets.md#occurrence-specific-evidence) during the first pass and cold review; retain the raw form when the discriminator is missing.
+- A standard term elsewhere or a known participant is a candidate source, not proof of this occurrence's wording. Apply the occurrence-specific contrasts in [Native review packets](references/native_review_packets.md#occurrence-specific-evidence) during the first pass and cold review; retain the raw form when the discriminator is missing. Common real words are not automatically safe: whenever an everyday phrase is pragmatically incoherent in context — an off-topic Q&A confirmation/echo, an intra-turn causal or contrastive inversion, a predicate–argument/scene mismatch, or a suspect value inside a high-stakes slot (decisions, action owners, budgets/dates, attrition/contract reasons, surname-title homophones) — flag and enqueue it for verification instead of waiving it through or rewriting it by fluency.
 - Before accepting a name-variant match, inspect the complete company/name slot; follow [minimum occurrence checks](references/dictionary_identity_and_context.md#minimum-occurrence-checks-for-name-candidates). Ordinary wording refused by the name-shape guard uses only the bounded [written-wording route](references/review_queue_dashboard.md#written-evidence-for-ordinary-wording), never a fabricated user/audio citation.
 - By default, never infer or reassign speaker identities. Preserve speaker-label lines; human-confirmed labels and user verdicts are authoritative. Only an explicit, task-scoped user grant to infer identities opens the separate derived-reader branch: read [scoped speaker inference](references/scoped_speaker_inference.md) before acting. That grant is permission to infer, not an identity confirmation or permission for other transcripts.
 - Before correcting any person name, directly read both the configured global people roster and the owning project's explicit identity roster or alias ledger. Stage 1 auto-loads only global `ASR 变体` entries; it does not load project rosters or expose suppressed, disabled, and unlisted entries. If an expected source is missing or the sources conflict, leave the name unchanged and enqueue or ask once. Never use occurrence frequency as identity evidence. Read [references/dictionary_identity_and_context.md](references/dictionary_identity_and_context.md) before settling the name.
 - Resolve doubts from available evidence before escalating. Audio download is one evidence channel, not a prerequisite for Native correction. When it is unavailable, follow [evidence selection and escalation](references/native_ai_full_workflow.md#evidence-selection-and-escalation); do not require the user to change download permissions or treat every pending row as a question only they can answer.
 - Leave genuinely unresolved text unchanged and enqueue it. A visible garble is safer than a fluent wrong guess; a pending row records uncertainty, not an automatic human handoff.
+- When the user is unavailable or declines annotation, continue ordinary archival with unresolved wording retained and its quality recorded in metadata. Keep the queue/evidence in background storage; do not require a visible checklist or pretend the transcript is final. Ask only when a concrete downstream decision needs a missing discriminator the user possesses.
 - Treat an unfamiliar token as unknown, not as an error. Exhaust the local evidence ladder first. For a load-bearing token that remains unresolved, use the clip-level cross-recognizer rung only when source audio and a permitted second engine are already available; otherwise continue with the available evidence under the escalation policy above. Agreement from a genuinely different recognizer family strongly corroborates the sound, but never chooses between homophonic spellings or overrides the person-name gate. Read native workflow step 4, rung 7 before using it. **A backlog of exhausted pendings is the batch form of this rung**: when a native pass leaves a queue of locally-unresolvable rows, do not hand the queue to the user wholesale — check it with `verify_queue_audio.py` (one transcript, one source audio, one second engine, two clip windows per row). The script can attach acoustic evidence but never records a verdict; identical clips and readings that do not support the disputed word boundary remain pending for adjudication. The operator matrix and timestamp-mapping pitfalls live in [advanced_correction_evidence.md](references/advanced_correction_evidence.md) § Batch pending adjudication.
-- Treat a single-line `asr_note` value as correction provenance: it intentionally cites old forms and is excluded from matching. Multi-line YAML ledger values are not masked; keywords, titles, other ASR-derived metadata, and body text remain in correction scope.
+- Before correcting metadata, rerunning, or reversing an edit, follow [metadata provenance](references/native_metadata_provenance.md#protected-audit-values) for the protected audit boundary and ledger-writing contract.
 - Read [references/native_ai_full_workflow.md](references/native_ai_full_workflow.md) in full before performing a native pass. Contiguous, nonoverlapping reads may cover the full file; if a response is truncated, read the missing range before proceeding. An executed `cat` does not establish that its full output was received. Read the task-specific references named below before their corresponding action; use bounded, nontruncated reads for those files too.
 
 ## Run context
@@ -38,6 +39,11 @@ Use the correction loop:
 Run every entrypoint through `uv run`; entrypoints that need third-party Python packages declare them with PEP 723, while stdlib/internal-only utilities may omit the metadata block. Execute commands from the skill directory printed when this skill was invoked, or prefix every script path with that directory. Do not rely on `$CLAUDE_SKILL_DIR`; it is not available in every harness.
 
 If the bundle location is genuinely unknown, use the installation-resolution procedure in [references/installation_setup.md](references/installation_setup.md). Do not select the first result from a broad `find`: caches, backups, and old versions can coexist.
+
+For a clean document library, configure [background intermediate storage](references/intermediate_storage.md).
+The persisted setting controls ordinary CLI defaults; it does not settle pending items.
+
+To reuse versioned shared dictionaries, people rosters and domain contexts, configure the optional [source reader and native publication binding](references/shared_evidence.md). Unbound standalone behavior stays unchanged; shared names and context do not confirm speaker identities.
 
 ## Quick start
 
@@ -49,7 +55,7 @@ before filling the explicit file argument below.
 uv run scripts/fix_transcription.py --init
 
 # Stage 1 for one project domain. --apply-domain trusts that explicitly
-# selected, human-curated project domain at every risk level.
+# selected, human-curated domain; occurrence ambiguity and context vetoes defer.
 uv run scripts/fix_transcription.py \
   --input meeting.md --stage 1 \
   --domain myproject --apply-domain --json
@@ -71,7 +77,9 @@ uv run scripts/fix_transcription.py --scan-traps \
 
 Safe mode is the Stage 1 default: low-risk rules apply; medium/high-risk matches defer to `*_needs_review.md` and the persistent review queue. `Applied: 0` is a valid result, not proof that the transcript is clean.
 
-The Stage 1 JSON contract is:
+### Stage 1 result contract
+
+An unchanged-input Stage 1 result is:
 
 ~~~json
 {
@@ -90,7 +98,9 @@ The Stage 1 JSON contract is:
 }
 ~~~
 
-Read every field in the result. `boundary_refused` counts dictionary matches the word-boundary check refused this run — neither applied nor deferred, so a caller comparing runs can see why a deferral disappeared; `--apply-all` switches that check off. `stage1_only_incomplete` is additive to the original caller contract and must remain true for a Stage 1 script run; only the caller can close it by running Native AI, or by explicitly choosing the agent-less Stage 2/3 route. The `stage2_*` telemetry fields are always present: Stage 1 reports `0`, `0`, and `false`; Stage 2/3 replace them with the actual API outcome. Do not infer no-op or success from whether a sidecar exists.
+Read every field in the result. `boundary_refused` counts dictionary matches the word-boundary check refused this run — neither applied nor deferred, so a caller comparing runs can see why a deferral disappeared; `--apply-all` switches that check off. When `boundary_check_active=false`, a zero refusal count does not establish that the check ran. `stage1_only_incomplete` is additive to the original caller contract and must remain true for a Stage 1 script run; only the caller can close it by running Native AI, or by explicitly choosing the agent-less Stage 2/3 route. The `stage2_*` telemetry fields are always present: Stage 1 reports `0`, `0`, and `false`; Stage 2/3 replace them with the actual API outcome. Do not infer no-op or success from whether a sidecar exists.
+
+When a rerun auto-finalizes an earlier Stage 1 sidecar, `applied=0` counts new corrections in this invocation while `input_unchanged=false` records the promotion. The result also carries `stage1_publication: {"schema_version":1,"state":"already_promoted","canonical_path":"<absolute-input>","sha256":"<current-canonical-sha256>"}`. Validate this complete object, require `output_path` to resolve to the same regular canonical file, and compare its current bytes with the supplied SHA-256 before continuing. Do not promote the canonical again or accept this state on a dry run, alongside new corrections/deferrals, or without a matching digest. Missing publication evidence does not relax the ordinary no-op/sidecar contract; stale bytes require a fresh result rather than an overwrite.
 
 For a native end-to-end example, read [references/example_session_dji_minutes.md](references/example_session_dji_minutes.md).
 
@@ -134,7 +144,7 @@ A caller pipeline must:
 
 1. Run Stage 1 with the explicitly configured project domain(s), `--apply-domain`, and `--json`. If `deferred > review_enqueued`, persist the review sidecar outside any temporary directory or surface the gap as failure.
 2. Run Native AI with this skill loaded, or report `Stage 1 only — incomplete`. Agent-less automation may use Stage 3 instead.
-3. Select the report location from the destination's storage contract. Use `--sidecar-dir DIR` for review reports while keeping run outputs under the existing `--output` contract. Omission preserves adjacent/default output behaviour; retain pending reports until `--close-sidecars` decides closure. Closure discovers registered custom report directories, or accepts `--sidecar-dir` explicitly for recovery. Never force every project to move reports into one fixed subdirectory.
+3. Select artifact locations from the destination's storage contract and [configured defaults](references/intermediate_storage.md). `--output` overrides run outputs and the default report location; `--sidecar-dir` overrides reports independently. A caller with a private temporary workspace must bind `--output` explicitly and retain its evidence before that workspace expires. Closure discovers configured and registered report directories. Keep unresolved evidence outside a clean library without changing its verdict.
 
 Canonical call:
 
@@ -159,7 +169,7 @@ Read the matching section **before** acting; these are existing supported jobs:
 | Numbers, written artifacts, parallel recordings, clip cross-checks or batches | [Numbers, artifacts, and batches](references/native_action_details.md#numbers-artifacts-and-batches), [advanced evidence](references/advanced_correction_evidence.md) |
 | Promote outputs, close sidecars, archive or verify final quality | [Finalization](references/native_action_details.md#finalization), [queue/finalization detail](references/native_queue_finalization.md) |
 | Agent-less API automation, including degraded output handling | [Agent-less API route](references/native_action_details.md#agent-less-api-route), [API setup](references/glm_api_setup.md), [workflow guide](references/workflow_guide.md) |
-| Extract uncertainty, import presets, repair timestamps, split/rebase, diff, harvest, look up or validate setup | [Utility commands](references/native_action_details.md#utility-commands), [CLI parameters](references/script_parameters.md) |
+| Extract uncertainty, import presets, repair timestamps, split/rebase, diff, harvest, look up or validate setup, inspect or change context-rule state | [Utility commands](references/native_action_details.md#utility-commands), [CLI parameters](references/script_parameters.md) |
 | Compare duplicate/overlapping transcripts or parse/count speaker turns | [Transcript comparison/parsing](references/native_transcript_comparison.md) |
 
 Detection and enqueueing are not correction. A final/high-quality claim requires
@@ -189,6 +199,8 @@ a rare sentence-local mishearing stays file-only.
 | Dictionary, people roster, domain contexts | [dictionary_identity_and_context.md](references/dictionary_identity_and_context.md) |
 | False-positive policy | [false_positive_guide.md](references/false_positive_guide.md) |
 | Queue, dashboard, audio, re-anchor | [review_queue_dashboard.md](references/review_queue_dashboard.md) |
+| Verified local/authorized SSH source clips (`fetch`), single frames (`frame`), and exploratory turn-window locator (`locate`) | [Source clips](references/source_clips.md); retain the existing local/URL `--audio` route |
+| Append project-bound queue rows or repair omitted domain metadata | [Queue domain repair](references/queue_domain_repair.md); preview first, preserve verdicts |
 | Resume pending evidence or apply an explicit human verdict | [pending-continuation.md](references/pending-continuation.md) |
 | Numbers, photos, multi-recording, clip cross-check, batches, batch pending-queue audio adjudication | [advanced_correction_evidence.md](references/advanced_correction_evidence.md) |
 | Context-file location and grammar/template | [domain_context_guide.md](references/domain_context_guide.md) |

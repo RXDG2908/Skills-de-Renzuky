@@ -10,10 +10,10 @@ import { fileURLToPath } from 'node:url';
 import {
   deploymentOwnershipDiagnostics,
   validateEngineeringProfile,
-} from '../renderers/shared/engineering-profiles.mjs';
+} from '../archify/renderers/shared/engineering-profiles.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const skillRoot = path.resolve(__dirname, '..');
+const skillRoot = path.resolve(__dirname, '..', 'archify');
 const cli = path.join(skillRoot, 'bin', 'archify.mjs');
 const examplePath = path.join(skillRoot, 'examples', 'production-deployment.architecture.json');
 const example = JSON.parse(fs.readFileSync(examplePath, 'utf8'));

@@ -6,7 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-const skillRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const skillRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'archify');
 const cli = path.join(skillRoot, 'bin', 'archify.mjs');
 const repositoryUrl = 'https://github.com/example/evidence-replacement';
 const shortFile = 'first\n';
@@ -30,7 +30,8 @@ function fixture(t, scenario) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')));
   Object.assign(env, {
     GIT_CONFIG_NOSYSTEM: '1',
-    GIT_CONFIG_GLOBAL: os.devNull,
+    // Git for Windows cannot open Node's `\\.\nul`; `NUL` is its null device.
+    GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : os.devNull,
     GIT_TERMINAL_PROMPT: '0',
     ...(scenario.refBase ? { GIT_REPLACE_REF_BASE: scenario.refBase } : {}),
   });

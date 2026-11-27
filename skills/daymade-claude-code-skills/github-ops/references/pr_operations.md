@@ -1,7 +1,5 @@
 # Pull Request Operations Reference
 
-Comprehensive examples for GitHub pull request operations using gh CLI.
-
 All writes follow the target, authorization, impact-preview, and independent-readback contract
 in [operating and checked-invocation contract](../SKILL.md#universal-operating-contract).
 
@@ -10,9 +8,54 @@ in [operating and checked-invocation contract](../SKILL.md#universal-operating-c
 
 ### Basic PR Creation
 
+When preparing a sparse checkout or `--no-checkout` worktree, the publishing
+agent must materialize the tracked configuration used by the repository's checks
+before editing, committing, or interpreting their findings. Pin the recovery ref
+to a full commit SHA. In a fresh `--no-checkout` worktree, first confirm that its
+index and selected files were initialized from that ref; setting sparse patterns
+alone does not prove the checkout is populated. Inspect the ref's tracked files
+and active hook/checker entry points to determine their actual input roots,
+policy files and referenced dependencies, including any ref-policy export used
+instead of working-tree configuration. A path omitted by sparse checkout is not
+evidence that the repository declares no policy.
+
+Compare the required tracked inputs with the materialized files. Preserve the
+existing sparse selection and any in-progress edits; extend it with Git's
+`sparse-checkout add` in its current cone/non-cone mode, or use the repository's
+existing preparation tool. Read back each recovered file and verify its bytes
+against the pinned ref. If a required input is missing, differs unexpectedly, or
+its dependencies cannot be determined, stop preparation at that gap. Restore
+omitted files from the same ref; reconcile intentional policy changes through
+their existing owner before resuming. Do not invent a declaration, add individual
+exceptions, change exposure settings, or disable a hook to clear the findings.
+Once configuration is complete, rerun the original checks on the same payload;
+diagnose any remaining finding through the check owner's normal procedure.
+
 Prepare the local branch under the repository's Git safety rules. Before the first
-push, verify the remote's live visibility and read the repository's publication
-policy and applicable branch rules. A PR-required base uses an authorized feature
+push, read the repository's publication policy and run the checked helper's
+read-only route preflight against the explicit repository and existing base:
+
+```bash
+python3 "<github-ops-dir>/scripts/checked_gh.py" --expected-login EXPECTED_LOGIN \
+  --publication-preflight OWNER/REPO --base main
+```
+
+The JSON binds the current CLI actor, live visibility, complete paginated active
+rules and the base's legacy protection to one credential. Both policy sources
+must be readable; missing keys, null required fields, errors (including 403/404),
+or an unclassified rule cannot establish a direct route. An explicitly null
+`branchProtectionRule` is absence only inside a successfully resolved base ref.
+The [active-rule endpoint](https://docs.github.com/en/rest/repos/rules#get-rules-for-a-branch)
+includes applicable repository and organization rules; legacy protection is read
+separately through [BranchProtectionRule](https://docs.github.com/en/graphql/reference/branches#branchprotectionrule).
+
+Require exit 0 and `status=ready`, then use `route=pull_request` for a feature
+branch/PR or `route=direct` only under the task's existing authorization and after
+all remaining repository checks. `direct` means no PR gate was found; it does not
+approve the commit, verify the Git SSH actor, or waive checks/reviews. Private
+visibility does not select the direct route. `blocked`/`unknown` exits 2 and
+requires read-only inspection; do not infer bypass privileges from an admin actor.
+Re-run after a target, actor or policy change. A PR-required base uses an authorized feature
 branch/PR; do not discover that rule by attempting a direct base push. A dry-run
 push does not exercise server-side protection. Unknown policy or a rejected push
 requires inspection and readback before any retry, not a bypass.
@@ -21,7 +64,6 @@ requires inspection and readback before any retry, not a bypass.
 git checkout -b feature/new-feature
 # Make, review, test, and commit the authorized changes.
 gh repo view OWNER/REPO --json nameWithOwner,visibility,isPrivate,stargazerCount,forkCount,url
-gh api repos/OWNER/REPO/rules/branches/main
 ```
 
 Publish only after the repository's checks pass, including any required release
@@ -181,16 +223,16 @@ gh pr view 123 --json number,title,state,author,reviews
 
 ```bash
 # Edit PR title/body
-gh pr edit 123 --title "New title" --body "New description"
+gh pr edit 123 -R OWNER/REPO --title "New title" --body "New description"
 
 # Add reviewers
-gh pr edit 123 --add-reviewer username1,username2
+gh pr edit 123 -R OWNER/REPO --add-reviewer username1,username2
 
 # Add labels
-gh pr edit 123 --add-label "bug,priority-high"
+gh pr edit 123 -R OWNER/REPO --add-label "bug,priority-high"
 
 # Remove labels
-gh pr edit 123 --remove-label "wip"
+gh pr edit 123 -R OWNER/REPO --remove-label "wip"
 ```
 
 ### PR body edit-history cleanup
@@ -285,6 +327,10 @@ does not lock the repository or freeze another writer.
    repository's update/check policy before claiming readiness.
    Read back the landed commit and owned paths, then release the agreed window.
 
+When both branches add entries to the same changelog or project log, use the fetched base's entries and keep the candidate's distinct additions. Inspect the three-way diff for unrelated deletions or rewrites. Compare the final reviewed files and validation inputs against the previously reviewed candidate and follow the repository's exact-release binding rules. When the affected inputs are unchanged, reuse their evidence and review the integration delta. Apply the repository's normal checks for any changed inputs.
+
+After landing, sync the shared checkout through its supported workflow. If it stops on an uncommitted log entry, preserve that entry and reconcile it against the landed log before resuming the supported sync. Verify that the working copy retains the uncommitted entry and the tracking branch contains the PR. Keep the uncommitted entry outside the PR.
+
 Check repository capability before choosing automatic merge:
 
 ```bash
@@ -332,43 +378,226 @@ real integration issue. When local and hosted results disagree, follow
 [the merge-semantics diagnostic](https://github.com/daymade/claude-code-skills/blob/main/github-review-pr/SKILL.md#when-local-and-hosted-merge-results-disagree)
 before attributing the discrepancy to a cache; local attributes and drivers can
 change merge semantics. Preserve required checks and wait for confirmed mergeability.
-Do not close/reopen the PR or push an empty commit merely to refresh
-that state. A later base/head change invalidates this observation; repeat the
-preflight against the new objects. These are executor checks, not a server-side
-lock on the base branch.
+Except for the single bounded recomputation permitted by
+[Independently green candidate with stale hosted mergeability](#independently-green-candidate-with-stale-hosted-mergeability),
+do not close/reopen the PR or push an empty commit merely to refresh that state.
+A later base/head change invalidates this observation; repeat the preflight against
+the new objects. These are executor checks, not a server-side lock on the base branch.
+
+### Independently green candidate with stale hosted mergeability
+
+A narrow exception exists when all of the following are independently true: the
+remote base was refreshed twice and stayed fixed; the exact PR head did not
+change; `git merge-tree --write-tree <head> <verified-base>` exits `0` with a
+tree; every required check is bound to that exact head and passed; and the
+landing preflight still reports `DIRTY`/`CONFLICTING` from the hosted API. In
+that case, record the pre-reopen API state and perform at most one close/reopen
+solely to force GitHub to recompute mergeability. Re-read the exact head, base,
+checks and mergeability afterward. If it remains dirty, stop and use the
+merge-semantics diagnostic; do not bounce the API, push an empty commit, or
+treat the local tree as permission to bypass a real conflict. This exception
+does not relax exact-head, required-check, review or branch-protection gates.
+
+### Landing preflight
+
+Use the checked helper when one machine-readable observation of landing
+readiness is needed. This is a read-only preflight, not a merge, rebase, branch
+update, CI rerun or authorization:
+
+```bash
+python3 "<github-ops-dir>/scripts/checked_gh.py" \
+  --expected-login EXPECTED_LOGIN --host HOST \
+  --landing-preflight OWNER/REPO#NUMBER \
+  --head FULL_REVIEWED_SHA --base main --local-repo REPO \
+  --remote origin --proxy-source auto --deadline-seconds 240
+```
+
+`--base` and `--head` are required in this mode; `--remote` defaults to `origin`,
+`--proxy-source` to `auto`, and the deadline to 240 seconds (hard maximum). The
+mode is mutually exclusive with `--publication-preflight`,
+`--ack-merge-bypass`, and a trailing `gh` command. It performs, in order:
+`ls-remote` → fetch the explicit base into `refs/remotes/<remote>/<base>` →
+`rev-parse` → a second `ls-remote`; a PR read bound to the exact repository,
+number, URL, open/non-draft state, base and head; `git merge-tree --write-tree`
+without touching HEAD or the worktree; commit-scoped check-runs and statuses for
+the exact reviewed head; and a final PR mergeability read. Check rows are bound
+by their own `head_sha`/`sha`, so an A→B→A PR-head window cannot transfer B's
+check evidence to A; any mismatched row is `unknown/checks_head_mismatch`.
+The receipt records `checks_provenance=commit_scoped`. `skipping` is never a
+pass.
+
+Git child processes set `GIT_NO_REPLACE_OBJECTS=1`, so repository `refs/replace/*`
+cannot silently change the local merge-tree object graph. Local Git version,
+attributes/drivers, partial or shallow state can still differ from GitHub's
+merge semantics. When local and hosted results disagree, follow the
+[merge-semantics diagnostic](https://github.com/daymade/claude-code-skills/blob/main/github-review-pr/SKILL.md#when-local-and-hosted-merge-results-disagree);
+Except for the single bounded recomputation permitted by
+[Independently green candidate with stale hosted mergeability](#independently-green-candidate-with-stale-hosted-mergeability),
+do not close/reopen the PR or push a refresh commit merely to force agreement.
+
+stdout is exactly one schema-version-2 JSON receipt. Exit `0` means `ready`, `2`
+means `unknown` (including input, proxy and transport), `3` means `blocked`, and
+`4` means `pending`; argparse errors in this mode also emit an `unknown` receipt.
+Ordinary reads retry at most three times (20s timeout, 2s/5s backoff); check
+reads use 30s timeout and 30s/60s backoff. HTTP 403/429, malformed JSON and a
+merge-tree conflict are not retried. The deadline stops new calls while keeping
+already observed evidence.
+
+`--proxy-source auto|environment` uses only an explicitly present
+`HTTPS_PROXY` or `ALL_PROXY` (case-insensitive) and records
+`transport.source=environment` without an endpoint. With neither variable it
+returns `unknown/proxy_missing`; it never assumes direct access.
+`--proxy-source none` explicitly selects direct access and removes every proxy
+variable from child environments. Tokens, proxy URLs, raw HTTP bodies and raw
+child stderr are not printed.
+
+A `ready` receipt freezes nothing and grants no merge authority. Re-read the
+live PR and continue through the guarded
+[merge entry](#merging-prs) with the same full `--match-head-commit`; any base,
+head, check or mergeability change invalidates the receipt.
 
 ### Merging PRs
+
+For missing checks or a fork run awaiting approval, first follow
+[the run-state diagnosis](workflow_operations.md#resolve-missing-checks-and-fork-approval).
+When a required or path-matched check fails with zero steps due to a spending-limit/budget
+block and an authorized bypass merge applies, complete
+[pre-merge local CI equivalence](workflow_operations.md#pre-merge-local-ci-equivalence-for-zero-step-budget-blocks)
+for every path-matched workflow at the exact head **before** merging rather than backfilling
+afterward.
+For a disclosed service-initialization failure followed by an explicit instruction
+to merge, follow the [task-level exception case](ci-demand-and-notifications.md#explicit-merge-after-a-service-initialization-failure).
+Before a squash merge, follow the existing
+[reviewed-head and commit-message procedure](https://github.com/daymade/claude-code-skills/blob/main/github-review-pr/references/remediation_and_landing.md#merge-with-the-reviewed-head-guard).
 
 Before merging, observe the checks required by the task/repository at the exact
 candidate; use `gh pr checks NUMBER -R OWNER/REPO --watch` and inspect its exit
 status, then perform [fresh-base verification](#fresh-base-verification) and reread
-the exact PR head and mergeability. `--auto` follows the requirements actually
-configured on GitHub. If none
+the exact PR head and mergeability. Read the repository's current merge-method
+policy before choosing `--merge`, `--squash`, or `--rebase`; a locally clean
+three-way merge does not imply that GitHub permits merge commits. Repository-level
+`mergeCommitAllowed`, `squashMergeAllowed` and `rebaseMergeAllowed` values are not
+sufficient: the target branch's `pull_request.parameters.allowed_merge_methods` can
+impose a narrower list. Read the repository settings, active rulesets and the effective
+target-branch rule through the [branch protection owner](branch_protection.md),
+and select a method permitted by their intersection. If the chosen strategy is
+rejected, diagnose the repository policy and reviewed-head contract
+instead of switching API or forcing a different strategy. `--auto` follows the
+requirements actually configured on GitHub. If none
 block the merge, it can merge immediately while other CI is still queued. It is
 not a replacement for this check or a way to satisfy a stricter task contract.
 
 ```bash
 # Merge PR (various strategies)
-gh pr merge 123 -R OWNER/REPO --merge --match-head-commit HEAD_SHA
-gh pr merge 123 -R OWNER/REPO --squash --match-head-commit HEAD_SHA
-gh pr merge 123 -R OWNER/REPO --rebase --match-head-commit HEAD_SHA
+gh pr merge 123 -R OWNER/REPO --merge --match-head-commit "$HEAD_SHA"
+gh pr merge 123 -R OWNER/REPO --squash --match-head-commit "$HEAD_SHA"
+gh pr merge 123 -R OWNER/REPO --rebase --match-head-commit "$HEAD_SHA"
 
 # Request server auto-merge only under its verified configured requirements
-gh pr merge 123 -R OWNER/REPO --auto --squash --match-head-commit HEAD_SHA
+gh pr merge 123 -R OWNER/REPO --auto --squash --match-head-commit "$HEAD_SHA"
 ```
 
 Capture `HEAD_SHA` from a fresh `gh pr view` immediately before merging. Afterward, read the PR
 state again and verify the accepted behavior on the fetched base; a changed squash/rebase commit
-identity is not evidence of loss.
+identity is not evidence of loss. When merging locally from the PR head branch in a linked
+worktree (without `-R`, which disables local cleanup in `gh`) while another worktree already
+checks out the base branch, omit `--delete-branch` (or pass `--delete-branch=false` in
+interactive use so `gh` does not prompt for deletion): GitHub can merge the PR while `gh` still
+exits non-zero trying to check out the base branch locally (`fatal: '<base>' is already used by
+worktree at ...`), aborting chained verification commands. Defer cleanup with
+`--delete-branch=false` (or by omitting `--delete-branch` non-interactively) whenever cleanup
+should run separately: verify the merged state first, confirm whether `refs/heads/<branch>`
+still exists on the verified head remote (repositories with auto-delete enabled usually remove
+it automatically unless branch rules or fork permissions prevent deletion), delete any remaining
+remote branch via the
+[exact-tip leased deletion procedure](#4-retire-remote-branches-only-against-an-exact-saved-tip),
+and retire the linked worktree and local branch separately.
+
+Execute these mutations through `scripts/checked_gh.py` as directed by the Skill
+entry. The helper binds one explicit PR/repository and complete reviewed head,
+checks fresh effective approval and merge state, and then invokes `gh pr merge`.
+It rejects raw REST `PUT .../pulls/NUMBER/merge` and GraphQL `mergePullRequest`
+writes; normal API reads and unrelated mutations remain supported. A rejected
+merge is not permission to change API, retarget the PR or create a refresh commit.
+
+When the base branch enforces `strict: true` required status checks and `mergeStateStatus` is
+`BEHIND`, GitHub can reject even an authorized `--admin` merge with a missing required-check
+error. Instead of pushing a manual refresh commit or disturbing a shared local worktree, update
+the PR branch server-side (via `checked_gh.py` for the mutation), wait for required checks on
+the new head, and re-read `HEAD_SHA` before merging:
+
+```bash
+gh pr update-branch NUMBER -R OWNER/REPO
+gh pr checks NUMBER -R OWNER/REPO --watch --interval 15
+HEAD_SHA=$(gh pr view NUMBER -R OWNER/REPO --json headRefOid --jq .headRefOid)
+```
+
+Use the helper's fixed rejection code and safe next step. The
+[checked-invocation implementation](../scripts/checked_gh.py) owns the reason
+catalogue, refusal conditions and output redaction; do not maintain a second
+code-to-message table here. Resolve the reported cause through read-only
+inspection before a new invocation. Read the original check results before
+attributing a blocked merge to CI. A diagnostic does not authorize retry, bypass,
+a different actor or a different channel.
+
+Treat an individual `APPROVED` review as evidence, not proof that GitHub counted
+all required approvals. Diagnose effective `reviewDecision`, dismissal events and
+the live base before repairing a branch. Keep an unexplained rejection unknown.
+
+For a separately authorized bypass, first verify the grant applies to this PR,
+actor, remaining requirements and exact head; a grant for the operator's own PR
+does not cover a collaborator's PR. Verify required CI and other non-bypassed
+gates independently. Use `--admin` only with the helper's explicit target-bound
+acknowledgement, placed before `--`:
+
+```bash
+python3 "<github-ops-dir>/scripts/checked_gh.py" --expected-login EXPECTED_LOGIN \
+  --ack-merge-bypass "OWNER/REPO#NUMBER@FULL_REVIEWED_SHA" -- \
+  pr merge NUMBER -R OWNER/REPO --squash --admin \
+  --match-head-commit FULL_REVIEWED_SHA
+```
+
+The acknowledgement records intent; it grants no permission or independent-review
+attestation. The helper still checks target/head, open/non-draft state, known
+mergeability and reported required CI. A failed, pending, malformed or unavailable
+required-check response stops bypass. An empty result or explicit no-checks
+message additionally requires positive absence in both active rulesets and legacy
+branch protection; a missing response or a legacy API 404 proves neither. Reconcile
+the check evidence or obtain the ordinary effective approval rather than changing
+API. Auto-merge and cancellation remain explicit `gh`
+operations; do not combine auto-merge with bypass or infer scheduling authority
+from an ordinary merge request. Keep an authorized `--admin` merge as a single,
+isolated command rather than chaining it with local cleanup (`git branch -D`,
+`git worktree remove`, or multi-step scripts), because compound scripts carrying
+`--admin` can trip host pre-tool safety gates. Note also that under a
+`REVIEW_REQUIRED` ruleset where the actor is a bypass actor, GitHub computes
+`mergeStateStatus` asynchronously right after a push (`UNKNOWN` → `BLOCKED`);
+an ordinary merge that slips through while `UNKNOWN` does not mean the ruleset
+changed, and once `BLOCKED` is computed `gh pr merge` requires `--admin`.
+
+When reporting protection compliance after a merge, inspect the rule suite for
+the exact landed SHA, in addition to checking merged state and landed content:
+
+```bash
+gh api -X GET 'repos/OWNER/REPO/rulesets/rule-suites?ref=refs%2Fheads%2Fmain&time_period=day&per_page=100'
+gh api 'repos/OWNER/REPO/rulesets/rule-suites/SUITE_ID'
+```
+
+Match `after_sha` to the landing commit and read `result` plus active
+`rule_evaluations`. `bypass` is not `pass`, even when the merge command succeeded
+without `--admin`. Missing, delayed or inaccessible evidence leaves compliance
+unverified; do not retry the mutation to obtain a cleaner receipt. If there is no
+matching suite in the first page, paginate the bounded query; do not interpret an
+empty page as a pass. This readback is an executor step, not an atomic server lock.
 
 ### PR Lifecycle Management
 
 ```bash
 # Close PR without merging
-gh pr close 123
+gh pr close 123 -R OWNER/REPO
 
 # Reopen closed PR
-gh pr reopen 123
+gh pr reopen 123 -R OWNER/REPO
 
 # Checkout PR locally for testing
 gh pr checkout 123
@@ -382,26 +611,26 @@ gh pr checkout 123
 
 ```bash
 # Add comment to PR
-gh pr comment 123 --body "Your comment here"
+gh pr comment 123 -R OWNER/REPO --body "Your comment here"
 
 # Add comment from file
-gh pr comment 123 --body-file comment.txt
+gh pr comment 123 -R OWNER/REPO --body-file comment.txt
 ```
 
 ### Reviewing PRs
 
 ```bash
 # Add review comment
-gh pr review 123 --comment --body "Review comments"
+gh pr review 123 -R OWNER/REPO --comment --body "Review comments"
 
 # Approve PR
-gh pr review 123 --approve
+gh pr review 123 -R OWNER/REPO --approve
 
 # Approve with comment
-gh pr review 123 --approve --body "LGTM! Great work."
+gh pr review 123 -R OWNER/REPO --approve --body "LGTM! Great work."
 
 # Request changes
-gh pr review 123 --request-changes --body "Please fix X"
+gh pr review 123 -R OWNER/REPO --request-changes --body "Please fix X"
 ```
 
 ---
@@ -453,8 +682,9 @@ A late sibling PR can make your still-open PR `dirty` even when it already deliv
 business behavior. Compare immutable head trees, implementation blobs, and the named acceptance
 tests:
 
-- **Equivalent or main is a strict superset:** close your PR as superseded and delete its head
-  branch. Do not resolve conflicts merely so "your" PR also merges.
+- **Equivalent or main is a strict superset:** close your PR as superseded and retire its head
+  branch under the ownership, authorization and exact-tip checks below. Do not resolve conflicts
+  merely so "your" PR also merges.
 - **One unique behavior remains:** transplant only that bounded delta onto the fresh base, test it,
   and update/open one PR. Do not merge the stale whole branch and reintroduce old registry/docs.
 - **Evidence differs:** keep both refs and ask for the real product decision; PR identity does not
@@ -465,30 +695,48 @@ prove the only base-relative change left is yours; never accept all of `ours` or
 
 #### 4. Retire remote branches only against an exact saved tip
 
+Bind the PR's `head.repo.full_name`, `head.ref` and `head.sha` independently of
+its base repository. A fork head belongs to that fork; a same-named branch in
+the base is a different deletion target. Separate permission to close a PR,
+permission to update its head, and authorization/capability to delete that ref.
+`maintainer_can_modify=true` can permit scoped PR edits despite a general fork
+Read role; neither that grant nor the role proves deletion capability. Do not
+attempt deletion merely to probe permission.
+
+For an owned or explicitly authorized head with verified deletion capability,
+close an unmerged PR and retire its head in the same authorized operation. For
+an external author's branch without established deletion authority/capability,
+complete the authorized PR closure, retain the branch and report its exact
+repository/ref/tip and the missing condition. Say “deletion capability unverified”
+when only a general role is known; reserve “permission denied” for an actual
+authoritative denial. Do not change fork permissions to complete cleanup.
+
 The local/ref backup and dirty-WIP gates belong to `git-safety-net`. Once it has produced and
-re-verified a bundle, query each remote deletion target immediately before deleting it:
+re-verified a bundle, bind `head_remote` to the named remote for the verified head
+repository (use `origin` only when that identity matches). Query each remote
+deletion target immediately before deleting it:
 
 ```bash
 bundle_recorded_sha='RECORDED_SHA_FROM_VERIFIED_BUNDLE'
-expected_sha=$(gh api repos/{owner}/{repo}/git/ref/heads/{branch/path} --jq '.object.sha') || exit 1
+expected_sha=$(gh api repos/{head_owner}/{head_repo}/git/ref/heads/{branch/path} --jq '.object.sha') || exit 1
 test "$expected_sha" = "$bundle_recorded_sha" || {
   printf 'Remote branch moved after preservation; rebuild the audit and backup.\n' >&2
   exit 1
 }
 git push \
   --force-with-lease="refs/heads/{branch/path}:$expected_sha" \
-  origin \
+  "$head_remote" \
   ":refs/heads/{branch/path}" || exit 1
-gh api 'repos/{owner}/{repo}/branches?per_page=100' --paginate --jq '.[].name' || exit 1
+gh api 'repos/{head_owner}/{head_repo}/branches?per_page=100' --paginate --jq '.[].name' || exit 1
 # Interpret the query status before using its output.
 query_status=0
-git ls-remote --exit-code origin "refs/heads/{branch/path}" || query_status=$?
+git ls-remote --exit-code "$head_remote" "refs/heads/{branch/path}" || query_status=$?
 case "$query_status" in
   2) printf 'ABSENT: approved remote branch is no longer present.\n' ;;
   0) printf 'Branch still exists; retirement is incomplete.\n' >&2; exit 1 ;;
   *) printf 'UNKNOWN: remote query failed; retirement is unverified.\n' >&2; exit 1 ;;
 esac
-git remote prune origin
+git remote prune "$head_remote"
 ```
 
 Set `bundle_recorded_sha` from the verified preservation receipt. The explicit expected-SHA lease
@@ -504,7 +752,7 @@ leased deletion form keeps the same exact-tip precheck and independently require
 `ABSENT` after the push:
 
 ```bash
-<absolute-push-and-verify-helper> <repo> origin \
+<absolute-push-and-verify-helper> <repo> "$head_remote" \
   "--force-with-lease=refs/heads/{branch/path}:$expected_sha" \
   --delete "{branch/path}"
 ```
@@ -519,11 +767,27 @@ interface lacks leases, use the native Git sequence above. Plain legacy
 
 - **A merged PR can still leave its head branch behind.** When a local branch is checked out
   in a linked worktree, `gh pr merge --delete-branch` can report a local deletion failure after
-  the merge succeeded; the hosted branch can also remain. Read the PR state and remote ref
-  independently before retrying anything. Retire a surviving hosted branch through the
+  the merge succeeded; the hosted branch can also remain (for example when the
+  GraphQL merge succeeds but the follow-up REST branch deletion hits an `HTTP 403`
+  rate limit). Read the PR state and remote ref independently before retrying
+  anything (using Git `fetch` / `ls-remote` when REST is rate-limited). Retire a
+  surviving hosted branch through the
   [exact-tip workflow above](#4-retire-remote-branches-only-against-an-exact-saved-tip),
   preserving its current tip first. A failed query remains unknown; local worktree retirement
   stays with `git-safety-net`.
+
+- **When `gh api rate_limit` already shows REST `core` exhausted while `graphql` quota remains**,
+  read check-runs/annotations via `gh api graphql` and omit `--delete-branch` upfront on
+  `gh pr merge` before retiring the ref over SSH Git (see
+  [Separate REST vs GraphQL Quotas](api_reference.md#separate-rest-vs-graphql-quotas)).
+
+- **On a fast-moving public base, repeated `update-branch` can cost more than it preserves.**
+  If a publication/PII guard compares the candidate tree with the old hosted PR head,
+  integrating newer `main` can make already-public base content look newly introduced
+  and block the push. After the reviewed change is unchanged, prefer closing the stale
+  PR and opening one single commit on a stable fetched `main`; a new remote ref is then
+  compared with the verified default branch. Keep the old head until the replacement
+  PR exists, and do not add per-finding PII exceptions for content inherited from `main`.
 
 - **A strict require-up-to-date ruleset can leave the next PR behind after another lands.**
   Read the current base and head, then integrate the new base under the repository's history
@@ -549,30 +813,38 @@ behavior. Local one-main state and WIP byte preservation are separate `git-safet
 # Check CI/CD status
 gh pr checks 123
 
-# Watch PR checks until they finish; exit 0 only when all passed (see best_practices.md)
+# Watch PR checks until they finish (still inspect buckets on exit 0; see below and best_practices.md)
 gh pr checks 123 --watch --fail-fast
 
 # Get checks as JSON
 gh pr checks 123 --json name,state,bucket,workflow
 ```
 
+Even when `gh pr checks --watch` exits `0`, confirm the actual check buckets with `gh pr checks NUMBER -R OWNER/REPO --json name,state,bucket,workflow` before treating the PR as green: `gh` counts `cancel` separately from `fail`, so a watch with canceled checks and no failed or pending checks can still exit `0`.
+
+Do not treat every non-zero exit from `gh pr checks --watch` as a CI failure. Separate three cases first:
+
+- **Not registered yet (`no checks reported` right after `git push`):** GitHub can take several seconds to create workflow runs for a new head. Wait briefly, confirm the expected `headSha`, and re-check or re-attach `--watch`.
+- **Transient watch/API interruption (e.g., `HTTP 499`, `502`/`503`, or connection reset):** The watch client disconnected while checks may still be running. Read current buckets with `gh pr checks NUMBER -R OWNER/REPO --json name,state,bucket,workflow` and re-attach `--watch`, or use the exact-head PR check polling loop in [real-time monitoring](workflow_operations.md#real-time-monitoring) (which covers all PR check contexts and returns an explicit non-zero unresolved result on timeout).
+- **Actual check failure or cancellation (`bucket` is `fail` or `cancel`):** Distinguish failed checks (`fail`) from canceled checks (`cancel`) and inspect the corresponding run or job logs before retrying or merging.
+
 ### PR Metadata Operations
 
 ```bash
 # Add assignees
-gh pr edit 123 --add-assignee username
+gh pr edit 123 -R OWNER/REPO --add-assignee username
 
 # Add to project
-gh pr edit 123 --add-project "Project Name"
+gh pr edit 123 -R OWNER/REPO --add-project "Project Name"
 
 # Set milestone
-gh pr edit 123 --milestone "v2.0"
+gh pr edit 123 -R OWNER/REPO --milestone "v2.0"
 
 # Mark as draft
-gh pr ready 123 --undo
+gh pr ready 123 -R OWNER/REPO --undo
 
 # Mark as ready for review
-gh pr ready 123
+gh pr ready 123 -R OWNER/REPO
 ```
 
 ---

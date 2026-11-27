@@ -9,6 +9,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -254,21 +255,6 @@ class SwitchTest(unittest.TestCase):
         self.assertEqual(result["authentication"], "not_checked")
         self.assertEqual(self.cli("--check"), 0)
 
-    def test_partial_restore_prints_missing_only_retry_and_can_continue(self):
-        one, two = self.session(), self.session(B, pid=11)
-        self.saved([one, two])
-        restored = self.reopened(one)
-        self.active[2].side_effect = [gs.SessionList(), gs.SessionList(), gs.SessionList([restored]), gs.SessionList([restored])]
-        self.assertEqual(self.cli("--layout", "tabs"), 1)
-        retry = self.output.getvalue().split("retry only missing: ")[-1]
-        self.assertIn(B, retry)
-        self.assertNotIn(A, retry)
-        self.active[3].reset_mock()
-        self.active[2].side_effect = [gs.SessionList([restored]), gs.SessionList([restored]),
-                                    gs.SessionList([restored, self.reopened(two, pid=51)])]
-        self.assertEqual(self.cli("--only", B), 0)
-        self.active[3].assert_called_once()
-        self.assertIn(B, self.active[3].call_args.args[0])
 
     def test_windows_remain_an_explicit_option(self):
         self.saved()
@@ -346,11 +332,6 @@ class SwitchTest(unittest.TestCase):
             self.assertEqual(self.cli(), 2)
         self.active[3].assert_not_called()
 
-    def test_explicit_send_failure_stops_batch(self):
-        self.saved([self.session(), self.session(B, pid=11)])
-        self.active[3].return_value = False
-        self.assertEqual(self.cli(), 1)
-        self.active[3].assert_called_once()
 
     def test_bad_paths_and_cli_without_independent_mode_stop_before_gui(self):
         doc = self.saved()
@@ -478,6 +459,174 @@ class SwitchTest(unittest.TestCase):
                 "--out", str(target)]), 1)
         self.assertIn("--after-login", self.output.getvalue())
         self.assertTrue(json.loads(target.read_text())["after_login"])
+
+
+    def test_reopened_requires_the_exact_saved_cwd(self):
+        doc = self.saved()
+        target = doc["sessions"][0]
+        healthy = self.reopened(target)
+        old, present, missing = sw.state(doc, gs.SessionList([healthy]))
+        self.assertEqual((old, present, missing), ([], [healthy], []))
+        for wrong_cwd in (str(self.root / "different"), None):
+            with self.subTest(wrong_cwd=wrong_cwd):
+                current = dict(healthy)
+                if wrong_cwd is None:
+                    del current["cwd"]
+                else:
+                    current["cwd"] = wrong_cwd
+                old, present, missing = sw.state(doc, gs.SessionList([current]))
+                self.assertEqual((old, present, missing), ([current], [], []))
+
+    def test_wrong_cwd_live_process_blocks_restore_instead_of_duplicating(self):
+        doc = self.saved()
+        wrong = self.reopened(doc["sessions"][0])
+        wrong["cwd"] = str(self.root / "different")
+        self.active[2].return_value = gs.SessionList([wrong])
+        self.assertEqual(self.cli(), 1)
+        self.assertIn("reopened: 0/1", self.output.getvalue())
+        self.assertIn("WAIT EXIT", self.output.getvalue())
+        self.active[3].assert_not_called()
+
+    def test_missing_cwd_live_process_blocks_restore_instead_of_duplicating(self):
+        doc = self.saved()
+        wrong = self.reopened(doc["sessions"][0])
+        del wrong["cwd"]
+        self.active[2].return_value = gs.SessionList([wrong])
+        self.assertEqual(self.cli(), 1)
+        self.assertIn("reopened: 0/1", self.output.getvalue())
+        self.active[3].assert_not_called()
+
+    def test_partial_restore_reconciles_attempted_missing_and_can_observe_delayed_process(self):
+        one, two = self.session(), self.session(B, pid=11)
+        self.saved([one, two])
+        restored = self.reopened(one)
+        self.active[2].side_effect = [gs.SessionList(), gs.SessionList(), gs.SessionList([restored]), gs.SessionList([restored])]
+        self.assertEqual(self.cli("--layout", "tabs"), 1)
+        self.assertEqual(self.active[3].call_count, 2)
+        retry = self.output.getvalue().split("reconcile only send-unknown: ")[-1]
+        self.assertIn(B, retry)
+        self.assertNotIn(A, retry)
+        self.assertIn("--check", retry)
+        self.active[3].reset_mock()
+        self.active[2].side_effect = [gs.SessionList([restored]),
+                                    gs.SessionList([restored, self.reopened(two, pid=51)])]
+        self.assertEqual(self.cli("--only", B), 0)
+        self.active[3].assert_not_called()
+
+    def test_send_false_is_unknown_stops_batch_and_never_auto_replays(self):
+        doc = self.saved([self.session(), self.session(B, pid=11)])
+        progress_path = self.state / "switches/fixed-progress.json"
+
+        def send_false(*_args, **_kwargs):
+            rows = json.loads(progress_path.read_text())["sessions"]
+            self.assertEqual(rows, [{"sid": A, "stage": "send_started"}])
+            return False
+
+        self.active[3].side_effect = send_false
+        self.assertEqual(self.cli(), 1)
+        self.active[3].assert_called_once()
+        self.assertIn("SEND UNKNOWN", self.output.getvalue())
+        progress = json.loads(progress_path.read_text())
+        self.assertEqual(progress["send_protocol"], sw.SEND_PROTOCOL)
+        self.assertEqual(progress["sessions"], [{"sid": A, "stage": "unknown"}])
+        before = progress_path.read_bytes()
+        self.assertEqual(self.cli("--dry-run"), 1)
+        self.assertNotIn("WOULD OPEN", self.output.getvalue())
+        self.assertEqual(self.cli(), 1)
+        self.active[3].assert_called_once()
+        self.assertEqual(progress_path.read_bytes(), before)
+        self.active[2].return_value = gs.SessionList([self.reopened(s) for s in doc["sessions"]])
+        self.assertEqual(self.cli(), 0)
+        self.active[3].assert_called_once()
+        self.assertEqual(progress_path.read_bytes(), before)
+
+    def test_manual_restore_rechecks_unknown_written_during_preflight(self):
+        doc = self.saved()
+        progress_path = self.state / "switches/fixed-progress.json"
+        sw.atomic_manifest(progress_path, dict(manifest=str(self.manifest.resolve()),
+            target_account=sw.account_identity(self.home), after_login=False,
+            restore_started_at=doc["prepared_at"], send_protocol=sw.SEND_PROTOCOL, sessions=[]))
+        entered, release = threading.Event(), threading.Event()
+        outcomes = []
+        self.active[3].return_value = False
+
+        def ready(*_):
+            if threading.current_thread().name == "delayed-restore":
+                entered.set()
+                if not release.wait(5):
+                    raise TimeoutError("parallel restore did not finish")
+            return "inert saved resume command"
+
+        def delayed():
+            outcomes.append(self.cli())
+
+        with mock.patch.object(sw, "ready_command", side_effect=ready):
+            worker = threading.Thread(target=delayed, name="delayed-restore")
+            worker.start()
+            try:
+                self.assertTrue(entered.wait(5))
+                self.assertEqual(self.cli(), 1)
+                self.assertEqual(json.loads(progress_path.read_text())["sessions"],
+                                 [{"sid": A, "stage": "unknown"}])
+            finally:
+                release.set()
+                worker.join(5)
+            self.assertFalse(worker.is_alive())
+        self.assertEqual(outcomes, [1])
+        self.assertEqual(self.active[3].call_count, 1)
+
+    def test_send_started_interruption_is_durable_and_never_auto_replayed(self):
+        doc = self.saved()
+        progress_path = self.state / "switches/fixed-progress.json"
+        self.active[3].side_effect = KeyboardInterrupt()
+        with self.assertRaises(KeyboardInterrupt):
+            self.cli()
+        self.assertEqual(json.loads(progress_path.read_text())["sessions"],
+                         [{"sid": A, "stage": "send_started"}])
+        before = progress_path.read_bytes()
+        self.active[3].reset_mock()
+        self.active[3].side_effect = None
+        self.assertEqual(self.cli(), 1)
+        self.active[3].assert_not_called()
+        self.assertEqual(progress_path.read_bytes(), before)
+        self.active[2].return_value = gs.SessionList([self.reopened(doc["sessions"][0])])
+        self.assertEqual(self.cli(), 0)
+        self.active[3].assert_not_called()
+        self.assertEqual(progress_path.read_bytes(), before)
+
+    def test_legacy_progress_without_send_evidence_is_reconcile_only(self):
+        doc = self.saved()
+        progress_path = self.state / "switches/fixed-progress.json"
+        progress_path.parent.mkdir(parents=True)
+        sw.atomic_manifest(progress_path, dict(manifest=str(self.manifest.resolve()),
+            target_account=sw.account_identity(self.home), after_login=False,
+            restore_started_at=doc["prepared_at"], sessions=[]), replace=False)
+        before = progress_path.read_bytes()
+        self.assertEqual(self.cli(), 1)
+        self.assertIn("SEND EVIDENCE MISSING", self.output.getvalue())
+        self.assertNotIn("never sent", self.output.getvalue().lower())
+        self.active[3].assert_not_called()
+        self.assertEqual(progress_path.read_bytes(), before)
+        self.active[2].return_value = gs.SessionList([self.reopened(doc["sessions"][0])])
+        self.assertEqual(self.cli(), 0)
+        self.active[3].assert_not_called()
+        self.assertEqual(progress_path.read_bytes(), before)
+
+    def test_preflight_rejection_before_first_send_can_be_fixed_and_retried(self):
+        doc = self.saved()
+        target = doc["sessions"][0]
+        restored_cwd = self.root / "created-after-preflight"
+        target["cwd"] = str(restored_cwd)
+        self.manifest.write_text(json.dumps(doc))
+        restored = self.reopened(target)
+        self.active[2].side_effect = [gs.SessionList(), gs.SessionList(),
+                                    gs.SessionList(), gs.SessionList([restored])]
+        self.assertEqual(self.cli(), 2)
+        self.active[3].assert_not_called()
+        self.assertFalse((self.state / "switches/fixed-progress.json").exists())
+        restored_cwd.mkdir()
+        self.assertEqual(self.cli(), 0)
+        self.active[3].assert_called_once()
 
 
 class ControlTest(unittest.TestCase):
@@ -656,6 +805,8 @@ class ObserverTest(unittest.TestCase):
                  '5 0 ttys003 codex resume ' + B + '\n'
                  '6 2 ttys004 codex app-server\n')
         with mock.patch.object(sw.watch, "run_bounded", side_effect=[graph, 'p3\nn/tmp/example\n']), \
+                mock.patch.object(sw.watch, "darwin_argv", side_effect=lambda pid:
+                    ['codex', 'resume', A] if pid == 3 else ['codex', 'app-server']), \
                 mock.patch.object(gs, "_proc_start", return_value=100), \
                 mock.patch.object(gs, "_assign_transcripts", return_value=[]) as assign, \
                 mock.patch.object(gs, "_claude_candidates") as claude:
@@ -664,13 +815,54 @@ class ObserverTest(unittest.TestCase):
         self.assertEqual(live[0]["pid"], 3)
         claude.assert_not_called()
         self.assertEqual(assign.call_args.args[0], [])
+        self.assertEqual(live.process_ids, frozenset(range(1, 7)))
+
+    def test_kernel_arguments_preserve_quoted_options_and_drop_initial_prompt(self):
+        row = dict(tool='codex', sid=A,
+            cmdline=sw.shlex.join(['codex', '--model', 'model with space',
+                                  "The user's prompt\nwith another line"]))
+        self.assertEqual(sw.resume_argv(row, gs),
+                         ['codex', 'resume', A, '--no-daemon', '--model', 'model with space'])
+
+    def test_kernel_argv_decodes_only_counted_arguments(self):
+        import struct
+        argv = [b'codex', b'--model', b'model with space', b"The user's prompt\nnext"]
+        raw = struct.pack('i', len(argv)) + b'/synthetic/codex\0\0' + b'\0'.join(argv) + b'\0SECRET=synthetic-value\0'
+        self.assertEqual(sw.watch.decode_darwin_argv(raw), [s.decode() for s in argv])
+        for invalid in (b'', struct.pack('i', 0) + b'\0', struct.pack('i', -1) + b'\0',
+                        struct.pack('i', 2) + b'/synthetic/codex\0\0codex\0'):
+            with self.assertRaises(ValueError):
+                sw.watch.decode_darwin_argv(invalid)
+
+    def test_darwin_observer_uses_kernel_argv_instead_of_joined_prompt(self):
+        graph = ('1 0 ?? /Applications/Ghostty.app/Contents/MacOS/ghostty\n'
+                 '2 1 ttys001 codex --model model with space broken-prompt"\n')
+        argv = ['codex', '--model', 'model with space', "The user's prompt\nnext"]
+        with mock.patch.object(sw.sys, 'platform', 'darwin'), \
+                mock.patch.object(sw.watch, 'run_bounded', side_effect=[graph, 'p2\nn/tmp/example\n']), \
+                mock.patch.object(sw.watch, 'darwin_argv', return_value=argv), \
+                mock.patch.object(gs, '_proc_start', return_value=100), \
+                mock.patch.object(gs, '_assign_transcripts', side_effect=lambda fresh, seen:
+                    [dict(row, sid=A) for row in fresh]):
+            live = sw.observe(gs)
+        self.assertEqual(live[0]['cmdline'], sw.shlex.join(argv))
+        self.assertEqual(sw.resume_argv(live[0], gs),
+                         ['codex', 'resume', A, '--no-daemon', '--model', 'model with space'])
+
+    def test_empty_inventory_retains_process_identity_for_port_reconciliation(self):
+        graph = '1 0 ?? /Applications/Ghostty.app/Contents/MacOS/ghostty\n2 1 ttys001 zsh\n'
+        with mock.patch.object(sw.watch, 'run_bounded', return_value=graph):
+            live = sw.observe(gs)
+        self.assertEqual(live, [])
+        self.assertEqual(live.process_ids, frozenset({1, 2}))
 
     def test_opaque_prompt_uuid_stays_unresolved_and_skips_transcript_assignment(self):
         prompt_uuid = "33333333-3333-3333-3333-333333333333"
         graph = ('1 0 ?? /Applications/Ghostty.app/Contents/MacOS/ghostty\n'
                  '2 1 ttys001 zsh\n3 2 ttys001 codex resume ' + A + '\n'
                  '7 2 ttys007 codex discuss ' + prompt_uuid + ' in prompt-with-quote"\n')
-        with mock.patch.object(sw.watch, "run_bounded",
+        with mock.patch.object(sw.sys, "platform", "linux"), \
+                mock.patch.object(sw.watch, "run_bounded",
                                side_effect=[graph, 'p3\nn/tmp/example\np7\nn/tmp/opaque\n']), \
                 mock.patch.object(gs, "_proc_start", return_value=100), \
                 mock.patch.object(gs, "_assign_transcripts", return_value=[]) as assign:
@@ -690,7 +882,8 @@ class ObserverTest(unittest.TestCase):
                  '2 1 ttys001 zsh\n'
                  '6 2 ttys006 node /opt/bin/codex discuss synthetic-prompt-with-quote"\n'
                  '7 6 ttys006 /opt/vendor/codex resume ' + A + '\n')
-        with mock.patch.object(sw.watch, "run_bounded",
+        with mock.patch.object(sw.sys, "platform", "linux"), \
+                mock.patch.object(sw.watch, "run_bounded",
                                side_effect=[graph, 'p6\nn/tmp/wrapper\np7\nn/tmp/native\n']), \
                 mock.patch.object(gs, "_proc_start", return_value=100), \
                 mock.patch.object(gs, "_assign_transcripts", return_value=[]) as assign:

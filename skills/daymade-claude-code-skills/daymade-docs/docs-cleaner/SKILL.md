@@ -168,6 +168,15 @@ docs already cite. Then say in your report which you picked and on which of thos
 an arbitrary pick becomes permanent once step 2 points everything else at it, so it should
 be a stated decision rather than an accident of which file you opened first.
 
+**Machine-consumed contract sets need bidirectional validation.** When the changed fact is
+a source list, outcome set, feature flag, or retired/ignored value, the producer's emitted or
+observed keys are only one side. Enumerate every machine consumer that requires, allows, or
+silently ignores those keys. Where the task already authorizes implementation, update the
+consumer config and add a check that compares the sets in both directions; otherwise record
+the consumer/config/check gap and report it through step 3. A consumer that still treats a
+retired value as active has not adopted the change, even when the producer is healthy. File
+mtime and a green producer are clues, not adoption evidence.
+
 **3. Resolve implementation disagreements from established intent and authorization.**
 Treat code, scripts, config, and observed runs as evidence of current behavior, not as
 automatic authority over intended behavior. When a requirement, authoritative source, or
@@ -179,6 +188,13 @@ When intended behavior is ambiguous or the implementation change is not already 
 report the disagreement and obtain the missing decision or authority before editing code.
 Do not make the documentation describe wished-for behavior, and do not silently turn a
 documentation pass into an implementation project.
+
+**Release-boundary check for external behavior.** When an affected doc describes what an external
+installer or runtime does, bind each claim to an observed published commit, tag, or version, or
+write it conditionally ("when installed from `<version>`…"). A local WIP branch, source checkout,
+or passing local test proves only candidate behavior; it cannot establish released behavior. If the
+published identity is unavailable, keep the claim `unknown` or conditional instead of documenting
+WIP behavior as already shipped.
 
 **4. Decide each affected doc's disposition before editing it.**
 
@@ -610,6 +626,13 @@ For a split entry or renamed section, the
 [delivery-entry replay](references/delivery-entry-replay.md) supplies a bounded stale-anchor
 control and repaired-entry check. Read bare prose section references against the actual
 heading; link-checker success does not validate prose that it never parsed as a link.
+
+For a Git-backed move or deletion, bind the baseline and final integrated candidate.
+Repeat inbound verification across that final tree after integration, including consumers
+outside the author's original diff. Use the repository's deleted-target checker when
+available; keep the checks below for reference forms it does not cover. Keep literal
+examples and immutable-revision links separate from live links, including live-branch
+links in historical notes.
 
 Searching the bare filename finds some inbound links and misses the rest, then reports
 "verified". A file is referenced in more shapes than one:

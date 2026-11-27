@@ -6,10 +6,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { SCENARIO_RECIPES } from '../recipes/scenarios.mjs';
+import { SCENARIO_RECIPES } from '../archify/recipes/scenarios.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const skillRoot = path.resolve(__dirname, '..');
+const skillRoot = path.resolve(__dirname, '..', 'archify');
 const repoRoot = path.resolve(skillRoot, '..');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'archify-gallery-'));
 const generatedRoot = path.join(tmp, 'docs');
@@ -27,23 +27,24 @@ test('generated proof gallery matches its sources, receipts, and checked-in arti
     path.join(repoRoot, 'scripts', 'build-gallery.mjs'),
     generatedRoot,
   ], { encoding: 'utf8' });
-  assert.match(output, /gallery 11 artifacts \/ 99 checks/);
+  assert.match(output, /gallery 16 artifacts \/ 144 checks/);
 
   const manifestPath = path.join(generatedRoot, 'gallery', 'manifest.json');
   const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
   assert.equal(manifest.schemaVersion, 1);
   assert.equal(manifest.archifyVersion, JSON.parse(fs.readFileSync(path.join(skillRoot, 'package.json'))).version);
-  assert.equal(manifest.entryCount, 11);
-  assert.equal(manifest.checkCount, 99);
+  assert.equal(manifest.entryCount, 16);
+  assert.equal(manifest.checkCount, 144);
   assert.deepEqual(new Set(manifest.entries.map((entry) => entry.type)), new Set([
-    'architecture', 'workflow', 'sequence', 'dataflow', 'lifecycle',
+    'architecture', 'workflow', 'sequence', 'dataflow', 'lifecycle', 'erd',
+    'class', 'tree', 'timeline', 'waterfall',
   ]));
   assert.deepEqual(
-    Object.fromEntries(['architecture', 'workflow', 'sequence', 'dataflow', 'lifecycle'].map((type) => [
+    Object.fromEntries(['architecture', 'workflow', 'sequence', 'dataflow', 'lifecycle', 'erd', 'class', 'tree', 'timeline', 'waterfall'].map((type) => [
       type,
       manifest.entries.filter((entry) => entry.type === type).length,
     ])),
-    { architecture: 2, workflow: 3, sequence: 2, dataflow: 2, lifecycle: 2 },
+    { architecture: 2, workflow: 3, sequence: 2, dataflow: 2, lifecycle: 2, erd: 1, class: 1, tree: 1, timeline: 1, waterfall: 1 },
   );
   assert.deepEqual(
     new Set(manifest.entries.map((entry) => entry.id)),
@@ -51,10 +52,8 @@ test('generated proof gallery matches its sources, receipts, and checked-in arti
   );
 
   const workflow = manifest.entries.find((entry) => entry.id === 'agent-tool-call');
-  assert.equal(workflow.view, 'happy-path');
-  assert.equal(workflow.viewCount, 3);
-  assert.deepEqual(workflow.viewIds, ['happy-path', 'safety-gate', 'evidence-loop']);
-  assert.equal(workflow.guidedPlayback, true);
+  assert.equal(workflow.focus, 'planner');
+  assert.ok(manifest.entries.every((entry) => !('view' in entry)));
 
   const deployment = manifest.entries.find((entry) => entry.id === 'deployment-ownership');
   assert.equal(deployment.engineeringProfile, 'deployment-ownership');
@@ -66,6 +65,19 @@ test('generated proof gallery matches its sources, receipts, and checked-in arti
     const source = path.join(generatedRoot, entry.input.replace(/^gallery\//, 'gallery/'));
     assert.ok(fs.existsSync(artifact), `${entry.id}: artifact missing`);
     assert.ok(fs.existsSync(source), `${entry.id}: source missing`);
+    if (['class', 'tree', 'timeline', 'waterfall'].includes(entry.type)) {
+      const svg = fs.readFileSync(artifact, 'utf8').match(/<svg\b[^>]*\bdata-animation="([^"]+)"/);
+      assert.ok(svg, `${entry.id}: proof must declare its Viewer motion capability`);
+      assert.equal(entry.animation, svg[1], `${entry.id}: receipt must describe actual proof motion`);
+      const recipe = SCENARIO_RECIPES.find(candidate => candidate.proof === entry.id);
+      assert.equal(recipe.presentation.motion, svg[1], `${entry.id}: Start and Guide must describe actual proof motion`);
+    }
+    if (['tree', 'waterfall'].includes(entry.type)) {
+      const html = fs.readFileSync(artifact, 'utf8');
+      const renderedRelationships = (html.match(/data-edge-from=/g) || []).length;
+      assert.ok(renderedRelationships > 0, `${entry.id}: hierarchy fixture must contain relationships`);
+      assert.equal(entry.edgeCount, renderedRelationships, `${entry.id}: graph receipt must count rendered parent relationships`);
+    }
     assert.equal(sha256(artifact), entry.artifactSha256, `${entry.id}: artifact digest drift`);
     assert.equal(sha256(source), entry.sourceSha256, `${entry.id}: source digest drift`);
     assert.equal(entry.checks.length, 9);
@@ -78,21 +90,18 @@ test('generated proof gallery matches its sources, receipts, and checked-in arti
     assert.equal(entry.composition.metrics.labelRouteClearanceIssues, 0, `${entry.id}: label-route clearance debt remains`);
     assert.equal(entry.composition.metrics.shortInteriorSegmentCount, 0, `${entry.id}: cramped interior turn remains`);
     assert.equal(entry.composition.metrics.microSegmentCount, 0, `${entry.id}: micro segment remains`);
-    assert.equal(entry.viewCount, 3, `${entry.id}: expected a three-step reader story`);
-    assert.equal(entry.guidedPlayback, true, `${entry.id}: guided playback missing`);
   }
 
   const html = fs.readFileSync(path.join(generatedRoot, 'gallery.html'), 'utf8');
-  assert.equal((html.match(/class="showcase-card/g) || []).length, 11);
+  assert.equal((html.match(/class="showcase-card/g) || []).length, 16);
   assert.match(html, /id="gallery-manifest" type="application\/json"/);
   assert.match(html, /data-src-base="gallery\/artifacts\/agent-tool-call\.workflow\.html"/);
-  assert.match(html, /agent-tool-call\.workflow\.html\?present=1&amp;play=1#view=happy-path/);
-  assert.match(html, /event-stream\.dataflow\.html\?present=1&amp;play=1#view=order-transit/);
+  assert.match(html, /agent-tool-call\.workflow\.html#focus=planner/);
+  assert.doesNotMatch(html, /play=1|#view=|named chapter/);
   assert.match(html, /id="proof-deployment-lifecycle"/);
-  assert.match(html, /Play named chapter/);
-  assert.match(html, /3 views · play/);
+  assert.match(html, /Explore focus/);
   assert.match(html, /Proof,<br><em>not promises\.<\/em>/);
-  assert.match(html, /Five lenses\. Eleven real stories\./);
+  assert.match(html, /Ten lenses\. Sixteen real stories\./);
   assert.match(html, /Composition<\/span><span class="receipt-value ok" title="0 crossings · 0 border runs · 0 micro segments · 0 cramped turns">SHOWCASE · PASS/);
   assert.match(html, /Engineering profile/);
   assert.match(html, /DEPLOYMENT OWNERSHIP · PASS/);
@@ -103,8 +112,8 @@ test('generated proof gallery matches its sources, receipts, and checked-in arti
   );
   assert.match(html, /\.filter-button \{\s+min-height: 44px;/);
   assert.match(html, /\.card-link \{ min-height: 44px;/);
-  assert.equal((html.match(/class="card-link create-link"/g) || []).length, 11);
-  for (const type of ['architecture', 'workflow', 'sequence', 'dataflow', 'lifecycle']) {
+  assert.equal((html.match(/class="card-link create-link"/g) || []).length, 16);
+  for (const type of ['architecture', 'workflow', 'sequence', 'dataflow', 'lifecycle', 'erd', 'class', 'tree', 'timeline', 'waterfall']) {
     assert.match(html, new RegExp(`start\\.html\\?type=${type}&amp;source=gallery`), `${type}: gallery-to-start link missing`);
   }
   assert.match(html, /class="community-callout"/);

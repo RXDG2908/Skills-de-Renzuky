@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import { parse } from 'parse5';
 
-const FONT_LICENSE = fs.readFileSync(new URL('../../assets/JetBrainsMono-OFL.txt', import.meta.url), 'utf8').trim();
+const FONT_LICENSE = fs.readFileSync(new URL('../../archify/assets/JetBrainsMono-OFL.txt', import.meta.url), 'utf8').trim();
 
 // Pinned Google Fonts v24 bytes and coverage, independent of CSS formatting.
 const EXPECTED_FACES = [

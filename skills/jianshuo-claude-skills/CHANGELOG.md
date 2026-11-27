@@ -6,6 +6,341 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [2026-11-25]
+
+### Added
+
+- **`wjs-beacon-ticker-book`** — new skill: turns a US stock ticker into a 13-chapter "stock book" (9 written chapters + 3 live chapters + a one-page health checklist) published to `beacon.jianshuo.dev` and surfaced in the Beacon app's "Analysis" tab. A writer agent drafts each chapter; an independent reviewer audits every number before it goes live. The server runs fully unattended via `RUNBOOK.md`; `install.sh` self-updates from GitHub before each run. Ships with `scripts/fetch_facts.py`, `scripts/fetch_events.py`, `scripts/fetch_daily.py`, `scripts/build.py`, `scripts/stamp_review.py`, `scripts/upload.py`, three live-chapter page templates (`live/`), `book.template.json`, `WRITING.md`, and `publish.sh`.
+
+### Changed
+
+- **`wjs-beacon-ticker-book`** — daily report feature added (`scripts/fetch_daily.py`) plus multiple refinements: `live/common.js`, live chapter templates, `scripts/stamp_review.py`, `scripts/build.py`, `book.template.json`, `WRITING.md`, `RUNBOOK.md`, `install.sh`, and `publish.sh` updated.
+- **`wjs-voicedrop-creating-motion-book`** — three more art style usages recorded:
+  - `reflexivity` → **banknote** (2026-11-23, after the previous daily docs refresh)
+  - `ai-waves` → **nouveau** (2026-11-25)
+  - `crwv` → **nouveau** (2026-11-25)
+- **`.gitignore`** — added `__pycache__` to avoid committing Python bytecode from the new beacon-ticker-book scripts.
+
+## [2026-11-23]
+
+### Changed
+
+- **`wjs-voicedrop-creating-motion-book`** — four art style usage assignments recorded (all 2026-11-23):
+  - `bad-mood` → **kusama**
+  - `latest-siri` → **bauhaus**
+  - `one-option-trade` → **banknote**
+  - `steady-in-her-storm` → **egypt**
+
+## [2026-11-21]
+
+### Changed
+
+- **`wjs-voicedrop-creating-motion-book`** — three art style usage assignments recorded:
+  - `hangul` → **bauhaus** (2026-11-20)
+  - `weightlessness` → **constructivism** (2026-11-21)
+  - `cycle-investing-mastery` → **kurzgesagt** (2026-11-21)
+
+## [2026-11-19]
+
+### Changed
+
+- **`wjs-voicedrop-creating-motion-book`** — three art style usage assignments recorded:
+  - `no-echo` → **kusama** (2026-11-18, after the previous daily docs refresh)
+  - `sleep-need` → **kurzgesagt** (2026-11-19)
+  - `avoidant-attachment` → **vaporwave** (2026-11-19)
+
+## [2026-11-18]
+
+### Changed
+
+- **`wjs-voicedrop-creating-motion-book`** — one art style usage recorded:
+  - `eye-care` → **matisse** (2026-11-18)
+
+## [2026-11-17]
+
+### Changed
+
+- **`wjs-researching-company`** — output directory moved from `~/code/reports/<TICKER>-<date>/` to `~/Downloads/<TICKER>-<date>/` throughout (SKILL.md, all step descriptions, and `references/prompts.md`). The rolling predictions log likewise moves from `~/code/reports/predictions.tsv` to `~/Downloads/predictions.tsv`. Existing-research grep path updated from `~/code/reports/` to `~/Downloads/*-20*/`.
+- **`wjs-teaching-english`** — added explicit auto-clone step: the mira repo is no longer kept permanently at `~/code/mira` (it is not jianshuo's repo and has been removed). The skill now checks and clones on demand (`[ -d ~/code/mira ] || git clone git@github.com:miravideo/mira.git ~/code/mira`) before running `build_lesson.py`; the online search-app API means no local `search.db` is required.
+- **`wjs-voicedrop-creating-motion-book`** — `run_book.sh` now pins the Playwright version and auto-installs the matching browser when resuming a quota-interrupted run (撞额度换号续跑). One new art style usage recorded:
+  - `sex-emotion-symmetry` → **flat2026** (2026-11-17)
+
+## [2026-11-16]
+
+### Changed
+
+- **`wjs-voicedrop-creating-motion-book`** — two `run_book.sh` reliability improvements:
+  - **Pre-build audio check**: before starting each chapter, `run_book.sh` now reads the existing `<stem>.txt` source file and verifies the audiobook is already present (without triggering new TTS synthesis). If a legacy single-page book returns 404, the script exits immediately rather than renting a compute account or launching a Claude session for a book that cannot be processed.
+  - **Full reset on restart**: `run_book.sh` now clears the entire `~/art-films` directory at the start of each run (previously it only deleted the current book's subdirectory), eliminating stale chapter-name `.txt` files, still frames, and leftover artifacts from previous books that could bleed into the new run.
+- **`wjs-voicedrop-creating-motion-book`** — four art style usage assignments recorded (all 2026-11-16):
+  - `weimob-youzan` → **pop**
+  - `baixing-story` → **hopper**
+  - `hang-seng-index` → **banknote**
+  - `diamond-sutra` → **dunhuang**
+
+## [2026-11-15]
+
+### Changed
+
+- **Multiple skills** — internal tool paths migrated from `~/code/` to `~/code/lab/` to consolidate under the new lab monorepo layout. Skills updated: `wjs-distilling-style` (Style Cards directory), `wjs-explaining-tv-slang` (vocabulary notebook), `wjs-researching-company`, `wjs-trading-diary`, `wjs-voicedrop-reading-aloud` (TTS synthesizer path), and `wjs-creating-video-book` (book-videos project directory). README detailed sections updated to match.
+- **`wjs-voicedrop-creating-motion-book`** — two more art style usage assignments recorded:
+  - `earthquake-mechanics` → **kurzgesagt** (2026-11-14, after the previous daily docs refresh)
+  - `hanshin-hankyu` → **ghibli** (2026-11-15)
+
+## [2026-11-14]
+
+### Changed
+
+- **`wjs-voicedrop-creating-motion-book`** — art style usage recorded: `yuexiang` → **kurzgesagt**.
+
+## [2026-11-13]
+
+### Changed
+
+- **`wjs-voicedrop-creating-motion-book`** — four art style usage assignments recorded (two on 2026-11-12 after the daily refresh, two on 2026-11-13):
+  - `europes-church-machine` → **banknote** (2026-11-12 18:07 UTC)
+  - `marx-investment-memos` → **banknote** (2026-11-12 20:51 UTC)
+  - `app-store-sells-for-you` → **kurzgesagt** (2026-11-13 11:18 UTC)
+  - `us-treasury-machine` → **banknote** (2026-11-13 15:31 UTC)
+
+## [2026-11-12]
+
+### Changed
+
+- **`wjs-voicedrop-creating-motion-book`** — four art style usage assignments recorded (one on 2026-11-11, three on 2026-11-12):
+  - `anxious-dad` → **flat2026** (2026-11-11)
+  - `tcm-analysis` → **kurzgesagt** (2026-11-12)
+  - `decision-rights` → **greek** (2026-11-12) — first production use of the Greek black-figure pottery style (陶土橙底、黑釉剪影＋回纹边框；陶罐/天平/币堆做数据图；适合财经/科技/权力结构/治理/历史制度类叙事)
+  - `japan-rail-signs` → **8bit** (2026-11-12)
+- **`wjs-voicedrop-creating-motion-book`** — six art style kits (added 2026-11-01, now documented) bring the library to **37 harvested styles**:
+  - **`egypt`** (埃及墓室壁画): Egyptian tomb-painting aesthetic — beige-plaster wall, geometric colour-block borders with hieroglyph columns, side-face/front-eye figures; red = logic/pressure, blue = feeling, gold = relationship; suits parenting, family, psychology, governance, and emotionally charged topics with power dynamics.
+  - **`gothic`** (哥特泥金手抄本): Gothic illuminated manuscript — vellum ground, gold-leaf embossing, thick ink lines, vermillion/ultramarine/gold palette, red-white capsule pills as the recurring motif; suits medicine, medical history, alchemy, medieval/religious topics, and "trial-by-trial" narratives.
+  - **`greek`** (阿提卡黑绘陶器): Attic black-figure pottery — terracotta-orange ground, black-glaze silhouettes, meander borders; jars/scales/coin-stacks as data charts; suits finance/tech, governance structures, historical/institutional topics, prospectus and regulatory material.
+  - **`hopper`** (1942 霍珀美国现实主义): Edward Hopper American Realism — hard-light planes in cool cyan-green (backlit) / warm amber (lit), drifting diagonal light slabs; silhouette-only figures; card-table, window, and night-street scenes; suits solitude, investment psychology, risk/probability, personal decision-making.
+  - **`matisse`** (马蒂斯《爵士》剪纸): Matisse Jazz cut-paper collage — dual-blue checkerboard, emerald/yellow/red-pink/black-white, scissor-zigzag edges, gouache-brush overlay; black silhouette figures with red headband; suits health/fitness/lifestyle, habit-formation, and body-action light-science topics.
+  - **`pop`** (1962 波普/利希滕斯坦): 1962 Pop Art / Lichtenstein comic-strip — thick black outlines, Ben-Day dots, explosion frames, speech/thought bubbles, flipping coin as the recurring motif; silhouette hands only; suits finance, quantitative/statistics, economics, market topics with a fast-paced ironic tone.
+
+### Changed (docs)
+
+- **README** — updated `wjs-voicedrop-creating-motion-book` entry: kit count corrected from 31 → 37; `egypt`, `gothic`, `greek`, `hopper`, `matisse`, `pop` added to the style list.
+
+## [2026-11-10]
+
+### Changed
+
+- **`wjs-voicedrop-creating-motion-book`** — cloud architecture overhauled: books are now made directly on the permanent **Tokyo VPS mb account** (`bash cloud/run_book.sh <slug>`) rather than spinning up and destroying a fresh Vultr machine for each book. The Vultr one-time machine + reaper workflow is decommissioned; leftover processes from an interrupted run are cleaned automatically at the start of the next book. `cloud/mb.mjs`, `cloud/run_book.sh`, `cloud/setup_worker.sh`, and `cloud/cloud-init.sh` updated accordingly; `cloud/reaper.sh` retained for reference but no longer invoked. The change eliminates the accidental deletion of the permanent Tokyo VPS that the Vultr tag-filter bug (`?tag=` being silently ignored) had been causing.
+- **`wjs-voicedrop-creating-motion-book`** — art style usage recorded: `cycle` → **kurzgesagt**.
+
+## [2026-11-09]
+
+### Changed
+
+- **`wjs-voicedrop-creating-motion-book`** — three art style usage assignments recorded (one late on 2026-11-08, two on 2026-11-09):
+  - `good-pillow` → **flat2026** (2026-11-08, after the daily docs refresh)
+  - `alkali-metals` → **kurzgesagt** (2026-11-09)
+  - `ten-years-alone` → **hopper** (2026-11-09) — first production use of the Edward Hopper American Realism style (硬光块面双版本裁切：背光冷青绿／受光暖琥珀，斜光斑缓移；适合孤独克制的金融与人文叙事)
+  - The style kit library remains at **31 harvested styles** (no new kits formally added).
+
+## [2026-11-08]
+
+### Changed
+
+- **`wjs-voicedrop-creating-motion-book`** — four art style usage assignments recorded (two late on 2026-11-07, two on 2026-11-08):
+  - `bei-jian-qiao` → **picasso_blue** (2026-11-07 18:39 UTC)
+  - `hahaha` → **rubberhose** (2026-11-07 20:09 UTC)
+  - `map-or-landmark` → **rickmorty** (2026-11-08 09:27 UTC)
+  - `atlassian` → **kurzgesagt** (2026-11-08 13:58 UTC)
+  - The style kit library remains at **31 harvested styles** (no new kits added).
+
+## [2026-11-07]
+
+### Changed
+
+- **`wjs-voicedrop-creating-motion-book`** — three art style usage assignments recorded from Tokyo VPS production runs:
+  - `commanding-heights` → **banknote** (08:23 UTC)
+  - `liuxing-zhiban` → **ghibli** (09:50 UTC)
+  - `x402` → **banknote** (14:44 UTC)
+  - The style kit library remains at **31 harvested styles** (no new kits added today).
+
+## [2026-11-06]
+
+### Changed
+
+- **`wjs-voicedrop-creating-motion-book`** — two new art style kits harvested from the Tokyo VPS, and three style usages recorded:
+  - **`munch`** (蒙克表现主义): Edvard Munch Expressionist style — entire frame distorted row-by-row via sinusoidal wave (flowing sky and fjord), thick ink flat-colour outlines on props, faceless silhouette characters; warm orange-red sky for high-tension scenes, cool blue-night for stillness or departure. Fits biography, psychology, mystery/thriller, and emotionally intense narratives — human psychology under pressure, loneliness, life low-points and turning-points. *(born from 《工程师造的诡计》 `higashino-keigo-engineering-mystery`, harvested 2026-11-05)*
+  - **`vaporwave`** (2011 蒸汽波/赛博霓虹): 2011 vaporwave / cyber-neon aesthetic — deep-purple night sky, sliced sunset, wireframe mountain, palm-tree silhouettes, cyan perspective grid; all glowing objects rendered as neon tubes (thick glow + white core); Windows 95 dialog as "system narrator"; the invisible track (magenta double-rail neon groove) carries objects along it; people/hands drawn as deep-purple-fill + cyan-neon-outline line art, no faces. Mouse cursor, marching-ants selection box, and "selected / unselected" tags express "choices set in advance". *(born from 《你以为是你在选》 `who-decides`, harvested 2026-11-06)*
+  - **Art style assignments recorded** (2026-11-05/06): `shaoqian` → banknote, `higashino-keigo-engineering-mystery` → munch, `weight-care-lifecycle` → flat2026. The kit library now totals **31 harvested styles**: `kurzgesagt`, `banknote`, `flat2026`, `8bit`, `constructivism`, `ink`, `kusama`, `rickmorty`, `bauhaus`, `kirby`, `haring`, `raytrace`, `ghibli`, `shadowpuppet`, `vangogh`, `shinkai`, `impression`, `cubism`, `roman`, `klimt`, `renaissance`, `nouveau`, `picasso_blue`, `cave`, `rubberhose`, `seurat`, `dunhuang`, `dali`, `monet`, `munch`, `vaporwave`.
+
+### Changed (docs)
+
+- **README** — updated `wjs-voicedrop-creating-motion-book` entry to reflect the full 31-kit art style library (`munch` and `vaporwave` added; updates the 2026-11-05 count of 29 → 31).
+
+
+## [2026-11-05]
+
+### Changed
+
+- **`wjs-voicedrop-creating-motion-book`** — one new art style kit harvested from the Tokyo VPS, and one style usage recorded:
+  - **`monet`** (莫奈印象派): Claude Monet–inspired Impressionist style — cached horizontal short-stroke sky/sea/rock/shore layers with warm-cool contrast, no black in shadows, per-frame shimmering water-glint animation; information displayed on clean cream-white card layers; figures rendered as silhouettes only (no faces). Fits geography and geopolitical history, ocean/coast/harbour/fortress subjects, historically measured narration requiring calm gravitas; single-focus wide scenes (one landmark + water surface + ships); narratives with time-of-day light transitions (dawn–noon–dusk–night). *(born from 《直布罗陀风云录》 `gibraltar`, harvested 2026-11-04)*
+  - **Art style assignment recorded** (2026-11-04): `gibraltar` → monet. The kit library now totals **29 harvested styles**: `kurzgesagt`, `banknote`, `flat2026`, `8bit`, `constructivism`, `ink`, `kusama`, `rickmorty`, `bauhaus`, `kirby`, `haring`, `raytrace`, `ghibli`, `shadowpuppet`, `vangogh`, `shinkai`, `impression`, `cubism`, `roman`, `klimt`, `renaissance`, `nouveau`, `picasso_blue`, `cave`, `rubberhose`, `seurat`, `dunhuang`, `dali`, `monet`.
+
+### Changed (docs)
+
+- **README** — updated `wjs-voicedrop-creating-motion-book` entry to reflect the full 29-kit art style library (`monet` added; corrects the 2026-11-04 count of 28 → 29).
+
+
+## [2026-11-04]
+
+### Changed
+
+- **`wjs-voicedrop-creating-motion-book`** — three new art style kits harvested from the Tokyo VPS, plus five art style assignments recorded (two from late 2026-11-03, three from 2026-11-04):
+  - **`seurat`** (修拉点彩): Georges Seurat Pointillist style — warm paper background, fixed hexagonal grid of equal-size color dots using a 21-color pure palette for visual mixing; all text rendered as opaque plates above the dot layer; faceless block-figure characters. Fits education, cognition, and humanist essays with low data density; not suitable for dense tables or precise charts. *(born from `bloom-judgment`, harvested 2026-11-03)*
+  - **`dunhuang`** (敦煌壁画·盛唐): Tang-dynasty Dunhuang mural aesthetic — earth-red crackled ground, iron-wire dark-brown outlines, mineral stone-blue / stone-green / ochre / gold pigments; price curves drawn as layered mountain silhouettes, data points hung on lotus pedestals, numbers on banner cards. Fits finance and market analysis, Silk Road and Eastern history, data narratives that need restraint and texture. *(born from `intc-2026-10`, harvested 2026-11-04)*
+  - **`dali`** (达利超现实): Salvador Dalí–inspired surrealism — deep-blue-to-warm-gold sky with a fixed 48 % horizon, glass sea, sandy ground; gradient volume shading without outlines, long affine shadows, bent and dripping forms; a red horseshoe magnet as the through-line prop; data displayed on sandy-board charts. Fits investment / supply-chain / commodity narratives and books that carry one metaphor-object across all chapters. *(born from `rare-earth-investing`, harvested 2026-11-04)*
+  - **Art style assignments recorded** (2026-11-03/04): `intel-crash` → 8bit, `bloom-judgment` → seurat, `intc-2026-10` → dunhuang, `rare-earth-investing` → dali, `shoucuo-llm` → bauhaus. The kit library now totals **28 harvested styles**: `kurzgesagt`, `banknote`, `flat2026`, `8bit`, `constructivism`, `ink`, `kusama`, `rickmorty`, `bauhaus`, `kirby`, `haring`, `raytrace`, `ghibli`, `shadowpuppet`, `vangogh`, `shinkai`, `impression`, `cubism`, `roman`, `klimt`, `renaissance`, `nouveau`, `picasso_blue`, `cave`, `rubberhose`, `seurat`, `dunhuang`, `dali`.
+
+### Changed (docs)
+
+- **README** — updated `wjs-voicedrop-creating-motion-book` entry to reflect the full 28-kit art style library (`seurat`, `dunhuang`, `dali` added; corrects the 2026-11-03 count of 25 → 28).
+
+
+## [2026-11-03]
+
+### Changed
+
+- **`wjs-voicedrop-creating-motion-book`** — six art style kits newly documented (two overlooked in the 2026-11-02 refresh + four harvested since then), all from Tokyo VPS production book runs:
+  - **`klimt`** (克里姆特金叶): Gustav Klimt–inspired golden-leaf decorative style. Applied to `hotel-iot-jv`. *(harvested 2026-11-01, missed in prior refresh)*
+  - **`renaissance`** (文艺复兴古典): Renaissance classical painting aesthetic. Applied to `anfulu-fall`. *(harvested 2026-11-01, missed in prior refresh)*
+  - **`nouveau`** (新艺术运动): Art Nouveau organic-curve style kit added to the library. Applied to `neocloud`.
+  - **`picasso_blue`** (毕加索蓝色时期): Picasso Blue Period–inspired style kit added to the library. (`who-decides` was produced using the existing `flat2026` style in the same run.)
+  - **`cave`** (洞穴壁画): Cave-painting aesthetic style kit added to the library. Applied to `weight-of-the-world` and `dalio-trading-machine`.
+  - **`rubberhose`** (1920s 橡皮管动画): 1920s rubber-hose animation aesthetic style kit added to the library. Applied to `ai-kuihua`.
+  - **Art style assignments recorded** (2026-11-01/02/03): `hotel-iot-jv` → klimt, `anfulu-fall` → renaissance, `neocloud` → nouveau, `who-decides` → flat2026, `weight-of-the-world` → cave, `dalio-trading-machine` → cave, `ai-kuihua` → rubberhose. The kit library now totals **25 styles**: `kurzgesagt`, `banknote`, `flat2026`, `8bit`, `constructivism`, `ink`, `kusama`, `rickmorty`, `bauhaus`, `kirby`, `haring`, `raytrace`, `ghibli`, `shadowpuppet`, `vangogh`, `shinkai`, `impression`, `cubism`, `roman`, `klimt`, `renaissance`, `nouveau`, `picasso_blue`, `cave`, `rubberhose`.
+
+### Changed (docs)
+
+- **README** — updated `wjs-voicedrop-creating-motion-book` entry to reflect the full 25-kit art style library (`klimt`, `renaissance`, `nouveau`, `picasso_blue`, `cave`, `rubberhose` added; corrects the 2026-11-02 count of 19 → actual 25).
+
+
+## [2026-11-02]
+
+### Changed
+
+- **`wjs-voicedrop-creating-motion-book`** — one new art style kit harvested from the Tokyo VPS, and one style usage recorded:
+  - **`roman`** (罗马古典画风): new art style kit added to the library from a production run; applied to `no-progress-axiom`.
+  - **Art style assignment recorded** (2026-11-02): `coursera-fall` → pop. The kit library now totals **19 styles**: `kurzgesagt`, `banknote`, `flat2026`, `8bit`, `constructivism`, `ink`, `kusama`, `rickmorty`, `bauhaus`, `kirby`, `haring`, `raytrace`, `ghibli`, `shadowpuppet`, `vangogh`, `shinkai`, `impression`, `cubism`, `roman`.
+
+### Changed (docs)
+
+- **README** — updated `wjs-voicedrop-creating-motion-book` entry to reflect the 19-kit art style library (`roman` added).
+
+## [2026-11-01]
+
+### Changed
+
+- **`wjs-voicedrop-creating-motion-book`** — five new art style kits harvested from the Tokyo VPS, each born from a production book run:
+  - **`shadowpuppet`** (中国皮影): Chinese shadow-puppet theatre aesthetic — translucent cloth screen with lantern backlight, carved leather puppets with rivet joints, three screen-tone rotations (day warm cream / dusk rose / night cool blue). Stick to thought-and-humanities topics, Chinese history, and parable-style storytelling; avoid dense data charts and hard-science mechanism. Applied to `awe-before-knowledge`.
+  - **`vangogh`** (后印象派·梵高笔触): Post-Impressionist Van Gogh style — cobalt-blue swirling night sky, warm lantern-yellow and ochre-gold, terracotta floor, deep-indigo outlines, short-stroke fill throughout. One-table-one-lamp-one-person static-observation narrative; suits loneliness, persistence, night-time introspection, literary biography. Applied to `stay-at-the-table` (《留在牌桌上》).
+  - **`shinkai`** (新海诚光影): Makoto Shinkai–inspired sky and light — cumulonimbus clouds, Tyndall light shafts, cel-shaded hands holding promissory notes, pale-paper chart cards on a dark-indigo data stage. Fits finance / bonds / investment, economic narrative, books needing a recurring prop (IOUs / tickets / notes) across chapters. Applied to `zhaiquan` (《债券到底怎么投》).
+  - **`impression`** (印象派·莫奈): Monet Impressionist pointillism — teal-sea short-stroke base, warm orange sunrise, cream-white paper cards for data, whale as through-line character; animated via light patches / water ripples / tail-wag / spout rather than moving positions. Fits financial-tool and market-narrative books (big money, order flow, dark pools, options); gentle, poetic, non-intimidating. Applied to `unusual-whales`.
+  - **`cubism`** (分析立体主义): Analytic Cubism — rice-beige paper ground, semi-transparent ochre-gold and steel-grey-blue facets, Braque-style small brushstrokes, dark-brown thick outlines, warning-red strictly for downward numbers and conclusions (<5% area). Fits enterprise-software / earnings / valuation, business-model teardowns, "one whole broken into fragments" narratives. Applied to `servicenow-ai-repricing`.
+  - **Art style assignments recorded** (2026-11-01): `stay-at-the-table` → vangogh, `zhaiquan` → shinkai, `unusual-whales` → impression, `servicenow-ai-repricing` → cubism. (Also: `awe-before-knowledge` → shadowpuppet, recorded 2026-10-31.) The kit library now totals **18 styles**: `kurzgesagt`, `banknote`, `flat2026`, `8bit`, `constructivism`, `ink`, `kusama`, `rickmorty`, `bauhaus`, `kirby`, `haring`, `raytrace`, `ghibli`, `shadowpuppet`, `vangogh`, `shinkai`, `impression`, `cubism`.
+- **`wjs-voicedrop-creating-motion-book`** — HTML player template (`player/template.html`) updated twice (2026-11-01): minor refinements to the in-browser playback experience.
+
+### Changed (docs)
+
+- **README** — updated `wjs-voicedrop-creating-motion-book` entry to reflect the full 18-kit art style library (shadowpuppet, vangogh, shinkai, impression, and cubism added).
+
+## [2026-10-31]
+
+### Changed
+
+- **`wjs-voicedrop-creating-motion-book`** — three new art style kits harvested from the Tokyo VPS, each born from a production book run:
+  - **`haring`** (凯斯·哈林温暖安静版): Keith Haring–inspired flat street scenes with faceless stick figures (stand/walk/look/crouch/point/sit/write/wave/reach), bold black outlines on a warm cream ground, small accent colour fills, and a Japanese street-scene component set (house, noren, lantern, vending machine, cat). Fits human-interest urban and lifestyle storytelling. Applied to `japan-slow-streets`.
+  - **`raytrace`** (早期光追 CGI): early 1990s ray-traced CGI aesthetic — near-black deep-charcoal sky, perspective checkerboard ground with reflections, chrome-and-plastic gear/sphere/slab/funnel primitives, cold-rational palette (red = mutation, teal = selection, gold = replication). Fits mechanism, system, process, and evolutionary/knowledge-growth topics. Applied to `knowledge-evolution`.
+  - **`ghibli`** (吉卜力水彩纸偶): Studio Ghibli–inspired watercolour wash backgrounds with cel-shaded crescent-shadow paper-puppet characters; a living room with a ring of chairs as the recurring motif; cool grey-blue paper for solemn chapters. Fits gentle humanist narrative, institutions, and international relations. Applied to `united-nations`.
+  - **Art style assignments recorded** (2026-10-31): `japan-slow-streets` → haring, `knowledge-evolution` → raytrace, `united-nations` → ghibli. The kit library now totals **13 styles**: `kurzgesagt`, `banknote`, `flat2026`, `8bit`, `constructivism`, `ink`, `kusama`, `rickmorty`, `bauhaus`, `kirby`, `haring`, `raytrace`, `ghibli`.
+
+### Changed (docs)
+
+- **README** — updated `wjs-voicedrop-creating-motion-book` entry to reflect the full 13-kit art style library (haring, raytrace, and ghibli added).
+
+
+## [2026-10-30]
+
+### Added
+
+- **`wjs-researching-company`** — new skill: researches a listed company end-to-end and turns it into a VoiceDrop book. Three parallel data-collection agents (Unusual Whales for price/options/flow/shorts/insiders/news, ZeroHedge for coverage and sell-side commentary, and a fundamentals/news agent for earnings, guidance, and events), plus a local Futu OpenD snapshot for real-time quotes and options chains. A three-round bull-vs-bear debate follows: independent bull and bear agents each see only the other's finished arguments (not their reasoning), then an independent judge agent delivers a verdict with a four-window prediction table (1 week / 1 month / 3 months / 12 months — direction, price range, probability, confidence, and a falsification signal for each). The judge's predictions are appended to a local `predictions.tsv` for future calibration. The book is then written as a 6-chapter 科普 essay (chapter 1: what happened today; 2: company history and business; 3: market votes with money; 4: the bull case; 5: the bear case; 6: verdict — up or down, how sure, why) and published straight to `voicedrop.cn/books` via `build.mjs` — the text is exactly what the skill wrote; the cloud AI rewrite path (`write_book` MCP) is explicitly not used. Triggers: `研究一下 INTC` / `研究清楚这家公司` / `多空辩论` / `做一本公司研究书` / `/wjs-researching-company <ticker>`.
+
+### Changed
+
+- **`wjs-voicedrop-creating-motion-book`** — two new art style kits and `run_book.sh` engine-routing improvements:
+  - **2 new art style kits**: `bauhaus` (Bauhaus-school geometric constructivism — primary colours, bold typography, flat shapes) and `kirby` (Jack Kirby–inspired comic-book energy: thick ink outlines, dynamic Kirby krackle, bold panel composition). Each ships as `lib.js` + `kit.json` and was harvested back from the Tokyo VPS into the repo.
+  - **Art style assignments recorded** (2026-10-30): `home-inventory` → bauhaus, `market-oracle` → kirby. The kit library now totals **10 styles**: `kurzgesagt`, `banknote`, `flat2026`, `8bit`, `constructivism`, `ink`, `kusama`, `rickmorty`, `bauhaus`, `kirby`.
+  - **`cloud/run_book.sh` improvements** (several commits): refined headless-session resume logic and lease-request handling for the Tokyo VPS one-shot render path.
+- **`wjs-trading-diary`** — SKILL.md fully fleshed out (previously a stub); now documents all three operating modes (pre-trade, post-trade/account check, post-loss reflection), the append-only log discipline with `git diff --numstat` verification, the Futu OpenD API query path for fills and fees, the σ-based portfolio drift check, and the LESSONS.md rule format. Marketplace entry updated to reflect the full trigger list.
+
+### Changed (docs)
+
+- **README** — added `wjs-researching-company` to the skills summary table and as a new subsection in section 8 "项目体检 / 反思 / 自我维护"; updated the `wjs-voicedrop-creating-motion-book` entry to reflect the full 10-kit art style library (bauhaus and kirby added).
+
+## [2026-10-29]
+
+### Added
+
+- **`wjs-trading-diary`** — new skill: a personal investment trading diary for 王建硕. Three modes — pre-trade (reads back past LESSONS.md entries and the portfolio's iron rules, calling out any violation; only proceeds after the trader explicitly confirms with a reason), post-trade / account check (pulls fills and fees from the Futu OpenD API at `127.0.0.1:11111` when available; falls back to screenshot extraction; reconciles plan vs. fill, explains portfolio drift in σ terms, and checks whether the core position has deviated ≥ 5 percentage points from target), and post-loss reflection (runs `wjs-eating-and-growing`'s five steps, then distils the outcome into a single numbered investment rule). Two append-only log files: `LOG.md` (facts: date, ticker, shares, price, fee, rationale, mood) and `LESSONS.md` (one rule per L-NNN entry). The append-only constraint is strict: after every write the skill verifies `git diff --numstat` shows zero deleted lines. Private amounts and positions are written only to the local memory repo and never to this public SKILL.md. Triggers: `下单前` / `下单后` / `成交了` / `账户体检` / `亏了` / `赚了` / `投资复盘` / `记一笔投资` / `交易日记` / `/wjs-trading-diary`.
+
+### Changed
+
+- **`wjs-voicedrop-creating-motion-book`** — five new art style kits and engine-router improvements:
+  - **5 new art style kits**: `8bit` (pixel-art / retro gaming aesthetic), `constructivism` (Soviet constructivist poster design — bold geometry, limited palette, strong typography), `ink` (Chinese ink-wash painting, bundled with NotoSerifSC-Black and NotoSerifSC-Regular woff fonts), `kusama` (Yayoi Kusama–inspired dot-pattern and vivid colour fields), `rickmorty` (Rick and Morty cartoon style). Each kit ships as `lib.js` + `kit.json`.
+  - **Art style assignments recorded** (2026-10-28/29): `dudu-koala-quarrel` → flat2026, `comfort` → rickmorty, `attention-body` → kusama, `girl-talk-boy-talk` → constructivism, `russia-two-wars` → constructivism, `inside-terminal` → 8bit, `msft-goog-earnings` → ink.
+  - **Engine-router update** (`cloud/run_book.sh`): the lease request now lists both `claude` and `kimi` as accepted engines; the lease response now carries the assigned engine name and earliest-resume ETA; `lease_done()` reports the actual engine used (`$ENG`) rather than hard-coding `"claude"`.
+
+## [2026-10-28]
+
+### Changed
+
+- **`wjs-voicedrop-creating-motion-book`** — art style library significantly expanded; HTML delivery optimised:
+  - **6 new art style kits**: `egypt`, `gothic`, `greek`, `hopper`, `matisse`, `pop` — each a self-contained Canvas animation library (`lib.js` + `kit.json`) that can be scored and selected alongside the existing `kurzgesagt` and `banknote` kits. Style fit-gap scoring works the same way; the new kits widen the palette for books whose aesthetic doesn't suit the two originals.
+  - **Art style usage log**: new `kits/USAGE.tsv` records which style each book was assigned (date, slug, kit name), making it easy to spot kit distribution and avoid over-using any one style.
+  - **HTML build optimisation** (step 9): `build_html.mjs` now automatically runs a new `scripts/optimize_html.mjs` at the end of every build. It bundles all JS into a single file, trims the icon font to only the glyphs used in the book (output as woff2), and injects `<link rel="preload">` headers — reducing cold-start load time from 10 s+ to the 3 s range.
+  - **Player republish script**: new `scripts/republish_player.mjs <slug>` lets you push a refreshed `player/template.html` (or updated bundle/fonts) to an already-published book without re-rendering any animation frames — only the entry page, JS bundle, and font files are replaced.
+  - **Player template rework**: `player/template.html` revised to match the new optimised build pipeline.
+  - **Production art style assignments recorded** (2026-10-27/28): `innovative-drugs` → gothic, `quant-fund` → pop, `ruozhe-siwei` → hopper, `spacex-s1` → greek, `parent-child-meaning` → egypt, `run-long` → matisse, `acupuncture` → flat2026.
+
+## [2026-10-27]
+
+### Changed
+
+- **`wjs-voicedrop-creating-motion-book`** — subtitle generation improvements in `narrate.mjs` (several commits, iterative refinement):
+  - **Subtitle text source**: subtitles now use the audiobook original reading text (`<stem>.txt`) as their source, with ASR providing only sentence-level timestamps. When the source text cannot be reliably aligned to the audio, the skill falls back to the ASR-transcribed text. This produces subtitle lines that match the actual 听书 script rather than the noisier ASR output.
+  - **Punctuation handling rule** (final after several iterations): unpaired punctuation (full-width and half-width — `。、！？…—` etc.) is replaced with a space; paired quotes and brackets (`「」『』""''()`) are kept as-is; no punctuation is left at a line ending (except closing `」` / `』`); opening quotes, opening brackets, and arrows are pushed to the start of the next line rather than left stranded at the end of the previous one.
+
+## [2026-10-26]
+
+### Changed
+
+- **`wjs-voicedrop-creating-motion-book`** — MP4 rendering improvements and online gateway updates following the first full production run:
+  - **Auto cover title card**: `render_chunks.mjs` now automatically invokes the new `add_cover.mjs` script after render completes, prepending a 1-second book-cover title frame to the full-book MP4 and embedding it as cover thumbnail metadata. Pass `--no-cover` to skip; the script is idempotent (won't double-add).
+  - **Per-chapter MP4 splits**: new `split_chapters.mjs` script splits the finished full-book MP4 into individual chapter files under `成片/分章/NN_章名.mp4`, reusing already-rendered segment video and re-cutting the audiobook audio track — no re-render needed. Chapter splits omit the cover title card by default; pass `--cover` to include it.
+  - **Online gateway limits raised**: concurrent builds raised from 1 to 2, daily cap from 2 to 5 per 24 hours, now configurable via `VIDEO_MAX_CONCURRENT` / `VIDEO_MAX_PER_DAY` environment variables in `/opt/claude-agent/.env` (code built-in defaults remain 1 / 2 until the new config is deployed).
+  - **Kit and reference updates**: `kits/kurzgesagt/lib.js` and `kits/banknote/lib.js` refined; `references/踩坑.md` updated with production lessons from the 2026-10-25 first full VPS run.
+
+## [2026-10-25]
+
+### Added
+
+- **`wjs-voicedrop-creating-motion-book`** — new skill (renamed and significantly expanded from `wjs-creating-motion-book`): turns a whole VoiceDrop 书架 book into a chaptered explainer animation. Narration comes directly from the book's own audiobook mp3 (书架「听本章」) — no new TTS spending, no new script writing; ASR provides the sentence-level timestamps that drive every scene cut. Default output is a vertical 1080×1920@30 (视频号 9:16) HTML player; MP4 rendering is optional and macOS-only. The 10-step pipeline covers: fetching book metadata and chapter list from VoiceDrop MCP → art-style selection (scoring candidates on 7 dimensions, reusing kit library `kurzgesagt` / `banknote` where fit-gap ≤ 2) → project scaffolding (`new_book.mjs`) → audiobook fetch + ASR (`narrate.mjs`) → parallel chapter animation agents → final assembly (`assemble.mjs`) → mandatory smoke check (`smoke.mjs`, zero-pixel, ~15s on Mac / ~2 min on VPS) → review agent → QA (`qa_batches.mjs`, `framing_sheet.mjs`) → HTML build (`build_html.mjs`) and optional MP4 chunked render (`render_chunks.mjs`). Headless cloud path: `bash cloud/run_book.sh <slug>` spins up a Tokyo Vultr `vhp-8c-16gb-amd` ($0.132/hr), runs the full pipeline via `claude -p`, publishes to `voicedrop.cn/books/<slug>/video/`, then destroys the machine (a `reaper.sh` cron force-destroys any motion-book machine open > 6 hours). A public web entry point (`lab.jianshuo.dev/api/video-book?slug=`) auto-triggers on first visit and returns status on subsequent checks; bookshelf gate limits to one concurrent build and at most 2 per day. The `--continue` recovery path lets a resumed session pick up half-finished work on a new machine. Key constraint for headless mode: sub-agents must all be launched in the same message as foreground agents (no background agents, no "wait for notification" turns) — `claude -p` kills the process on turn end.
+
+### Removed
+
+- **`wjs-creating-motion-book`** — deleted; the skill has been renamed to `wjs-voicedrop-creating-motion-book` (see Added above) and the marketplace entry updated accordingly.
+
+### Changed
+
+- **README** — added `wjs-voicedrop-creating-motion-book` to the skills summary table and as a new subsection at the end of section 2 "Article to Video"; removed the deleted `wjs-creating-motion-book` entry.
+
 ## [2026-10-15]
 
 ### Added

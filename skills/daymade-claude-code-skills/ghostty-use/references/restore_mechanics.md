@@ -1,22 +1,35 @@
 # Restore mechanics: why paste-based reopen and how it stays honest
 
 Earlier CLI/System Events probes: Ghostty 1.3.1 on macOS, 2026-10-04.
+Current scripting-dictionary and live restore probes: Ghostty 1.4.0 on macOS,
+2026-11-18.
 
 ## Current native observation boundary
 
 | Observed path | Observation and scope |
 |---|---|
 | `ghostty +new-window` CLI action | `+new-window is not supported on this platform` (verified) |
-| AppleScript tab dictionary / System Events | earlier probes found no usable tab restore interface; this does not establish what other AX adapters expose |
+| AppleScript tab dictionary / System Events | Ghostty 1.4.0 exposes windows → tabs → terminal surfaces; each terminal exposes `tty`, and each tab exposes a writable `name override` plus `select tab`. Its `perform action` command accepts the native `move_tab:<relative-offset>` action on a terminal for existing-tab reordering. Join TTYs to manifest session IDs for exact title/order targeting. Keystroke paste still opens sessions; title writes, tab moves and selection need no synthesized keys. |
 | Kimi native AX observation | a later live probe exposed `AXTabGroup`, tab titles and selected `AXRadioButton` values; use these for observation, not as proof of a complete session-to-window map |
+| `AXUIElement` / `AXValue` readback & overflowed `AXTabGroup` | Ghostty `SurfaceView` backs `AXValue` with `cachedScreenContents` (`500 ms` TTL); reading `AXValue` within `500 ms` of synthetic or remote input can return stale pre-input text and trigger false-negative retries—wait `>500 ms` (e.g., `650 ms`) or cross-check `/dev/ttys*` `atime`. When native tabs overflow window width, `AXTabGroup` child indices shift as tabs scroll (and the visible button count can be smaller than total tabs); re-bind by tab title, window ID, or TTY/SID rather than reusing a prior round's numeric index. |
+| Kimi computer-use side-channel check of a snapshot | window titles carry `<task> | <project>`, matchable against each session's manifest cwd; tab titles carry no session id, so this proves recorded sessions are visibly real, never a per-ID map. Targetable-window listings can omit minimized/other-Space windows that the AX tree still names, and a window leaving the visible list says nothing about process liveness — re-run `check` after observing window changes instead of inferring loss (verified 2026-11-08: a window left the targetable list while every recorded session stayed present) |
 | macOS window-state restore (Cmd+T…) | reopens empty shells only, never the sessions |
 
-Keep the batch-helper boundary separate from platform capability. The current
-manifest does not record original grouping, and the helper does not reconstruct
-it. Grouping restoration through other APIs remains unverified. Re-observe the
-current app and adapter before claiming a capability is unavailable.
+Keep the batch-helper boundary separate from platform capability. A captured
+`windows` block records the observed window/tab/terminal tree. The helper restores
+relative order and custom tab titles only for an unambiguous single-window tree
+with one terminal per mapped session. Multi-window placement and split geometry
+remain unverified; re-observe the current app and adapter before claiming any
+other capability is unavailable.
 
 ## The working protocol
+
+Before the first GUI action, inspect the current host's available Kimi tools or
+existing `kimi-cu` entry and confirm whether post-restore history observation is
+possible. Report a missing observation channel before opening the batch. It does
+not block an authorized process-level restore; retain history readiness as
+unverified and never substitute a prohibited computer-use channel. The batch
+script checks process presence, not Kimi availability or readable history.
 
 1. Verify Accessibility first:
    `osascript -e 'tell application "System Events" to get UI elements enabled'` —
@@ -48,10 +61,46 @@ current app and adapter before claiming a capability is unavailable.
 5. A host denial of Ghostty UI automation is a boundary, not a transport fault.
    Prepare the manifest and a user-run command; after the user runs it, reconcile
    read-only. Do not use osascript as an alternative to a denied UI tool.
-6. The ordinary batch helper opens missing sessions as tabs in the active window;
-   it does not restore original grouping or splits. Tell the user this boundary
-   before a large restore. A separate switch workflow's explicit layout selection
-   remains governed by that workflow.
+6. The ordinary batch helper opens missing sessions as tabs in the active window.
+   Apply the recorded-layout procedure below when the manifest supports it;
+   otherwise retain session-list order and report that layout writes are skipped.
+   Multi-window placement and split geometry remain outside this helper. Tell the
+   user this boundary before a large restore. A separate switch workflow's
+   explicit layout selection remains governed by that workflow.
+
+## Restore recorded tab order and titles
+
+When `window_tab_mapping=known` and the recorded tree contains one window with
+one terminal per mapped session, the ordinary `restore` command also restores the
+recorded relative tab order and custom tab titles. Unknown, multi-window, split or
+ambiguous mappings keep the legacy process-restore path without layout writes.
+
+1. Derive pending-session order from `windows.windows[0].tabs[*].index`; never
+   treat the manifest `sessions` array as tab order. Sessions absent from the
+   recorded tree retain their original relative order after mapped sessions.
+   Existing selected tabs are moved by SID through native `move_tab` actions;
+   unrelated live tabs are never direct movement targets and are never closed
+   merely to reproduce an absolute index.
+2. Record the initiating native tab ID before the first paste. If capture cannot
+   identify exactly one initiating tab, stop before any paste. After process
+   reconciliation, capture the current tree and join terminal TTYs to current
+   session IDs. Apply saved custom titles to **tab-level** `name override`, not
+   the terminal property with the same name. A terminal-level override does not
+   reproduce the user's tab title.
+3. Read the tree back independently. Compare the selected sessions' relative
+   order, every custom title and the count of unrelated sessions preserved.
+   `layout check` reports these separately from process presence. A title write,
+   capture or order mismatch returns nonzero even when every process is present;
+   rerunning the same manifest skips live IDs and retries only the layout work.
+4. Return to the initiating tab only when a fresh selection capture still
+   identifies the last pending session. If the user or another actor selected a
+   different tab, leave that selection untouched; if selection cannot be captured,
+   report a layout failure. After a native `select tab`, read selection back
+   before releasing the keyboard/mouse handoff.
+
+Absolute positions can differ when additional live tabs exist; the contract is
+recorded relative order plus preservation of unrelated work. The helper does not
+infer readable conversation history from a matching title or process.
 
 ## Verify history readiness after process reconciliation
 
@@ -63,7 +112,13 @@ The executing agent checks the same selected IDs at two distinct levels:
   after loading. A title restored from history corroborates the observed identity;
   readable prior turns and the normal input surface establish that the inspected
   conversation loaded. `Resuming session…`, an empty shell, a login gate or an error
-  screen does not. Titles alone do not prove every selected tab is ready.
+  screen does not. Titles alone do not prove every selected tab is ready. Working,
+  compaction, quota or stalled indicators and historical error turns can coexist with
+  readable history; distinguish them from an error screen that prevents loading.
+
+Report process presence, readable-history coverage and business-task continuation
+separately. A complete process count does not prove either of the latter; an
+open-only restore does not authorize sending a new prompt to continue old work.
 
 Inspect remaining loading/uncertain tabs within a bounded wait. Bind observations
 to the current tab and the process/manifest identity; a generic title or cwd is
@@ -73,6 +128,28 @@ still-wanted missing IDs; never reopen an existing process merely because histor
 is loading. This procedure adds native observation, not a new script readiness check.
 Do not send prompts, resume the old business task or make model requests just to
 test an open-only restoration.
+
+For a complete no-foreground GUI pass, keep this acceptance separate from the
+paste-based restore and run a bounded traversal:
+
+1. Freeze the selected manifest as the coverage ledger and observe the initiating
+   tab. Read current `next_tab`, `previous_tab` and `goto_tab` bindings with
+   `ghostty +list-keybinds`; do not assume default keys. Use `press_key` with
+   `activate:false`. If AXPress or any other route is observed to foreground the
+   window, stop that route; omitting `activate` does not prove no foregrounding.
+2. Move one tab at a time, then independently re-observe with `get_app_state`.
+   When the current response supports it, use `mode=ax,
+   ax_filter=AXRadioButton` to obtain both the selected tab and current
+   `document_text`; if either is absent or ambiguous, obtain a fresh complete or
+   bounded observation instead. Require readable prior turns and the normal
+   input/work surface for each ready row. Delivery `ok:true` is not this evidence.
+3. Account for every requested ID independently of AX indexes. If a tab disappears
+   or order changes, re-read the actual selected title/body and reconcile against
+   the manifest; retain an ambiguous binding as unverified. Mark a requested ID
+   missing with cause unknown rather than assigning its neighbor a pass or
+   reopening it merely to restore a count. Complete the pass only when every
+   requested ID is `ready`, still `loading`, `missing` or `unreadable`; then follow
+   the return-to-initiating-conversation check below.
 
 After switching a tab, a Kimi action can report delivery while its automatic
 post-capture fails because the bound renderer/window identity changed. Re-observe
@@ -116,31 +193,27 @@ recorded cwd and raw process evidence are not automatically replayed.
 
 ## Snapshot schema (output contract)
 
-`~/.ghostty-session/snapshots/snapshot-<ts>.json` + `latest.json` pointer.
-Manual manifest excerpt; the [writer](../scripts/ghostty_session.py) defines the
-complete output, including classification settings and generated coverage fields:
-
-```json
-{
-  "captured_at": "ISO-8601 local",
-  "scope": "Ghostty process descendants",
-  "window_tab_mapping": "unknown",
-  "terminal_inventory": [{"tty": "ttys001", "pid": 123, "cwd": "<working dir>", "cmdline": "<process evidence>", "kind": "ai"}],
-  "other_terminals": [],
-  "unresolved": [],
-  "sessions": [
-    {"tty": "ttys001", "tool": "claude|codex", "sid": "<uuid>",
-     "cwd": "<working dir>", "cmdline": "<captured argv>",
-     "profile": "<settings-name or direct>",
-     "last_interaction": "<UTC ISO or null>", "error": "ok|login-expired|api-error|no-file|identity-unavailable",
-     "status": "active|stale|dead-channel|no-artifact|unknown|active+api-error|stale+api-error",
-     "age_hours": 0.5}
-  ]
-}
-```
+Use the [manual/reconstruction writer](../scripts/ghostty_session.py)
+(`write_snapshot`, `cmd_reconstruct`, `classify`) and
+[automatic writer](../scripts/ghostty_watch.py) for current fields, labels and
+storage paths. Inspect the selected manifest itself; do not maintain a parallel
+JSON schema excerpt or aggregate field catalogue in this SOP.
 
 Users may hand-edit a snapshot (drop rows, edit cwd) before restore — it is
 user data, not a locked contract.
+
+New manifests keep source rows, not duplicate canonical lists or aggregate
+counts. The writers and reader above own the format: terminal and retained
+counts, ordinary-terminal subsets, automatic coverage/unobserved-liveness views
+and change-comparison views are computed when needed. Legacy manifests remain
+readable; the automatic reader checks legacy
+canonical copies when present, and new writes omit them. Unique legacy
+ordinary-terminal evidence without an inventory is preserved on reconstruction.
+Frozen reopen commands remain capture evidence because their profile environment
+may differ from the current mutable profile map.
+Manual per-session liveness results remain historical measurements: collection
+is not a simultaneous clock snapshot. Do not treat those results as current
+process presence or readable-history acceptance.
 
 Prefer invocation-local `--only`/`--exclude` for a changed restore selection so
 the original evidence survives. `--expected-tabs <N>` adds `expected_tab_count`
@@ -151,8 +224,6 @@ Older manifests without these additive fields remain readable; their omitted
 capture scope and ordinary-terminal coverage remain unknown. Reconstruction
 preserves supplied capture metadata without treating it as newly observed.
 
-Reconstructed manifests retain this sessions format and add `kind`, `coverage`,
-`source_snapshot`, bounded `discovery` metadata, and per-row `membership`.
 Old snapshots need no migration. Reconstruction writes a separate new file,
 leaving the latest pre-reboot snapshot intact; use `restore --snapshot <file> --all`
 to open the full chosen set, rather than letting active-only selection omit

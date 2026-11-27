@@ -16,22 +16,24 @@ import math
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from fractions import Fraction
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _fixtures import OUT, SCRIPTS, script, sh  # noqa: E402
+from _fixtures import MULTI_PROBED, OUT, SCRIPTS, make_multistream, script, sh, written_track  # noqa: E402
 from _common import decision, ffmpeg_encoders, probe  # noqa: E402
 probe_mod = sys.modules["_common.probe"]  # the module (the package re-exports probe() under its name)
 
 sys.path.insert(0, str(SCRIPTS))
 import cut  # noqa: E402
 
-DIR = OUT / "cut_copy"
+DIR = OUT.sub("cut_copy")
 FPS = 30
 W, H = 64, 36
 
@@ -109,14 +111,7 @@ class CutJoinTests(unittest.TestCase):
                "-c:a", "pcm_s16le", cls.wav)
         cls.rot = DIR / "rot.mp4"
         if not cls.rot.exists():
-            # -display_rotation arrived in FFmpeg 6.0; 5.x writes the rotation as the stream's
-            # rotate tag, which every probe reads the same (tests/_fixtures.py does the same)
-            if subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-display_rotation", "90", "-f", "lavfi",
-                               "-i", "color=c=black:s=16x16:d=0.1", "-f", "null", "-"],
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE).returncode == 0:
-                sh("ffmpeg", "-y", "-v", "error", "-display_rotation", "90", "-i", cls.hevc, "-c", "copy", cls.rot)
-            else:
-                sh("ffmpeg", "-y", "-v", "error", "-i", cls.hevc, "-c", "copy", "-metadata:s:v:0", "rotate=90", cls.rot)
+            sh("ffmpeg", "-y", "-v", "error", "-display_rotation", "90", "-i", cls.hevc, "-c", "copy", cls.rot)
         cls.subs = DIR / "subs.mp4"
         if not cls.subs.exists():
             srt = DIR / "subs.srt"
@@ -227,8 +222,8 @@ class CutJoinTests(unittest.TestCase):
         self.assertEqual(data["mode"], "copy")
         self.assertEqual(data["reencode_reason"], [])
         self.assertTrue(data["edit_list"])
-        self.assertTrue(data["keyframe_snapped"], "a stream copy end to end")
         self.assertFalse(data["start_snapped"])
+        self.assertIs(data["keyframe_snapped"], data["start_snapped"], "3.0: keyframe_snapped is start_snapped")
         self.assertAlmostEqual(data["stored_preroll_seconds"], 0.3, places=3, msg="4.3 s back to the keyframe at 4.0")
         self.assertIn("edit list", " ".join(data["notes"]))
         self.assertLessEqual(abs(data["av_start_skew_seconds"]), 1 / FPS)
@@ -249,18 +244,23 @@ class CutJoinTests(unittest.TestCase):
         self.assertIsNone(data["start_snapped"], "a planned copy has not landed anywhere yet")
         self.assertEqual(data["commands"][0].count("-avoid_negative_ts"), 0)
 
-    def test_an_mp4_copy_shifts_to_zero_unless_the_edit_list_is_asked_for(self):
-        """The default is every 2.x release's: -avoid_negative_ts make_zero, no edit list, so the
-        picture starts at the keyframe and the report says the start moved. The A/V start skew
-        this can leave is reported, not repaired, and the note names both remedies."""
-        data = cut_json(self.hevc, "--start", "4.3", "--duration", "2", "--dry-run", "-o", DIR / "never.mp4")
+    def test_an_mp4_copy_keeps_its_edit_list_by_default_and_shifts_to_zero_under_no_edit_list(self):
+        """3.0.0: the edit list is the default (the picture starts where asked); --no-edit-list is
+        every 2.x release's -avoid_negative_ts make_zero, so the picture starts at the keyframe and
+        the report says the start moved. The A/V start skew this can leave is reported, not
+        repaired, and the note names both remedies."""
+        default = cut_json(self.hevc, "--start", "4.3", "--duration", "2", "--dry-run", "-o", DIR / "never.mp4")
+        self.assertTrue(default["edit_list"])
+        self.assertEqual(default["commands"][0].count("-avoid_negative_ts"), 0)
+        data = cut_json(self.hevc, "--start", "4.3", "--duration", "2", "--dry-run", "--no-edit-list", "-o", DIR / "never.mp4")
         self.assertIn("-avoid_negative_ts make_zero", data["commands"][0])
         self.assertFalse(data["edit_list"])
         self.assertIsNone(data["stored_preroll_seconds"])
-        out = DIR / "copy_4.3_default.mp4"
-        data = cut_json(self.hevc, "--start", "4.3", "--duration", "3", "--tolerance", "-1", "-o", out)
+        out = DIR / "copy_4.3_make_zero.mp4"
+        data = cut_json(self.hevc, "--start", "4.3", "--duration", "3", "--tolerance", "-1", "--no-edit-list", "-o", out)
         self.assertEqual((data["mode"], data["edit_list"], data["stored_preroll_seconds"]), ("copy", False, None))
         self.assertTrue(data["start_snapped"], "the picture starts at the keyframe at 4.0, 0.3 s early")
+        self.assertTrue(data["keyframe_snapped"])
         self.assertFalse(any("pre-roll is stored" in n for n in data["notes"]), data["notes"])
         self.assertFrameExact(gray_frames(out)[0], 120, "make_zero shows the keyframe's pre-roll")
         skew = data["av_start_skew_seconds"]
@@ -370,14 +370,14 @@ class CutJoinTests(unittest.TestCase):
     def test_judging_a_copy_by_its_video_is_noted_even_when_it_then_reencodes(self):
         """The late-audio source's container outlasts its video by 0.379 s, so an edit-listed copy
         is judged by the video; that explanation survives the tolerance re-encode that follows
-        (--tolerance 0 re-encodes every copy, since abs(delta) >= 0). Without --edit-list the copy
+        (--tolerance 0 re-encodes every copy, since abs(delta) >= 0). Under --no-edit-list the copy
         is judged by the container, as in every 2.x release."""
         # to the end of the file, where the late audio runs 0.379 s past the video
         data = cut_json(self.late, "--start", "0.5", "--tolerance", "0", "--edit-list",
                         "-o", DIR / "late_judged.mp4")
         self.assertIn("tolerance", data["reencode_reason"])
         self.assertTrue(any("judged by the video" in n for n in data["notes"]), data["notes"])
-        data = cut_json(self.late, "--start", "0.5", "--tolerance", "0", "-o", DIR / "late_judged_default.mp4")
+        data = cut_json(self.late, "--start", "0.5", "--tolerance", "0", "--no-edit-list", "-o", DIR / "late_judged_default.mp4")
         self.assertIn("tolerance", data["reencode_reason"])
         self.assertFalse(any("judged by the video" in n for n in data["notes"]), data["notes"])
 
@@ -420,6 +420,114 @@ class CutJoinTests(unittest.TestCase):
         self.assertIn("in the source there", cut.av_skew({"video": {"start_time": 0.0, "fps": 30.0},
                                                           "audio": {"start_time": 0.0}}, expected=0.5)[1])
 
+    def test_an_audio_extraction_keeps_a_late_sounds_offset(self):
+        """#462 A46: a single-range audio extraction rebased the sound to its own first sample
+        (asetpts=PTS-STARTPTS), so a cut 0-2 of a sound that starts 0.355 s after its picture came out
+        1.72 s long with the sound 0.355 s early, where --segments --accurate padded it. Every
+        re-encoded extension of one range now pads it from 0 too: a sample-exact .wav (through
+        --accurate and through the PCM container's own re-encode) and a .flac."""
+        meta = probe(str(self.late))
+        late = meta["audio"]["start_time"] - meta["video"]["start_time"]
+        self.assertGreater(late, 0.3, "fixture: the sound starts after the picture")
+        for name, extra in (("late_extract.wav", ["--accurate"]), ("late_extract_pcm.wav", []),
+                            ("late_extract.flac", ["--accurate"])):
+            out = DIR / name
+            if out.exists():
+                out.unlink()
+            data = cut_json(self.late, "--start", "0", "--end", "2", *extra, "-o", out)
+            self.assertEqual(data["status"], "completed", data)
+            self.assertAlmostEqual(data["output_duration"], 2.0, delta=0.001, msg=name)
+            proc = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", "-i", str(out), "-af",
+                                   "silencedetect=noise=-50dB:d=0.05", "-f", "null", "-"], capture_output=True, text=True)
+            onset = [float(x) for x in re.findall(r"silence_end: ([0-9.]+)", proc.stderr)]
+            self.assertTrue(onset, f"{name}: no leading silence, the sound was moved to 0")
+            self.assertAlmostEqual(onset[0], late, delta=0.03, msg=name)
+
+    def test_a_copied_audio_extraction_says_it_left_out_a_late_sounds_lead(self):
+        """#515: a stream copy of the sound (-o .m4a without --accurate) starts at its first packet,
+        so the silence before a late sound was left out and the extraction was early against its
+        picture, with nothing in the result but a length 0.355 s short. A copy cannot add silence;
+        it is kept (within --tolerance, as a start that snaps is) and an audio_lead_dropped warning
+        says how much went, for one range and for the --segments part it happened in, in a dry run
+        as in the run. A range that starts after the sound, and --accurate, which pads it, say none."""
+        meta = probe(str(self.late))
+        lead = meta["audio"]["start_time"] - (meta.get("start_time") or 0.0)
+        self.assertGreater(lead, 0.3, "fixture: the sound starts after the file's origin")
+
+        def leads(doc):
+            return [w for w in (doc.get("diagnostics") or {}).get("warnings") or [] if w["code"] == "audio_lead_dropped"]
+        for args, seconds, segments in ((["--start", "0", "--end", "2"], lead, [1]),
+                                        (["--start", "0.1", "--end", "2"], lead - 0.1, [1]),
+                                        (["--segments", "3-4,0-1"], lead, [2])):
+            for dry in ([], ["--dry-run"]):
+                with self.subTest(args=args, dry=bool(dry)):
+                    out = DIR / "late_lead.m4a"
+                    data = cut_json(self.late, *args, *dry, "-o", out, "--overwrite")
+                    self.assertEqual(data["mode"], "copy", data.get("reencode_reason"))
+                    found = leads(data)
+                    self.assertEqual(len(found), 1, (data.get("diagnostics"), data["notes"]))
+                    w = found[0]
+                    self.assertAlmostEqual(w["seconds"], seconds, delta=0.001)
+                    self.assertEqual([s["index"] for s in w["segments"]], segments)
+                    if not dry:
+                        # what the warning says is what the file holds: the sound from its first sample
+                        got = probe(str(out))["duration"]
+                        self.assertAlmostEqual(got, data["requested_duration"] - seconds, delta=0.05)
+        for args in (["--start", "1", "--end", "2"], ["--start", "0", "--end", "2", "--accurate"]):
+            with self.subTest(args=args):
+                self.assertEqual(leads(cut_json(self.late, *args, "-o", DIR / "late_lead.m4a", "--overwrite")), [])
+        # #542 review: the run judges the written length, which is short by a few ms less than the
+        # lead, so a --tolerance between the two keeps the copy and warns; the dry run left the
+        # warning out for any lead of --tolerance or more. It says it, and that a run may re-encode
+        ref = cut_json(self.late, "--start", "0", "--end", "2", "-o", DIR / "late_lead_ref.m4a", "--overwrite")
+        short = ref["requested_duration"] - ref["output_duration"]
+        self.assertLess(short, lead, "fixture: the copy is short by less than the lead")
+        between = (short + lead) / 2
+        for tol, mode in ((between, "copy"), (short / 2, "hybrid")):
+            real = cut_json(self.late, "--start", "0", "--end", "2", "--tolerance", f"{tol:.6f}", "-o", DIR / "late_lead.m4a", "--overwrite")
+            dry = cut_json(self.late, "--start", "0", "--end", "2", "--tolerance", f"{tol:.6f}", "--dry-run", "-o", DIR / "late_lead.m4a", "--overwrite")
+            with self.subTest(tolerance=tol):
+                self.assertEqual(real["mode"], mode, real.get("reencode_reason"))
+                self.assertEqual(len(leads(real)), 1 if mode == "copy" else 0, real.get("diagnostics"))
+                self.assertEqual(len(leads(dry)), 1, dry.get("diagnostics"))
+                self.assertTrue(any("re-encodes and pads it instead" in n for n in dry["notes"]), dry["notes"])
+
+    def test_remove_drops_a_leftover_with_no_picture_and_says_so(self):
+        """#462 A51: --remove 1-6 of a file whose sound runs 0.3 s past its 6 s picture left 6.0-6.3,
+        sound with no frame, and then refused it as "segment 6.000-6.300s is shorter than one frame",
+        a segment the caller never gave. That leftover is not kept, with a note; a removal that leaves
+        nothing else is refused as such. The same file as Matroska, whose streams state no duration
+        but a DURATION tag (the stream's end): the picture's end was read from `duration` alone, so
+        the leftover was kept without a note and --remove 0-6 wrote the sound alone."""
+        meta = probe(str(self.long))
+        self.assertGreater(meta["audio"]["duration"] - meta["video"]["duration"], 0.25, "fixture: sound outlasts picture")
+        mkv = DIR / "remove_long.mkv"
+        sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", self.long, "-map", "0:v:0", "-map", "0:a:0",
+           "-c", "copy", mkv)
+        mkv_meta = probe(str(mkv))
+        self.assertIsNone(mkv_meta["video"]["duration"], "fixture: Matroska states no stream duration")
+        self.assertIsNotNone(mkv_meta["video"]["tagged_duration"], "fixture: only the DURATION tag")
+        for src, ext in ((self.long, ".mp4"), (mkv, ".mkv")):
+            with self.subTest(container=ext):
+                out = DIR / f"remove_sound_tail{ext}"
+                if out.exists():
+                    out.unlink()
+                data = cut_json(src, "--remove", "1-6", "--accurate", "--preset", "ultrafast", "-o", out)
+                self.assertEqual(data["status"], "completed", data)
+                self.assertEqual((data["requested_start"], data["requested_end"]), (0.0, 1.0))
+                self.assertTrue(any("holds sound but no frame of the picture" in n for n in data["notes"]), data["notes"])
+                proc = script("cut.py", src, "--remove", "0-6", "-o", DIR / f"remove_all_but_sound{ext}", "--json",
+                              expect_fail=True)
+                err = json.loads(proc.stdout)["error"]
+                self.assertEqual(err["kind"], "input")
+                self.assertIn("only sound with no picture", err["message"])
+        # to an audio output the sound after the picture is kept, as it was
+        wav = DIR / "remove_sound_tail.wav"
+        if wav.exists():
+            wav.unlink()
+        data = cut_json(self.long, "--remove", "1-6", "-o", wav)
+        self.assertEqual(len(data["requested_segments"]), 2, data)
+
     def test_a_reencode_never_carries_the_copy_skew_note(self):
         """The note is about a stream copy that began on packets the two streams do not share. A
         re-encode starts both streams where the source has them (the re-cut pads the audio to each
@@ -433,9 +541,10 @@ class CutJoinTests(unittest.TestCase):
     def test_a_snapped_copy_is_compared_with_the_source_where_it_landed(self):
         """--start 0.3 snaps back to the keyframe at 0 and writes the copy --start 0 writes, sound
         0.379 s after the picture as in the source there: no note. It was compared with the source
-        at 0.3 s and told it began on packets the streams do not share."""
-        a = cut_json(self.late, "--start", "0", "--end", "4", "-o", DIR / "late_from0.mp4")
-        b = cut_json(self.late, "--start", "0.3", "--end", "4", "-o", DIR / "late_from03.mp4")
+        at 0.3 s and told it began on packets the streams do not share. (--no-edit-list: with the
+        3.0 default edit list the start does not snap at all.)"""
+        a = cut_json(self.late, "--start", "0", "--end", "4", "--no-edit-list", "-o", DIR / "late_from0.mp4")
+        b = cut_json(self.late, "--start", "0.3", "--end", "4", "--no-edit-list", "-o", DIR / "late_from03.mp4")
         self.assertEqual((b["mode"], b["start_snapped"]), ("copy", True))
         self.assertAlmostEqual(a["av_start_skew_seconds"], b["av_start_skew_seconds"], delta=0.001)
         self.assertFalse(any("do not share" in n for n in a["notes"] + b["notes"]), (a["notes"], b["notes"]))
@@ -526,15 +635,19 @@ class CutJoinTests(unittest.TestCase):
         self.assertIn("codec", data["reencode_reason"])
         self.assertEqual(probe(str(out))["video"]["codec"], "h264")
 
-    def test_a_reencoded_cut_of_an_sdr_hevc_source_is_h264_unless_keep_hevc_is_asked_for(self):
-        """The 2.x default, pinned: a re-encode of an SDR source is x264 whatever its codec (as on
-        main); --keep-hevc is opt-in. The dry run plans the same encoders the real runs use."""
+    def test_a_reencoded_cut_of_an_sdr_hevc_source_stays_hevc_unless_no_keep_hevc(self):
+        """3.0.0: a re-encode of an SDR HEVC source stays HEVC by default; --no-keep-hevc gives
+        every 2.x release's x264, and --keep-hevc is still accepted. The dry run plans the same
+        encoders the real runs use."""
         out = DIR / "accurate_hevc_default.mp4"
         data = cut_json(self.hevc, "--start", "4.3", "--duration", "1", "--accurate", "--preset", "ultrafast", "-o", out)
         self.assertEqual(data["reencode_reason"], ["requested"])
-        self.assertEqual(probe(str(out))["video"]["codec"], "h264")
+        self.assertEqual(probe(str(out))["video"]["codec"], "hevc")
         self.assertEqual(stderr_of_decode(out), "")
         plan = cut_json(self.hevc, "--start", "4.3", "--duration", "1", "--accurate", "--dry-run", "-o", DIR / "plan_hevc.mp4")
+        self.assertIn("libx265", " ".join(plan["commands"]))
+        plan = cut_json(self.hevc, "--start", "4.3", "--duration", "1", "--accurate", "--no-keep-hevc", "--dry-run",
+                        "-o", DIR / "plan_hevc.mp4")
         self.assertIn("libx264", " ".join(plan["commands"]))
         self.assertNotIn("libx265", " ".join(plan["commands"]))
         plan = cut_json(self.hevc, "--start", "4.3", "--duration", "1", "--accurate", "--keep-hevc", "--dry-run",
@@ -558,7 +671,7 @@ class CutJoinTests(unittest.TestCase):
         self.assertFalse(data["keyframe_snapped"])
         self.assertFalse(data["start_snapped"], "every segment was re-cut, so every start is where asked")
         self.assertEqual(stderr_of_decode(out), "")
-        self.assertEqual(probe(str(out))["video"]["codec"], "h264", "the re-cut join is x264 unless --keep-hevc asks")
+        self.assertEqual(probe(str(out))["video"]["codec"], "hevc", "3.0: the re-cut join of an HEVC source stays HEVC")
         pts = frame_pts(out)
         self.assertEqual(len(pts), 60 + 57)
         deltas = [round(b - a, 4) for a, b in zip(pts, pts[1:])]
@@ -779,6 +892,24 @@ class CutJoinTests(unittest.TestCase):
         self.assertEqual((stream["codec_name"], stream["codec_tag_string"], stream["pix_fmt"], stream["color_transfer"]),
                          ("hevc", "hvc1", "yuv420p10le", "arib-std-b67"))
 
+    def test_an_upper_case_mov_or_mp4_output_is_still_an_mpeg4_output(self):
+        """An iPhone IMG_0001.MOV keeps its suffix in the default output name, and the join's
+        container checks compared it with ".mov" case-sensitively: a chunked join into .MOV wrote
+        hev1 with the index at the end, and a copy join into .MP4 lost +faststart."""
+        from _fixtures import _is_faststart
+        out = DIR / "many_hlg_upper.MOV"
+        segs = ",".join(f"{i * 0.15:.2f}-{i * 0.15 + 0.1:.2f}" for i in range(36))
+        data = cut_json(self.hlg, "--segments", segs, "--preset", "ultrafast", "-o", out)
+        self.assertEqual(sum("concat=n=32:" in c for c in data["commands"]), 1, "the join was chunked")
+        tag = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_tag_string",
+                              "-of", "csv=p=0", str(out)], stdout=subprocess.PIPE, text=True, check=True).stdout.strip()
+        self.assertEqual(tag, "hvc1")
+        self.assertTrue(_is_faststart(out), "the chunked join into .MOV is faststart")
+        copied = DIR / "keyframe_join_upper.MP4"
+        data = cut_json(self.h264bf, "--segments", "0-2,4-6", "-o", copied)
+        self.assertEqual(data["mode"], "copy")
+        self.assertTrue(_is_faststart(copied), "the copy join into .MP4 is faststart")
+
     # ------------------------------------------------------------------ an exact stream-copy join
     def test_keyframe_aligned_bframe_segments_join_frame_exact(self):
         """The copy join used to add the next GOP's keyframe and P-frame to every part (an
@@ -843,16 +974,32 @@ class CutJoinTests(unittest.TestCase):
         decode order loses them (144 frames for 150). The join was 672 ms long and said mode
         copy; it is now re-cut from the source, with the right frames and no gaps."""
         out = DIR / "open_gop_join.mp4"
-        data = cut_json(self.hevc25, "--segments", "0-2,4-6,8-10", "-o", out)
-        self.assertTrue(data["reencoded"])
-        self.assertIn("concat_fallback", data["reencode_reason"])
-        self.assertTrue(any("open GOP" in n for n in data["notes"]), data["notes"])
-        self.assertIsNone(data["segment_end_snap_seconds"])
-        self.assertEqual(len(frame_pts(out)), 150)
-        self.assertEqual(steps(out), {0.04})
-        frames, src = gray_frames(out), gray_frames(self.hevc25)
-        for got, want in ((0, 0), (49, 49), (50, 100), (99, 149), (100, 200), (149, 249)):
-            self.assertFrameIs(frames[got], want, f"output frame {got}", src_frames=src)
+        # If #533 recurs, let cut stop its own FFmpeg child and retain that child's logs.
+        # A relative report name in a temporary cwd also works on Windows without escaping a drive letter.
+        with tempfile.TemporaryDirectory(prefix="ffskill_open_gop_") as directory:
+            cut_diagnostics = ""
+            try:
+                proc = script("cut.py", self.hevc25.resolve(), "--segments", "0-2,4-6,8-10",
+                              "--timeout", "60", "-o", out.resolve(), "--json", cwd=directory,
+                              env=dict(os.environ, FFREPORT="file=%p-%t.log:level=32"))
+                cut_diagnostics = proc.stderr[-4000:]
+                data = json.loads(proc.stdout)
+                self.assertTrue(data["reencoded"])
+                self.assertIn("concat_fallback", data["reencode_reason"])
+                self.assertTrue(any("open GOP" in n for n in data["notes"]), data["notes"])
+                self.assertIsNone(data["segment_end_snap_seconds"])
+                self.assertEqual(len(frame_pts(out)), 150)
+                self.assertEqual(steps(out), {0.04})
+                frames, src = gray_frames(out), gray_frames(self.hevc25)
+                for got, want in ((0, 0), (49, 49), (50, 100), (99, 149), (100, 200), (149, 249)):
+                    self.assertFrameIs(frames[got], want, f"output frame {got}", src_frames=src)
+            except (AssertionError, subprocess.CalledProcessError) as exc:
+                reports = sorted(Path(directory).glob("ffmpeg-*.log"), reverse=True)
+                if reports:
+                    logs = [report.read_text(encoding="utf-8", errors="replace") for report in reports]
+                    log = next((entry for entry in logs if "concat=n=3" in entry), logs[0])
+                    raise AssertionError(f"{exc}\nCut diagnostics:\n{cut_diagnostics}\nFFmpeg report (tail):\n{log[-6000:]}") from None
+                raise
 
     def test_an_exact_copy_join_keeps_every_beep_on_its_picture(self):
         """The old join put the beep 67 ms, then 133 ms, after its picture in the second and
@@ -932,6 +1079,9 @@ class CutJoinTests(unittest.TestCase):
             # the johnvansickle static ffprobe builds (5.1.1, 7.0.2) segfault on any MPEG-TS file
             self.skipTest("this ffprobe cannot read MPEG-TS")
         data = cut_json(ts, "--segments", "0-2,4-6,8-10", "-o", DIR / "bf_noise_ts_join.mp4")
+        # 3.0.0: the default sampled guard measures a constant TS as constant (a seek into TS lands
+        # mid-GOP; the window used to count the frame it skipped as dropped and re-encode)
+        self.assertEqual(data["vfr_check"]["measured"], "sampled_cfr", data["vfr_check"])
         check = data["join_check"]
         self.assertIsNotNone(check, data["notes"])
         self.assertEqual(check["audio_parts_checked"], 3, check)
@@ -954,7 +1104,7 @@ class CutJoinTests(unittest.TestCase):
         self.assertEqual(cut.seek_keyframe(str(self.h264bf), 4.0)[0], 4.0)
         src = md5_frames(self.h264bf)
         out = DIR / "bf_3.99.mp4"
-        data = cut_json(self.h264bf, "--start", "3.99", "--end", "8", "--tolerance", "3", "-o", out)
+        data = cut_json(self.h264bf, "--start", "3.99", "--end", "8", "--tolerance", "3", "--no-edit-list", "-o", out)
         self.assertEqual(data["mode"], "copy")
         self.assertEqual(md5_frames(out)[0], src[60], "the copy begins at the keyframe at 2.0")
         self.assertTrue(data["start_snapped"])
@@ -1235,6 +1385,53 @@ class CutJoinTests(unittest.TestCase):
         self.assertIn(f"atrim=start={a:.6f}:end={b:.6f},asetpts=PTS-{a:.6f}/TB", graph)
         self.assertEqual(cmd[cmd.index("-r") + 1], "30000/1001")
 
+    def test_a_time_given_in_milliseconds_is_read_back_to_its_frame(self):
+        """#653, velisa/timebase@1 TB-3: frame 57 of 30000/1001 starts at 1.9019 s, and "1.902" is
+        that frame written to the millisecond. A start there keeps it and an end there leaves it
+        out, as 1.9019 does, and the result still says what was asked."""
+        # the shared helper is not what moves it: fit.py and the other tools that cut on a frame
+        # read a length such as 1.0014 as the frame after it, as before
+        self.assertEqual(decision.grid_at_or_after(1.902, 0.0, 30000 / 1001), 58 * 1001 / 30000)
+        src = DIR / "ntsc.mp4"
+        sh("ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=30000/1001:d=4",
+           "-c:v", "libx264", "-g", "30", "-pix_fmt", "yuv420p", src)
+        for flag, exact, millis in (("--start", "1.9019", "1.902"), ("--end", "1.9019", "1.902")):
+            counts = []
+            for value in (exact, millis):
+                out = DIR / "ntsc_ms.mp4"
+                extra = ("--end", "3") if flag == "--start" else ("--start", "0")
+                cut_json(src, flag, value, *extra, "--accurate", "--overwrite", "-o", out)
+                counts.append(len(frame_pts(out)))
+            self.assertEqual(counts[0], counts[1], f"{flag} {millis} is the frame {flag} {exact} is")
+        # consecutive frames 57 and 58 written as 1.902 and 1.935: the second rounds DOWN, and is still the
+        # frame it reads back to, so the cut is the one frame and not a sub-frame refusal
+        out = DIR / "ntsc_ms.mp4"
+        doc = cut_json(src, "--start", "1.902", "--end", "1.935", "--accurate", "--overwrite", "-o", out)
+        self.assertEqual(len(frame_pts(out)), 1)
+        self.assertEqual((doc["requested_start"], doc["requested_end"]), (1.902, 1.935))
+        # a time that is not within half a millisecond of a frame is not moved: still a sub-frame cut, refused
+        proc = script("cut.py", src, "--start", "1.9", "--end", "1.92", "--accurate", "--overwrite", "-o", out, expect_fail=True)
+        self.assertIn("shorter than one frame", proc.stderr)
+
+    def test_a_position_given_in_milliseconds_is_its_frame_in_the_tools_that_take_one(self):
+        """The siblings of #653: freeze.py --at, broll.py --at and a speedramp.py segment bound read
+        1.902 as the frame after the one at 1.9019 (30000/1001), so the hold, the cutaway and the
+        speed change each began a frame late. The same command is built for the millisecond time
+        as for the exact one, and a time half a frame away is left alone."""
+        src = DIR / "ntsc_av.mp4"
+        sh("ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=30000/1001:d=4", "-f", "lavfi", "-i", "sine=d=4",
+           "-c:v", "libx264", "-g", "30", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", src)
+        graph = lambda tool, *argv: json.loads(script(tool, src, *argv, "--dry-run", "--json", "-o", DIR / "ms_out.mp4").stdout)["commands"][-1]
+        for tool, argv in (("freeze.py", lambda t: ("--at", t, "--hold", "1")),
+                           ("broll.py", lambda t: ("--insert", src, "--at", t, "--end", "3")),
+                           ("speedramp.py", lambda t: ("--segment", f"0-{t}:1.0", "--segment", f"{t}-4:2.0"))):
+            self.assertEqual(graph(tool, *argv("1.902")), graph(tool, *argv("1.9019")), tool)
+            self.assertNotEqual(graph(tool, *argv("1.92")), graph(tool, *argv("1.9019")), tool)
+        out = DIR / "ms_freeze.mp4"
+        script("freeze.py", src, "--at", "1.902", "--hold", "1", "--overwrite", "-o", out)
+        was, got = gray_frames(src), gray_frames(out)[70]  # a frame from the middle of the hold
+        self.assertGreater(psnr(got, was[57]), psnr(got, was[58]) + 3, "the held frame is the one at 1.9019 s")
+
     def test_a_wav_join_stays_a_lossless_copy(self):
         """PCM has no extradata at all; a "missing means incompatible" rule would have sent every
         multi-segment WAV cut to a re-encode."""
@@ -1378,6 +1575,257 @@ class CutJoinTests(unittest.TestCase):
         other = sig("aac")
         other[0]["extradata_hash"] = "SHA256:ab"
         self.assertFalse(cut.signatures_match([one, other], ".ts"), "a hash on one side only is a mismatch")
+
+
+class SmartCutTests(unittest.TestCase):
+    """cut.py --smart: only the partial GOPs at the cut points are re-encoded, the whole GOPs between
+    are the source's packets, and the result is frame-exact -- checked here with ffmpeg directly, not
+    through the tool's own checks. A source it cannot match falls back to a full re-encode, saying why."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.dir = DIR / "smart"
+        cls.dir.mkdir(parents=True, exist_ok=True)
+        # B-frames (reorder depth 2), a keyframe every second at 30 fps, AAC sound
+        cls.bsrc = cls.dir / "gop30_b.mp4"
+        sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=6",
+           "-f", "lavfi", "-i", "sine=f=440:d=6", "-c:v", "libx264", "-g", "30", "-bf", "2", "-pix_fmt", "yuv420p",
+           "-c:a", "aac", "-shortest", cls.bsrc)
+        # no B-frames, Main profile, BT.709 tags, 30000/1001 in Matroska, no sound. The tags go on the
+        # frames (setparams), not in output options: from FFmpeg 7.1 the encoder takes them from the
+        # frames, and testsrc2's are untagged, so -color_primaries/-color_trc came out unset there
+        cls.nsrc = cls.dir / "ntsc_main.mkv"
+        sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30000/1001:d=6",
+           "-vf", "setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv",
+           "-c:v", "libx264", "-g", "24", "-bf", "0", "-profile:v", "main", "-pix_fmt", "yuv420p", cls.nsrc)
+        tags = importlib.import_module("_smartcut").stream_params(str(cls.nsrc)) or {}
+        assert (tags.get("color_space"), tags.get("color_primaries"), tags.get("color_transfer")) == ("bt709",) * 3, tags
+
+    def _cut(self, src, out, *args):
+        return json.loads(script("cut.py", src, *args, "--smart", "-o", out, "--json").stdout)
+
+    @staticmethod
+    def _md5(cmd):
+        lines = subprocess.run([str(c) for c in cmd], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True).stdout
+        return [ln.split(",")[-1].strip() for ln in lines.splitlines() if ln and not ln.startswith("#")]
+
+    def test_smart_cut_copies_the_whole_gops_and_reencodes_only_the_ends(self):
+        out = self.dir / "smart_b.mp4"
+        data = self._cut(self.bsrc, out, "--start", "1.3", "--end", "4.6")
+        sm = data["smart"]
+        self.assertEqual(data["mode"], "smart")
+        self.assertTrue(sm["applied"], sm)
+        self.assertEqual([(p["kind"], p["start"], p["end"], p["frames"]) for p in sm["parts"]],
+                         [("reencode", 1.3, 2.0, 21), ("copy", 2.0, 4.0, 60), ("reencode", 4.0, 4.6, 18)])
+        self.assertEqual((sm["reencoded_frames"], sm["copied_frames"]), (39, 60))
+        self.assertTrue(data["verified"])
+        self.assertIn("smart", data["reencode_reason"])
+        for step in ("smart_frames", "smart_packets", "smart_decode", "smart_params"):
+            self.assertIn(step, [v["step"] for v in data["verification"]])
+        # frame-exact and gap-free: 99 frames, one per 1/30 s
+        pts = cut.stream_packet_times(str(out), "v", "pts_time")
+        pts = sorted(p for p in pts if p is not None)
+        self.assertEqual(len(pts), 99)
+        self.assertLess(max(abs(t - pts[0] - i / 30) for i, t in enumerate(pts)), 1 / 60)
+        # the copied GOPs decode to the source's own frames 2.0-4.0, bit for bit
+        md5 = ["-flags:v", "+bitexact", "-f", "framemd5", "-"]
+        src_frames = self._md5(["ffmpeg", "-v", "error", "-ss", "1.98", "-i", self.bsrc, "-map", "0:v", "-frames:v", "60", *md5])
+        out_frames = self._md5(["ffmpeg", "-v", "error", "-i", out, "-map", "0:v", *md5])
+        self.assertEqual(len(src_frames), 60)
+        self.assertEqual(out_frames[21:81], src_frames)
+        # the re-encoded parts match the source stream's parameters, and the time base is kept
+        self.assertEqual(sm["time_base"], "1/15360")
+        params = probe_mod.run([probe_mod.require_tool("ffprobe"), "-v", "error", "-select_streams", "v:0", "-show_entries",
+                                "stream=profile,has_b_frames,pix_fmt", "-of", "csv=p=0", str(out)], quiet=True).stdout.strip()
+        self.assertEqual(sorted(params.split(",")), ["2", "High", "yuv420p"])
+        # #510: its plan checks nothing (smart.checks null), so it names the fallback a real run may take
+        plan = json.loads(script("cut.py", self.bsrc, "--start", "1.3", "--end", "4.6", "--smart", "-o", out,
+                                 "--json", "--dry-run").stdout)
+        self.assertEqual((plan["mode"], plan["possible_reencode_reason"]), ("smart", ["smart_fallback"]))
+        self.assertEqual(data["possible_reencode_reason"], [])
+
+    def test_smart_cut_to_the_end_copies_the_last_gop(self):
+        """#462 A44: a cut that runs to the end of the video stopped its copy at the last keyframe and
+        re-encoded the whole last GOP as a tail, which the module docstring says is left out."""
+        data = self._cut(self.bsrc, self.dir / "smart_to_end.mp4", "--start", "1.3")
+        sm = data["smart"]
+        self.assertTrue(sm["applied"], sm)
+        self.assertEqual([(p["kind"], p["start"], p["end"], p["frames"]) for p in sm["parts"]],
+                         [("reencode", 1.3, 2.0, 21), ("copy", 2.0, None, 120)])
+        self.assertEqual((sm["reencoded_frames"], sm["copied_frames"]), (21, 120))
+        self.assertTrue(data["verified"])
+
+    def test_smart_cut_into_matroska_from_an_mp4_source(self):
+        """#462 A45: an .mkv output always has Matroska's 1/1000 time base, and the check compared it
+        with the MP4 source's 1/15360, so every such cut fell back -- after the whole smart cut had been
+        built and checked. Matroska's own time base is what an .mkv is checked against."""
+        out = self.dir / "smart_b.mkv"
+        data = self._cut(self.bsrc, out, "--start", "1.3", "--end", "4.6")
+        sm = data["smart"]
+        self.assertTrue(sm["applied"], sm)
+        self.assertEqual((data["mode"], sm["time_base"]), ("smart", "1/1000"))
+        self.assertEqual(sm["copied_frames"], 60)
+        self.assertTrue(data["verified"])
+
+    def test_smart_cut_joins_segments_and_keeps_a_no_b_frame_ntsc_source_on_its_grid(self):
+        out = self.dir / "smart_ntsc.mkv"
+        data = self._cut(self.nsrc, out, "--segments", "0.5-1.9,2.3-5.1")
+        sm = data["smart"]
+        self.assertTrue(sm["applied"], sm)
+        self.assertEqual([p["segment"] for p in sm["parts"]][0], 1)
+        self.assertIn("copy", [p["kind"] for p in sm["parts"]])
+        self.assertEqual(sm["matched"]["has_b_frames"], 0)
+        self.assertEqual(sm["matched"]["color_primaries"], "bt709")
+        frames = sum(p["frames"] for p in sm["parts"])
+        self.assertEqual(sm["checks"]["frames"], frames)
+        # every frame the two segments hold on the 30000/1001 grid, none lost or repeated at the joins
+        expected = sum(len([n for n in range(200) if s - 1e-6 <= n * 1001 / 30000 < e - 1e-6])
+                       for s, e in ((0.5, 1.9), (2.3, 5.1)))
+        self.assertEqual(frames, expected)
+
+    def test_smart_cut_falls_back_to_a_full_reencode_with_the_reason(self):
+        src = self.dir / "yuv444.mp4"
+        sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=3",
+           "-c:v", "libx264", "-g", "30", "-pix_fmt", "yuv444p", src)
+        data = self._cut(src, self.dir / "smart_444.mp4", "--start", "0.4", "--end", "2.2")
+        self.assertEqual(data["mode"], "accurate")
+        self.assertEqual((data["smart"]["applied"], data["smart"]["reason_code"]), (False, "pix_fmt"))
+        self.assertIn("smart_fallback", data["reencode_reason"])
+        self.assertTrue(any("--smart fell back" in n for n in data["notes"]))
+        proc = script("cut.py", src, "--start", "1", "--smart", "--accurate", "-o", self.dir / "x.mp4", "--json",
+                      expect_fail=True)
+        self.assertEqual(json.loads(proc.stdout)["error"]["kind"], "input")
+
+    def test_probe_lists_keyframe_candidates_around_a_time(self):
+        doc = json.loads(script("probe.py", self.bsrc, "--keyframes-near", "1.3,4", "--keyframe-window", "1.5").stdout)
+        a, b = doc["keyframes"]
+        self.assertEqual((a["at"], a["before"], a["after"], a["keyframes"]), (1.3, 1.0, 2.0, [0.0, 1.0, 2.0]))
+        self.assertEqual((b["before"], b["after"]), (4.0, 4.0))
+        self.assertTrue(all(2.5 <= k <= 5.5 for k in b["keyframes"]), b)  # review 434: the window, nothing more
+
+    def _ntsc_mp4(self):
+        """3 s of 30000/1001 H.264 in MP4 (time base 1/30000), a keyframe every 24 frames: 0.8008, 1.6016, ..."""
+        src = self.dir / "ntsc_g24.mp4"
+        if not src.exists():
+            sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=30000/1001:d=3",
+               "-c:v", "libx264", "-g", "24", "-keyint_min", "24", "-sc_threshold", "0", "-bf", "0", "-pix_fmt", "yuv420p", src)
+        return src
+
+    def test_probe_keyframes_keep_microseconds_and_stay_inside_the_window(self):
+        """Review 434: a keyframe at 0.8008 s was rounded to 0.801, so a query at 0.8008 named the next
+        one as `after`; and the read starts at the keyframe before the window, which was listed."""
+        doc = json.loads(script("probe.py", self._ntsc_mp4(), "--keyframes-near", "0.8008,1.2", "--keyframe-window", "0.2").stdout)
+        at, between = doc["keyframes"]
+        self.assertEqual((at["keyframes"], at["before"], at["after"]), ([0.8008], 0.8008, 0.8008))
+        self.assertEqual((between["keyframes"], between["before"], between["after"]), ([], None, None))
+        # a keyframe exactly at the window's edge is inside it (a -read_intervals end is exclusive)
+        edge = json.loads(script("probe.py", self._ntsc_mp4(), "--keyframes-near", "1.2012", "--keyframe-window", "0.4004").stdout)
+        self.assertEqual(edge["keyframes"][0]["keyframes"], [0.8008, 1.6016])
+        line = script("probe.py", self._ntsc_mp4(), "--keyframes-near", "0.8008", "--compact").stdout
+        self.assertIn("keyframes near 0.8008s: 0.8008/0.8008", line)
+
+    def test_probe_keyframes_include_one_on_the_windows_edge(self):
+        """Review 434: ffprobe stops before the packet at its read interval's end, so a keyframe exactly
+        on the window's upper edge (4.0 for a query at 2 with a 2 s window) was left out."""
+        doc = json.loads(script("probe.py", self.bsrc, "--keyframes-near", "2,3.5", "--keyframe-window", "2").stdout)
+        edge, inside = doc["keyframes"]
+        self.assertEqual(edge["keyframes"], [0.0, 1.0, 2.0, 3.0, 4.0])
+        self.assertEqual(inside["keyframes"], [2.0, 3.0, 4.0, 5.0])
+        self.assertEqual((inside["before"], inside["after"]), (3.0, 4.0))
+
+    def test_probe_keyframes_refuses_what_it_cannot_measure(self):
+        for extra in (["--keyframes-near", " , "], ["--keyframes-near", "1", "--keyframe-window", "nan"],
+                      ["--keyframes-near", "1", "--keyframe-window", "inf"]):
+            proc = script("probe.py", self.bsrc, *extra, "--json", expect_fail=True)
+            self.assertEqual(json.loads(proc.stdout)["error"]["kind"], "input", extra)
+        # the picture probe() reports (V: not a cover picture), and a failed read is a failure, not []
+        probe_cli = importlib.import_module("probe")
+        result = {"file": "x.mp4", "start_time": 0.0}
+        with mock.patch.object(probe_cli, "keyframe_times", return_value=[1.0, 2.0]) as read:
+            probe_cli.keyframe_candidates(result, [1.5], 1.0)
+        self.assertEqual(read.call_args[0][3], "V:0")
+        with mock.patch.object(probe_cli, "keyframe_times", return_value=None), \
+                mock.patch.object(probe_cli, "die", side_effect=SystemExit(1)) as die:
+            with self.assertRaises(SystemExit):
+                probe_cli.keyframe_candidates(result, [1.5], 1.0)
+        self.assertEqual(die.call_args[1]["kind"], "ffmpeg")
+
+    def test_smart_cut_of_whole_gops_with_no_sound_reencodes_nothing(self):
+        data = self._cut(self._ntsc_mp4(), self.dir / "smart_copy_only.mp4", "--start", "0.8008", "--end", "2.4024")
+        sm = data["smart"]
+        self.assertTrue(sm["applied"], sm)
+        self.assertEqual(([p["kind"] for p in sm["parts"]], sm["reencoded_frames"], sm["copied_frames"]), (["copy"], 0, 48))
+        self.assertEqual((data["mode"], data["reencode_reason"]), ("smart", []))
+
+    def test_smart_cut_pads_each_segments_sound_to_its_picture(self):
+        """Review 434: sound that ends before a segment's picture pulled the next segment's sound forward."""
+        src = self.dir / "short_sound.mp4"
+        sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=6",
+           "-f", "lavfi", "-i", "sine=f=440:d=3", "-c:v", "libx264", "-g", "30", "-bf", "0", "-pix_fmt", "yuv420p",
+           "-c:a", "aac", src)
+        out = self.dir / "smart_short_sound.mp4"
+        data = self._cut(src, out, "--segments", "0-5,1-3")
+        self.assertTrue(data["smart"]["applied"], data["smart"])
+        self.assertEqual(data["declick_ms"], 20)  # the smart join fades its joins, and says so
+        adur = probe_mod.run([probe_mod.require_tool("ffprobe"), "-v", "error", "-select_streams", "a:0", "-show_entries",
+                              "stream=duration", "-of", "csv=p=0", str(out)], quiet=True).stdout.strip()
+        self.assertAlmostEqual(float(adur), 7.0, delta=0.1)
+
+    def test_smart_cut_falls_back_where_its_join_would_lose_or_cannot_carry_sound(self):
+        # video that starts a second after its sound: the sound before it would be lost
+        pic, late = self.dir / "late_picture.mp4", self.dir / "late_video.mp4"
+        sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=3",
+           "-c:v", "libx264", "-g", "30", "-bf", "0", "-pix_fmt", "yuv420p", pic)
+        # a copy keeps the offset (an encode would start the picture at 0 again)
+        sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-itsoffset", "1", "-i", pic, "-f", "lavfi", "-i",
+           "sine=f=440:d=4", "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", late)
+        data = self._cut(late, self.dir / "smart_late.mp4", "--start", "0", "--end", "3")
+        self.assertEqual((data["smart"]["applied"], data["smart"]["reason_code"]), (False, "av_offset"), data["smart"])
+        # more segments with sound than one join command takes: stated, and in diagnostics.fallbacks
+        segs = ",".join(f"{i * 0.15:.2f}-{i * 0.15 + 0.1:.2f}" for i in range(cut.JOIN_CHUNK + 1))
+        data = json.loads(script("cut.py", self.bsrc, "--segments", segs, "--smart", "-o", self.dir / "smart_many.mp4",
+                                 "--json", "--dry-run").stdout)
+        self.assertEqual(data["smart"]["reason_code"], "segments")
+        self.assertIn("smart_fallback", [f["code"] for f in data["diagnostics"]["fallbacks"]])
+
+    def test_smart_cut_falls_back_when_the_matched_encode_is_refused(self):
+        """Review 434: x264 has no lossless High profile, so --quality 0 failed the run instead of falling back."""
+        data = self._cut(self.bsrc, self.dir / "smart_q0.mp4", "--start", "1.3", "--end", "2.6", "--quality", "0")
+        self.assertEqual((data["mode"], data["smart"]["reason_code"]), ("accurate", "encode"), data["smart"])
+        self.assertIn("lossless", data["smart"]["reason"])
+
+    def test_smart_cut_refuses_an_existing_output_before_rendering(self):
+        out = self.dir / "smart_exists.mp4"
+        out.write_bytes(b"keep")
+        smart_mod = importlib.import_module("_smartcut")
+        with mock.patch.object(cut.STATE, "overwrite", False), mock.patch.object(smart_mod, "execute") as execute:
+            with self.assertRaises(SystemExit):
+                cut.run_smart(mock.Mock(input=str(self.bsrc)), [(1.0, 2.0)], str(out), {"video": {}}, [], False, 6.0)
+        execute.assert_not_called()
+        self.assertEqual(out.read_bytes(), b"keep")
+
+    def test_smart_check_rejects_a_hash_run_that_failed(self):
+        """Review 434: a framemd5 run that exited non-zero after printing matching hashes was accepted."""
+        smart_mod = importlib.import_module("_smartcut")
+        failed = subprocess.CompletedProcess(["ffmpeg"], 1, stdout="0, 0, 0, 1, 10, abc\n", stderr="error: decode failed\n")
+        with mock.patch.object(smart_mod, "run", return_value=failed):
+            for call, code in ((lambda: smart_mod.packet_hashes("src.mp4"), "packets"),
+                               (lambda: smart_mod.frame_hashes("src.mp4", 1.0, 3), "decode")):
+                with self.assertRaises(smart_mod.SmartFallback) as caught:
+                    call()
+                self.assertEqual(caught.exception.code, code)
+                self.assertIn("decode failed", caught.exception.reason)
+
+    def test_smart_decode_check_needs_every_frame_it_asked_for(self):
+        """Review 434: two equally short framemd5 lists (a frame that did not decode) passed as a match."""
+        smart_mod = importlib.import_module("_smartcut")
+        parts = [{"kind": "reencode", "frames": 3, "path": "part.ts", "start": 0.0}]
+        with mock.patch.object(smart_mod, "output_pts", return_value=[0.0, 1 / 30, 2 / 30]), \
+                mock.patch.object(smart_mod, "packet_hashes", return_value=[(1, "p")] * 3), \
+                mock.patch.object(smart_mod, "frame_hashes", return_value=[(1, "f")]):
+            with self.assertRaises(smart_mod.SmartFallback) as caught:
+                smart_mod.verify("src.mp4", "dst.mp4", parts, {}, Fraction(30), lambda p: 0.0)
+        self.assertEqual(caught.exception.code, "decode")
 
 
 class SourceCodecArgsTests(unittest.TestCase):
@@ -1880,7 +2328,8 @@ class CopyJoinPlanTests(unittest.TestCase):
             self.assertEqual(Path(dst).read_bytes(), b"theirs")
             lock.unlink()
             with mock.patch.object(cut.STATE, "overwrite", True), \
-                    mock.patch("shutil.copyfile", side_effect=AssertionError("copied")):
+                    mock.patch("shutil.copyfile", side_effect=AssertionError("copied")), \
+                    mock.patch("shutil.copyfileobj", side_effect=AssertionError("copied")):
                 cut.place_output(src, dst, move=True)
             self.assertEqual(Path(dst).read_bytes(), b"new")
             self.assertFalse(os.path.exists(src))
@@ -1988,28 +2437,39 @@ class VfrGuardTests(unittest.TestCase):
         self.assertEqual(accurate["reencode_reason"], ["requested"])
 
 
-    # ---- the default, --vfr-guard average: 2.5.1's guard, with the sample reported
+    # ---- --vfr-guard average: 2.5.1's guard (every 2.x release's default), with the sample reported
 
-    def test_a_short_constant_clip_copies_by_default(self):
+    def test_the_default_guard_is_sampled(self):
+        """3.0.0: --vfr-guard defaults to sampled, so the suspected-but-constant source copies and a
+        dropped-frame source re-encodes on the measured timing."""
+        data = cut_json(self.fp, "--start", "0", "--duration", "2", "--dry-run", "-o", DIR / "vfr_fp_default_plan.mp4")
+        self.assertEqual((data["vfr_check"]["measured"], data["vfr_check"]["guard"]), ("sampled_cfr", "sampled"))
+        self.assertEqual(data["reencode_reason"], [])
+        data = cut_json(self.drop, "--start", "0", "--duration", "2", "--dry-run", "-o", DIR / "never_vfr_default.mp4")
+        self.assertEqual((data["vfr_check"]["measured"], data["vfr_check"]["guard"], data["reencode_reason"]),
+                         ("vfr", "sampled", ["vfr"]))
+
+    def test_a_short_constant_clip_copies_under_average(self):
         """2.5.1 copied it; the sampled guard re-encodes it (11 intervals, 20 needed to judge)."""
         self.assertFalse(probe(str(self.short))["video"]["variable_frame_rate_suspected"])
-        data = cut_json(self.short, "--start", "0", "--duration", "0.3", "-o", DIR / "vfr_short_default.mp4")
+        data = cut_json(self.short, "--start", "0", "--duration", "0.3", "--vfr-guard", "average", "-o", DIR / "vfr_short_default.mp4")
         self.assertEqual((data["mode"], data["reencode_reason"], data["precision"]), ("copy", [], "packet"))
         self.assertNotIn("vfr_check", data, "the average check passed it, so nothing is sampled")
 
-    def test_a_suspected_but_constant_source_reencodes_by_default_and_says_sampled_would_copy(self):
-        """2.5.1 re-encoded it, and still does; the sample shows the timing is constant, and the
-        note names the guard that would have copied it."""
+    def test_a_suspected_but_constant_source_reencodes_under_average_and_says_sampled_would_copy(self):
+        """2.5.1 re-encoded it, and --vfr-guard average still does; the sample shows the timing is
+        constant, and the note names the guard that would have copied it."""
         out = DIR / "vfr_fp_default.mp4"
-        proc = script("cut.py", self.fp, "--start", "0", "--duration", "2", "-o", out, "--json")
+        proc = script("cut.py", self.fp, "--start", "0", "--duration", "2", "--vfr-guard", "average", "-o", out, "--json")
         self.assertIn("variable-frame-rate", proc.stderr)
         data = json.loads(proc.stdout)
         self.assertEqual((data["mode"], data["reencode_reason"], data["precision"]), ("accurate", ["vfr"], "frame"))
         self.assertEqual((data["vfr_check"]["measured"], data["vfr_check"]["guard"]), ("sampled_cfr", "average"))
         self.assertTrue(any("--vfr-guard sampled" in n for n in data["notes"]), data["notes"])
 
-    def test_a_dropped_frame_source_reencodes_by_default_without_the_note(self):
-        data = cut_json(self.drop, "--start", "0", "--duration", "2", "--dry-run", "-o", DIR / "never_vfr_default.mp4")
+    def test_a_dropped_frame_source_reencodes_under_average_without_the_note(self):
+        data = cut_json(self.drop, "--start", "0", "--duration", "2", "--dry-run", "--vfr-guard", "average",
+                        "-o", DIR / "never_vfr_average.mp4")
         self.assertEqual(data["reencode_reason"], ["vfr"])
         self.assertEqual((data["vfr_check"]["measured"], data["vfr_check"]["guard"]), ("vfr", "average"))
         self.assertFalse(any("--vfr-guard" in n for n in data["notes"]), data["notes"])
@@ -2019,6 +2479,426 @@ class VfrGuardTests(unittest.TestCase):
         proc = script("cut.py", self.drop, "--vfr-copy", "--dry-run", "-o", DIR / "never_vfr_copy.mp4", expect_fail=True)
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("--vfr-copy", proc.stderr)
+
+class ProbedStreamTests(unittest.TestCase):
+    """A258 and its siblings: a tool that measured v:0 / a:0 (keyframes, start skew, the crop
+    rectangle against the frame size) let FFmpeg's default selection choose what it wrote, which
+    is the largest picture and the track with the most channels."""
+
+    @classmethod
+    def setUpClass(cls):
+        DIR.mkdir(parents=True, exist_ok=True)
+        cls.multi = make_multistream(DIR / "multi_streams.mkv")
+        cls.multi_subs = make_multistream(DIR / "multi_streams_subs.mkv", subtitle=True)
+
+    def assertProbedStreams(self, out):
+        m = probe(str(out))
+        self.assertEqual((m["video"]["width"], m["video"]["height"]), MULTI_PROBED["size"])
+        self.assertEqual(m["stream_counts"], {"video": 1, "audio": 1})
+        self.assertEqual(written_track(out), "a:0")
+
+    def test_a_cut_writes_the_picture_and_sound_it_probed(self):
+        # Matroska in, MP4 out: a Matroska output's copy of this x264 source lands past the
+        # tolerance and re-encodes, and the stream copy is the path under test first
+        for name, extra, copied in (("copy", [], True), ("accurate", ["--accurate"], False),
+                                    ("segments", ["--segments", "0-1,2-3"], None),
+                                    ("segments_accurate", ["--segments", "0-1,2-3", "--accurate"], False)):
+            with self.subTest(name):
+                out = DIR / f"multi_cut_{name}.mp4"
+                span = [] if "--segments" in extra else ["--start", "1", "--end", "3"]
+                d = cut_json(str(self.multi), *span, *extra, "-o", str(out), "--overwrite")
+                self.assertEqual(d["status"], "completed")
+                if copied is not None:
+                    self.assertEqual(d["reencoded"], not copied, d.get("reencode_reason"))
+                self.assertProbedStreams(out)
+        out = DIR / "multi_cut.wav"
+        cut_json(str(self.multi), "--start", "1", "--end", "3", "-o", str(out), "--overwrite")
+        self.assertEqual(written_track(out), "a:0")
+
+    def test_a_copy_of_several_streams_keeps_the_subtitle_track_the_container_holds(self):
+        """With explicit maps the default selection's subtitle stream goes too, so a copy of a
+        source with several tracks maps the first one where the container takes it as it is
+        (mov_text into MP4) and reports it dropped where it does not (SubRip into MP4)."""
+        mp4 = DIR / "multi_streams_subs.mp4"
+        sh("ffmpeg", "-y", "-v", "error", "-i", self.multi_subs, "-map", "0", "-c", "copy", "-c:s", "mov_text", mp4)
+        for src, holds in ((mp4, True), (self.multi_subs, False)):
+            with self.subTest(source=src.suffix):
+                out = DIR / f"multi_cut_subs{src.suffix}.mp4"
+                d = cut_json(str(src), "--start", "1", "--end", "3", "-o", str(out), "--overwrite")
+                self.assertFalse(d["reencoded"], d.get("reencode_reason"))
+                self.assertProbedStreams(out)
+                self.assertEqual(probe(str(out))["subtitle_streams"], int(holds))
+                self.assertEqual(d["dropped_non_av_streams"], not holds)
+
+    def test_crop_keeps_the_subtitle_of_a_one_picture_one_sound_file(self):
+        """Explicit -map turns ffmpeg's default selection off, subtitles included: crop of an MKV
+        with one picture, one sound and a text subtitle dropped the subtitle (#484 review). With
+        one of each the default selection is kept, as before."""
+        srt = DIR / "one_each.srt"
+        srt.write_text("1\n00:00:00,000 --> 00:00:01,000\nhello\n", encoding="utf-8")
+        src = DIR / "one_each.mkv"
+        sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=25:d=2",
+           "-f", "lavfi", "-i", "sine=d=2", "-i", srt, "-map", "0", "-map", "1", "-map", "2",
+           "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-c:s", "srt", src)
+        out = DIR / "one_each_crop.mkv"
+        script("crop.py", src, "--x", "0", "--y", "0", "--width", "80", "--height", "60", "-o", out, "--overwrite")
+        self.assertEqual(probe(str(out))["subtitle_streams"], 1)
+
+    def test_crop_of_several_tracks_carries_the_subtitle_in_the_output_format(self):
+        """With several audio tracks the streams are mapped explicitly, the subtitle with them:
+        into MP4 it must be converted (mov_text), since FFmpeg 6.1 has no default MP4 subtitle
+        encoder ("Encoder not found" before the -c:s, #484 review)."""
+        srt = DIR / "several.srt"
+        srt.write_text("1\n00:00:00,000 --> 00:00:01,000\nhello\n", encoding="utf-8")
+        src = DIR / "several.mkv"
+        sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=25:d=2",
+           "-f", "lavfi", "-i", "sine=d=2", "-f", "lavfi", "-i", "sine=d=2:f=880", "-i", srt,
+           "-map", "0", "-map", "1", "-map", "2", "-map", "3",
+           "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-c:s", "srt", src)
+        for ext, codec in ((".mp4", "mov_text"), (".mkv", "subrip")):
+            with self.subTest(ext=ext):
+                out = DIR / f"several_crop{ext}"
+                script("crop.py", src, "--x", "0", "--y", "0", "--width", "80", "--height", "60", "-o", out, "--overwrite")
+                codecs = sh("ffprobe", "-v", "error", "-select_streams", "s", "-show_entries", "stream=codec_name",
+                            "-of", "csv=p=0", out).stdout.split()
+                self.assertEqual(codecs, [codec])
+
+    def test_a_picture_edit_that_keeps_the_timeline_keeps_the_subtitle_track(self):
+        """#520: a re-encode of the picture that moves no frame kept or dropped the source's
+        subtitle track depending on the tool. fit.py and color.py kept an MP4's mov_text track;
+        crop.py and stabilize.py left it to the default stream selection, which in FFmpeg 6.1 has
+        no MP4 subtitle encoder, and dropped it (a note said so). Every such tool now keeps it
+        through run_keeping_subtitles(), converted where the container takes text in another
+        format (SubRip in Matroska), and reports dropped_non_av_streams: false."""
+        srt = DIR / "keep_sub.srt"
+        srt.write_text("1\n00:00:00,500 --> 00:00:01,500\nhello\n", encoding="utf-8")
+        src = DIR / "keep_sub.mp4"
+        sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=25:d=2",
+           "-f", "lavfi", "-i", "sine=d=2", "-i", srt, "-map", "0", "-map", "1", "-map", "2",
+           "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-c:s", "mov_text", src)
+        self.assertEqual([s.get("codec") for s in probe(str(src))["subtitle_stream_details"]], ["mov_text"], "fixture")
+        tools = [("crop", ["--x", "0", "--y", "0", "--width", "80", "--height", "60"]),
+                 ("fit", ["--aspect", "1:1", "--fit", "crop"]), ("color", ["--correct"]), ("denoise", [])]
+        if "vidstabdetect" in sh("ffmpeg", "-hide_banner", "-filters").stdout:
+            tools.append(("stabilize", []))
+        for name, args in tools:
+            for ext, codec in ((".mp4", "mov_text"), (".mkv", "subrip")):
+                with self.subTest(tool=name, ext=ext):
+                    out = DIR / f"keep_sub_{name}{ext}"
+                    doc = json.loads(script(f"{name}.py", src, *args, "--fast", "-o", out, "--overwrite", "--json").stdout)
+                    self.assertIs(doc["dropped_non_av_streams"], False)
+                    self.assertNotIn("subtitles", (doc.get("source_carry") or {}).get("dropped") or [])
+                    codecs = sh("ffprobe", "-v", "error", "-select_streams", "s", "-show_entries", "stream=codec_name",
+                                "-of", "csv=p=0", out).stdout.split()
+                    self.assertEqual(codecs, [codec])
+
+    def test_a_refused_data_stream_does_not_cost_the_subtitles_beside_it(self):
+        """#539: run_keeping_subtitles() retried without every subtitle and data stream when any of
+        them failed the first attempt, so a source with a text track and a data stream the
+        container refuses lost the track too: an MP4 with a mov_text track and a start timecode
+        (tmcd) written to Matroska, which takes no data stream, and on FFmpeg 6.1.1 to MP4 as well
+        (a copied tmcd track is refused there). The helper now drops the data stream alone first,
+        as export.py's ladder does, in every tool that uses it (crop, color, denoise and loudness
+        here)."""
+        srt = DIR / "sub_tc.srt"
+        srt.write_text("1\n00:00:00,500 --> 00:00:01,500\nkept cue\n", encoding="utf-8")
+        src = DIR / "sub_tc.mp4"
+        sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=25:d=2",
+           "-f", "lavfi", "-i", "sine=d=2", "-i", srt, "-map", "0", "-map", "1", "-map", "2",
+           "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-c:s", "mov_text",
+           "-timecode", "01:00:00:00", src)
+        kinds = sh("ffprobe", "-v", "error", "-show_entries", "stream=codec_type", "-of", "csv=p=0", src).stdout.split()
+        # how many data tracks the muxer writes beside the timecode depends on the FFmpeg version
+        # (two on 9.0.2): the test needs one text track and a data stream, not a count
+        self.assertEqual(kinds.count("subtitle"), 1, "fixture: one text track")
+        self.assertGreaterEqual(kinds.count("data"), 1, "fixture: a timecode (tmcd) data track")
+        tools = [("crop", ["--x", "0", "--y", "0", "--width", "80", "--height", "60"]), ("color", ["--correct"]),
+                 ("denoise", []), ("loudness", [])]
+        for name, args in tools:
+            for ext, codec in ((".mp4", "mov_text"), (".mkv", "subrip")):
+                with self.subTest(tool=name, ext=ext):
+                    out = DIR / f"sub_tc_{name}{ext}"
+                    fast = [] if name == "loudness" else ["--fast"]
+                    doc = json.loads(script(f"{name}.py", src, *args, *fast, "-o", out, "--overwrite", "--json").stdout)
+                    codecs = sh("ffprobe", "-v", "error", "-select_streams", "s", "-show_entries", "stream=codec_name",
+                                "-of", "csv=p=0", out).stdout.split()
+                    self.assertEqual(codecs, [codec], doc.get("diagnostics"))
+                    text = sh("ffmpeg", "-v", "error", "-i", out, "-map", "0:s:0", "-f", "srt", "-").stdout
+                    self.assertIn("kept cue", text)
+                    self.assertNotIn("subtitles", (doc.get("source_carry") or {}).get("dropped") or [])
+                    written = sh("ffprobe", "-v", "error", "-select_streams", "d", "-show_entries", "stream=index",
+                                 "-of", "csv=p=0", out).stdout.split()
+                    # what the result says is what the file holds: no data stream is in a Matroska
+                    # file, and an MP4 holds the source's (copied, or the muxer's own timecode track)
+                    # or fewer, which is then said
+                    self.assertEqual(doc["dropped_non_av_streams"], len(written) < kinds.count("data"),
+                                     doc.get("diagnostics"))
+                    if ext == ".mkv":
+                        self.assertEqual(written, [])
+                    for fb in [f for f in (doc.get("diagnostics") or {}).get("fallbacks") or []
+                               if f["code"] == "non_av_streams_dropped"]:
+                        self.assertEqual(fb["dropped"], ["data"], "only the data stream is retried away")
+
+    def test_crop_and_stabilize_write_the_picture_they_measured(self):
+        out = DIR / "multi_crop.mp4"
+        script("crop.py", self.multi, "--x", "0", "--y", "0", "--width", "80", "--height", "60", "-o", out, "--overwrite")
+        self.assertEqual(written_track(out), "a:0")
+        # the probed picture is testsrc2, not the red one: its first frame is not uniformly red
+        # (read through -i: a path inside movie= needs filtergraph escaping, a drive colon on Windows)
+        yuv = subprocess.run(["ffmpeg", "-v", "error", "-i", str(out), "-frames:v", "1", "-vf",
+                              "scale=1:1:flags=area,format=yuv444p", "-f", "rawvideo", "-"],
+                             stdout=subprocess.PIPE, check=True).stdout
+        self.assertLess(yuv[2], 200, "the frame's average V is the red picture's")
+        if "vidstabdetect" in sh("ffmpeg", "-hide_banner", "-filters").stdout:
+            out = DIR / "multi_stab.mp4"
+            script("stabilize.py", self.multi, "-o", out, "--overwrite")
+            self.assertProbedStreams(out)
+
+
+
+class DroppedAudioTrackTests(unittest.TestCase):
+    """#397: cut writes one audio track, on a stream copy as on a re-encode; a source with more
+    says how many did not come along instead of passing as if nothing was lost."""
+
+    @classmethod
+    def setUpClass(cls):
+        DIR.mkdir(parents=True, exist_ok=True)
+        cls.two = DIR / "two_audio.mov"
+        if not cls.two.exists():
+            sh("ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", f"testsrc2=s={W}x{H}:r={FPS}:d=6",
+               "-f", "lavfi", "-i", "sine=f=440:d=6", "-f", "lavfi", "-i", "sine=f=880:d=6",
+               "-map", "0", "-map", "1", "-map", "2", "-c:v", "libx264", "-g", str(FPS), "-c:a", "aac", cls.two)
+
+    def test_a_stream_copy_and_a_re_encode_both_report_the_track_left_out(self):
+        for extra in ([], ["--accurate"]):
+            with self.subTest(extra=extra):
+                out = DIR / ("two_part%s.mov" % ("_acc" if extra else ""))
+                d = cut_json(str(self.two), "--start", "1", "--end", "4", *extra, "-o", str(out), "--overwrite")
+                self.assertEqual(d["status"], "completed")
+                self.assertEqual(d["reencoded"], bool(extra), d.get("mode"))
+                self.assertEqual(d["dropped_audio_streams"], 1)
+                self.assertIn("audio_tracks_dropped", [w["code"] for w in d["diagnostics"]["warnings"]])
+                self.assertTrue(any("2 audio tracks" in n for n in d["notes"]), d["notes"])
+                self.assertEqual(len(probe(str(out))["audio_streams"]), 1)
+
+    def test_every_writing_tool_reports_the_tracks_it_left_out(self):
+        """The one-track rule is every tool's, so the report is emit()'s, not only cut.py's."""
+        d = json.loads(script("fit.py", str(self.two), "--height", "18", "-o", str(DIR / "two_fit.mov"),
+                              "--overwrite", "--json").stdout)
+        self.assertEqual([w["code"] for w in d["diagnostics"]["warnings"]].count("audio_tracks_dropped"), 1)
+        self.assertTrue(any("2 audio tracks" in n for n in d["notes"]), d["notes"])
+        # told to drop the sound: nothing was left out by surprise
+        d = json.loads(script("proxy.py", str(self.two), "--no-audio", "-o", str(DIR / "two_proxy.mp4"),
+                              "--overwrite", "--json").stdout)
+        self.assertNotIn("audio_tracks_dropped", [w["code"] for w in (d.get("diagnostics") or {}).get("warnings", [])])
+
+    def test_a_tool_that_picks_among_sources_with_sound_reports_nothing(self):
+        """CodeRabbit on #405: grid.py takes the sound of --audio-from only, so the first input's
+        track count says nothing about what this output left out."""
+        one = DIR / "one_audio_grid.mp4"
+        sh("ffmpeg", "-y", "-v", "error", "-i", str(self.two), "-map", "0:v", "-map", "0:a:0", "-c", "copy", one)
+        d = json.loads(script("grid.py", str(self.two), str(one), "--cols", "2", "--rows", "1", "--label", "none",
+                              "--audio-from", "1", "-o", str(DIR / "two_grid.mp4"), "--overwrite", "--json").stdout)
+        self.assertNotIn("audio_tracks_dropped", [w["code"] for w in (d.get("diagnostics") or {}).get("warnings", [])])
+
+    def test_a_single_track_source_reports_nothing(self):
+        src = DIR / "one_audio.mp4"
+        sh("ffmpeg", "-y", "-v", "error", "-i", str(self.two), "-map", "0:v", "-map", "0:a:0", "-c", "copy", src)
+        d = cut_json(str(src), "--start", "1", "--end", "4", "-o", str(DIR / "one_part.mp4"), "--overwrite")
+        self.assertEqual(d["dropped_audio_streams"], 0)
+        self.assertNotIn("audio_tracks_dropped", [w["code"] for w in (d.get("diagnostics") or {}).get("warnings", [])])
+
+
+class DryRunOutputTests(unittest.TestCase):
+    """#403: a dry run wrote nothing, so what is at the output path is not its result. With a file
+    already there (--overwrite), probe(role="output") read that file, and cut.py reported its
+    length as `output_duration` (0.0 without one; the contract says null)."""
+
+    @classmethod
+    def setUpClass(cls):
+        DIR.mkdir(parents=True, exist_ok=True)
+        cls.src = DIR / "dry_out_src.mp4"
+        if not cls.src.exists():
+            sh("ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", f"testsrc2=s={W}x{H}:r={FPS}:d=6", "-f", "lavfi", "-i", "sine=f=440:d=6",
+               "-c:v", "libx264", "-g", str(FPS), "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", cls.src)
+
+    def test_a_dry_run_does_not_report_the_file_already_at_the_output_path(self):
+        for label, existing in (("no file there", False), ("an earlier run's file there", True)):
+            with self.subTest(case=label):
+                out = DIR / f"dry_out_{int(existing)}.mp4"
+                out.unlink(missing_ok=True)
+                if existing:
+                    shutil.copy(self.src, out)  # 6 s, where the plan below is 2 s
+                before = out.read_bytes() if existing else None
+                d = json.loads(script("cut.py", self.src, "--start", "1", "--end", "3", "-o", out, "--overwrite", "--dry-run", "--json").stdout)
+                self.assertTrue(d["dry_run"])
+                self.assertIsNone(d["output_duration"])
+                self.assertIsNone(d["duration_delta_seconds"])
+                self.assertEqual(d["expected_duration"], 2.0)
+                self.assertEqual(out.read_bytes() if existing else None, before, "a dry run writes nothing")
+
+    def test_a_planned_copy_says_a_real_run_may_re_encode_it(self):
+        """#510: the dry run planned `mode: copy` for a cut the real run re-encodes because its copy
+        lands past --tolerance; the dry run reads no packets for one segment, so it cannot place the
+        copy. The plan now names what a real run may still re-encode it for, and a real run's
+        reason is one of those; a plan that already re-encodes names nothing."""
+        src = DIR / "dry_gop_src.mp4"
+        if not src.exists():  # one keyframe every 10 s: a copy from 4 s starts at 0
+            sh("ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", f"testsrc2=s={W}x{H}:r={FPS}:d=12", "-f", "lavfi", "-i",
+               "sine=f=440:d=12", "-c:v", "libx264", "-g", "300", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", src)
+        out = DIR / "dry_gop.mkv"
+        cases = (  # extra flags, the plan's mode, what it may still become, tolerance named
+            ([], "copy", True),
+            (["--tolerance", "-1"], "copy", False),
+            (["--accurate"], "accurate", False),
+        )
+        for extra, mode, tolerance in cases:
+            with self.subTest(flags=extra):
+                out.unlink(missing_ok=True)
+                plan = json.loads(script("cut.py", src, "--start", "4", "--end", "8", "-o", out, *extra, "--dry-run", "--json").stdout)
+                self.assertEqual(plan["mode"], mode)
+                possible = plan["possible_reencode_reason"]
+                self.assertEqual("tolerance" in possible, tolerance, possible)
+                self.assertEqual(bool(possible), mode == "copy", possible)
+                said = [n for n in plan["notes"] if n.startswith("planned as a stream copy")]
+                self.assertEqual(len(said), int(mode == "copy"), plan["notes"])
+                if tolerance:
+                    self.assertIn("--tolerance", said[0])
+                real = json.loads(script("cut.py", src, "--start", "4", "--end", "8", "-o", out, *extra, "--json").stdout)
+                self.assertEqual(real["possible_reencode_reason"], [])
+                if mode == "copy":
+                    # what the real run did is either the planned copy or one of the named reasons
+                    self.assertTrue(set(real["reencode_reason"]) <= set(possible), (real["reencode_reason"], possible))
+                if tolerance:
+                    self.assertEqual((real["mode"], real["reencode_reason"]), ("hybrid", ["tolerance"]))
+        out.unlink(missing_ok=True)
+        # review of #537: an audio-only copy is judged by its written length too, and its plan left
+        # tolerance out (it returned before the dry run's note of what is still unjudged)
+        m4a = DIR / "dry_gop.m4a"
+        for dry in (True, False):
+            m4a.unlink(missing_ok=True)
+            doc = json.loads(script("cut.py", src, "--start", "4", "--end", "8", "--tolerance", "0", "-o", m4a, "--json",
+                                    *(["--dry-run"] if dry else [])).stdout)
+            if dry:
+                self.assertEqual(doc["mode"], "copy")
+                self.assertIn("tolerance", doc["possible_reencode_reason"])
+            else:
+                self.assertEqual((doc["mode"], doc["reencode_reason"]), ("hybrid", ["tolerance"]))
+        m4a.unlink(missing_ok=True)
+
+    def test_probe_of_an_output_under_dry_run_is_the_stub_whether_or_not_a_file_is_there(self):
+        import _common
+        from _common import STATE
+        self.assertFalse(STATE.dry_run)
+        real = _common.probe(str(self.src), role="output")
+        self.assertGreater(real["duration"], 5)
+        STATE.dry_run = True
+        try:
+            planned = _common.probe(str(self.src), role="output")
+            self.assertEqual((planned.get("dry_run"), planned["duration"], planned["video"]["width"]), (True, 0.0, 0))
+            # an input is still read under --dry-run: a plan measures what it is given
+            self.assertGreater(_common.probe(str(self.src))["duration"], 5)
+        finally:
+            STATE.dry_run = False
+
+
+class CopySpanTests(unittest.TestCase):
+    """#620: a stream copy is verified against the span its source's keyframes allow, not against a
+    tolerance, and the result says where it landed. GOP 12 at 25 fps puts keyframes every 0.48 s
+    (0.96, 1.44, ...), so a start of 1.4 snaps to 0.96 and a start of 1.0 to 0.96 too."""
+
+    @classmethod
+    def setUpClass(cls):
+        DIR.mkdir(parents=True, exist_ok=True)
+        cls.src = DIR / "span_gop12_25.mp4"
+        if not cls.src.exists():
+            sh("ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x240:r=25:d=10",
+               "-f", "lavfi", "-i", "sine=f=440:d=10", "-c:v", "libx264", "-g", "12", "-keyint_min", "12",
+               "-sc_threshold", "0", "-bf", "0", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", cls.src)
+
+    @staticmethod
+    def step(doc):
+        return next(s for s in doc["verification"] if s["step"] == "copy_span")
+
+    def test_a_copy_reports_where_it_landed_and_is_verified_against_that_span(self):
+        out = DIR / "span_single.mp4"
+        doc = cut_json(self.src, "--start", "1.4", "--end", "5.3", "--no-edit-list", "-o", out, "--overwrite")
+        self.assertEqual((doc["mode"], doc["requested_start"], doc["requested_end"]), ("copy", 1.4, 5.3))
+        (lo, hi), = doc["snapped_segments"]
+        self.assertAlmostEqual(lo, 0.96, places=3)  # the keyframe before 1.4
+        self.assertAlmostEqual(hi, 5.3, places=3)
+        step = self.step(doc)
+        self.assertEqual((step["ok"], step["provenance"]), (True, "input_premeasurement"))
+        self.assertAlmostEqual(step["expected"], hi - lo, places=3)
+        self.assertTrue(doc["verified"])
+        # against the written file: its frames span the snapped window, a frame's step to spare
+        pts = sorted(frame_pts(out))
+        self.assertLessEqual(abs((pts[-1] + 0.04 - pts[0]) - (hi - lo)), 0.04 + 1e-6)
+        # 0.44 s from the request: more than COPY_DRIFT_WARN, so --accurate is suggested
+        warned = [w for w in doc["diagnostics"]["warnings"] if w["code"] == "copy_drift_large"]
+        self.assertEqual(len(warned), 1, doc.get("diagnostics"))
+        self.assertAlmostEqual(warned[0]["seconds"], 0.44, places=2)
+        self.assertIn("--accurate", warned[0]["message"])
+
+    def test_a_copy_that_lands_where_asked_says_so_and_does_not_warn(self):
+        doc = cut_json(self.src, "--start", "1.0", "--end", "4.0", "-o", DIR / "span_edit_list.mp4", "--overwrite")
+        self.assertTrue(doc["edit_list"])
+        self.assertEqual(doc["snapped_segments"], [[1.0, 4.0]])
+        self.assertTrue(doc["verified"])
+        self.assertNotIn("copy_drift_large", [w["code"] for w in (doc.get("diagnostics") or {}).get("warnings", [])])
+
+    def test_a_segments_copy_is_judged_by_its_snapped_parts_not_by_the_tolerance(self):
+        out = DIR / "span_segments.mp4"
+        doc = cut_json(self.src, "--segments", "1.0-4.0,6.0-8.0", "-o", out, "--overwrite")
+        self.assertEqual(doc["mode"], "copy")
+        self.assertEqual([[round(i, 2), round(o, 2)] for i, o in doc["snapped_segments"]], [[0.96, 4.0], [5.76, 8.0]])
+        step = self.step(doc)
+        # the older step still bounds the total against the request (--tolerance, user_specified)
+        total = next(s for s in doc["verification"] if s["step"] == "cut_total_duration")
+        self.assertEqual((total["ok"], total["provenance"], total["expected"]), (True, "user_specified", 5.0))
+        # 3.04 + 2.24 s of picture: the parts' keyframe spans, not the 5.0 s asked for
+        self.assertAlmostEqual(step["expected"], 5.28, places=3)
+        self.assertEqual((step["ok"], step["provenance"]), (True, "input_premeasurement"))
+        self.assertLess(step["tolerance"], 0.2, "derived from the frame time, not --tolerance's 0.5")
+        self.assertEqual(len(frame_pts(out)), 132)  # the frames the keyframes allow
+
+    def test_a_written_file_that_misses_the_snapped_span_is_not_verified(self):
+        """The copy is cut for half the length its keyframes allow (the copy command's -t halved
+        under --tolerance -1, which keeps what lands): the file is valid, but not the one planned."""
+        mock_short = (
+            "import sys\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "import cut\n"
+            "real = cut.run\n"
+            "def run(cmd, *a, **k):\n"
+            "    cmd = [str(c) for c in cmd]\n"
+            "    if '-t' in cmd and '-c' in cmd and cmd[cmd.index('-c') + 1] == 'copy':\n"
+            "        i = cmd.index('-t')\n"
+            "        cmd[i + 1] = '%.6f' % (float(cmd[i + 1]) / 2)\n"
+            "    return real(cmd, *a, **k)\n"
+            "cut.run = run\n"
+            "sys.argv = ['cut.py'] + sys.argv[2:]\n"
+            "sys.exit(cut.main())\n")
+        out = DIR / "span_short.mp4"
+        proc = sh(sys.executable, "-c", mock_short, SCRIPTS, self.src, "--start", "1.0", "--end", "5.0",
+                  "--tolerance", "-1", "-o", out, "--overwrite", "--json")
+        doc = json.loads(proc.stdout)
+        self.assertEqual((doc["mode"], doc["status"]), ("copy", "completed"))
+        step = self.step(doc)
+        self.assertFalse(step["ok"])
+        self.assertAlmostEqual(step["expected"], 4.0, places=3)
+        self.assertLess(step["measured"], 2.2)
+        self.assertEqual(step["attribution"], "unresolved")
+        self.assertFalse(doc["verified"])
+        self.assertTrue(any("--accurate" in n for n in doc["notes"]))
+        # the file on disk is what the step measured
+        self.assertLess(probe(str(out))["video"]["duration"], 2.2)
+
+    def test_an_accurate_cut_has_no_snap_to_report(self):
+        doc = cut_json(self.src, "--start", "1.4", "--end", "5.3", "--accurate", "-o", DIR / "span_accurate.mp4", "--overwrite")
+        self.assertIsNone(doc["snapped_segments"])
+        self.assertNotIn("copy_span", [s["step"] for s in doc["verification"]])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

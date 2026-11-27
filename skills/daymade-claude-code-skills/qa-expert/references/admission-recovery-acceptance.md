@@ -29,6 +29,57 @@ can invalidate it in between; exercise that interval under the existing lock,
 transaction or equivalent authority boundary. Report missing protection or an
 unavailable barrier as a specific gap rather than asserting race safety.
 
+## Reservations, expiry and command replay
+
+Select this recipe for upload quotas, leases or other capacity reservations.
+Bind each reservation to its operation, account/resource, original backend and
+counter generation under the existing contract. Observe actual admission and
+release effects using the supported backend, alongside its outage fallback.
+
+- Reserve two legitimate slots, then release one reservation twice, including
+  concurrent release calls. Only its own capacity becomes available.
+- Expire the original counter, create replacement-window usage, then deliver
+  the old release. The replacement usage remains intact, and releasing an
+  expired missing counter creates no negative or persistent counter.
+- Capture the actual admission and release commands and redeliver each with
+  the same arguments. When the client can resend unacknowledged commands, each
+  operation's promised effect still occurs once. Two concurrent calls with
+  distinct identities remain two legitimate operations within the limit.
+- At the exact reset boundary, verify admission and reported retry time against
+  the backend's actual expiry. Preserve supported historical counter formats.
+- Consume capacity during an outage, restore the backend, and exercise new
+  admission, backend rejection and failed-upload release. Active fallback usage
+  remains enforced under the declared policy. Duplicate history recorded during
+  the outage still reaches its intended consumer after recovery.
+
+Preserve supported differences between local and distributed enforcement.
+Record an unresolved transport outcome separately from confirmed release.
+For a regression intended to outlive an audit, keep the meaningful replay in
+the repository's existing test entry, with explicit disposable endpoints and
+scoped cleanup. Retire scratch payloads after their evidence has a durable owner.
+
+## Retained sessions and cached permissions
+
+When login restoration, permissions or upgrades are affected, the QA executor
+tests fresh login and an existing signed-in session separately. Freeze the
+installed artifact, account/tenant binding and authority's permission contract.
+Use an owned disposable fixture to preserve or change the local cache; do not
+alter a real user's role, credentials or data merely to manufacture a case.
+
+| Case | Arrange and act | Assert and healthy control |
+|---|---|---|
+| **Grant after login** | Keep a signed-in session with an earlier denial cached, while the fixture authority now grants the affected permission. Exercise restoration and upgrade without logout or clearing data. | The required refresh reaches the authority and the real consuming page/action becomes usable without a stale denial. Compare with fresh login for the same identity; an API probe with a different session does not establish this path. |
+| **Revoke after login** | Keep an earlier grant cached after the fixture authority revokes it. Re-enter the affected surface using the retained session. | Stale UI state cannot authorize the revoked effect. Check the consumer's denied state and actual server rejection, alongside a still-authorized account that can complete its permitted action. |
+| **Identity changes in flight** | Hold an old permission response, then log out or change the account/tenant/environment before releasing it. Separately reverse two refresh responses for the same binding. | The old binding and superseded refresh cannot overwrite the current user's state or reopen access. The latest valid response still updates its own consumer. |
+| **Unknown refresh result** | Return missing, null, malformed or failed permission data through the real refresh consumer. | Preserve the contract's explicit unresolved/error state; do not manufacture a grant or interpret missing evidence as a confirmed empty permission set. A valid response still recovers normally. |
+
+Verify runtime enforcement independently of declarations: a permission annotation,
+menu entry or hidden button does not prove a server interceptor ran. Use the
+actual controller/security configuration with a denied fixture and an allowed
+control. Keep potentially effective writes isolated; client-cache tests do not
+replace server authorization tests. Record permission outcomes and binding
+identifiers without saving tokens, credentials or full user payloads.
+
 ## Observe the consuming surface
 
 Exercise each changed actual consumer and relevant tool/mode variant. Include

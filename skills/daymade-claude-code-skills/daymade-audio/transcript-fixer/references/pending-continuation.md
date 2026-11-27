@@ -6,6 +6,11 @@ unreviewed text was added, return to the native route for the uncovered content.
 Read the file's provenance and exact-file queue; a global pending count or an old
 completion message cannot establish coverage.
 
+Before selecting more audio evidence or retrying a verdict, inspect
+[pending execution state](review_queue_dashboard.md#pending-execution-state)
+and follow the recorded blocker's recovery route. A failed write alone does not
+establish that the wording still lacks evidence.
+
 ## Pending audio evidence
 
 Reuse the completed local ladder and independent review when their input and
@@ -15,6 +20,10 @@ for clock mapping, two-window evidence and the bounded re-cut rule.
 Inspect target-neighbour coverage before comparing recognizer readings.
 An absent target in an off-target window is no evidence for or against a spelling.
 Leave conflicting names pending; recognizer agreement never establishes identity.
+For wrong-window, misleading component and evidence-interface cases, use the
+[audio-evidence replays](evidence-replay-cases.md). A verified city-name replay
+uses [its source-bound queue record](review_queue_dashboard.md#a-place-name-heard-again-in-the-same-recording);
+it does not authorize generic name classification or a bypass after refusal.
 
 ## An explicit human verdict has arrived
 
@@ -43,6 +52,10 @@ Leave conflicting names pending; recognizer agreement never establishes identity
    contract. For an already delivered transcript, update its existing revision
    record through the ingest owner; old pushed bytes do not prove this correction
    was delivered.
+
+The verdict covers only the exact rows and occurrences identified above. Do not
+sweep other files or the historical backlog without a separate request; finish
+this file's required publication and readback, then stop.
 
 Report remaining pending rows and audio coverage separately. Zero pending rows
 closes this file's queue; it does not prove the whole audio was listened to.

@@ -82,6 +82,8 @@ gh workflow run workflow-name \
   -f config='{"env":"production","debug":false}'
 ```
 
+`gh workflow run` returns asynchronously before the new run ID is immediately visible via `gh run view` or `gh run watch`. Record the latest existing run ID (`prev_id`) for that workflow before dispatching, wait ~8–10 seconds, then poll `gh run list --workflow=<workflow> --event workflow_dispatch` with a bounded retry loop for a run with `databaseId > prev_id` before attaching `gh run watch`. Never treat an immediate `HTTP 404` on a freshly dispatched run ID as proof the dispatch failed or re-dispatch without listing runs first.
+
 ---
 
 ## Viewing Workflow Runs
@@ -137,14 +139,77 @@ gh run view run-id --json status,conclusion,jobs,createdAt
 ### Real-Time Monitoring
 
 ```bash
-# Watch workflow run in real-time
-gh run watch run-id
+# Watch workflow run in real-time (prefer --interval 15 for multi-minute runs)
+gh run watch run-id --interval 15 --exit-status
 
-# Watch with log output
-gh run watch run-id --exit-status
-
-# Watch interval (check every N seconds)
+# Watch with a shorter interval only for brief (<2 min) runs
 gh run watch run-id --interval 10
+```
+
+Prefer `--interval 15` (or higher) when watching multi-minute runs or chaining several watches in one session: `gh run watch` defaults to a 3-second poll interval, which can exhaust the GitHub REST hourly rate limit (`HTTP 403`) on long pipelines or concurrent jobs.
+
+When watching a run or PR checks (`gh pr checks NUMBER -R OWNER/REPO --watch`) on a repository that routes jobs to **self-hosted runners**, check runner availability before waiting (or as soon as a job stays `QUEUED` for more than ~2 minutes):
+
+```bash
+gh api -X GET 'repos/OWNER/REPO/actions/runners?per_page=100' --paginate \
+  --jq '.runners[] | {id,name,status,busy,labels:[.labels[].name]}'
+```
+
+If every matching runner is `offline` or `busy` on a long-running job, diagnose the runner/queue instead of polling an empty queue.
+
+**Resilient monitoring for long runs (>5 min) and flaky links:** `gh pr checks --watch` and `gh run watch` can hang silently after a transient proxy/API `EOF` or laptop sleep, exit non-zero on a transient GitHub API error (such as `HTTP 499`) while checks are still running, or report `no checks reported` when invoked immediately after `git push` before runs register. Confirm actual check state against the expected `headSha` before treating a watch exit as a CI failure (and inspect check buckets even after exit `0`, since canceled checks can finish with exit `0` when no check failed or stayed pending). When polling instead of watching, choose the loop that matches your scope and fail explicitly on timeout rather than exiting `0`:
+
+```bash
+# Single known workflow: match exact headSha + completed status, propagate lookup and conclusion failures
+resolved=0
+for attempt in $(seq 1 40); do
+  INFO=$(gh run list -R OWNER/REPO --workflow WORKFLOW_FILE --branch BRANCH --limit 1 \
+    --json databaseId,headSha,status,conclusion \
+    -q '.[0] | "\(.databaseId) \(.headSha) \(.status) \(.conclusion // "-")" ' 2>/dev/null || true)
+  RID=$(awk '{print $1}' <<<"$INFO"); SHA=$(awk '{print $2}' <<<"$INFO"); ST=$(awk '{print $3}' <<<"$INFO"); CONCL=$(awk '{print $4}' <<<"$INFO")
+  if [ "$SHA" = "EXPECTED_40_CHAR_SHA" ] && [ "$ST" = "completed" ]; then
+    gh run view "$RID" -R OWNER/REPO --json jobs -q '.jobs[] | "\(.name): \(.conclusion)"' || exit 1
+    [ "$CONCL" = "success" ] || exit 1
+    resolved=1
+    break
+  fi
+  sleep 45
+done
+[ "$resolved" -eq 1 ] || { echo "UNRESOLVED: timed out waiting for EXPECTED_40_CHAR_SHA" >&2; exit 1; }
+```
+
+For a PR with multiple workflows or required check contexts, do not rely on `gh run list --limit 1` (one completed workflow can hide another still-pending required check) or separate head-then-checks queries (head drift between calls can match the wrong commit). Fetch `headRefOid` and `statusCheckRollup` in one `gh pr view` call, list expected check names in `REQUIRED_JSON` to wait for those names to appear, and fail explicitly on drift, non-passing/canceled conclusions, or timeout. Name-only matching cannot verify the reporting app/source identity or prove branch-protection satisfaction, so treat this loop as a wait monitor and still run `scripts/checked_gh.py --landing-preflight` for authoritative commit-scoped merge readiness:
+
+```bash
+REQUIRED_JSON='["REQUIRED_CHECK_1"]' # expected check names to wait for (name-only; not source-bound); '[]' waits only for already-registered checks
+resolved=0
+for attempt in $(seq 1 40); do
+  PR=$(gh pr view NUMBER -R OWNER/REPO --json headRefOid,statusCheckRollup 2>/dev/null || true)
+  HEAD=$(jq -r '.headRefOid // empty' <<<"$PR" 2>/dev/null || true)
+  if [ -n "$HEAD" ] && [ "$HEAD" != "EXPECTED_40_CHAR_SHA" ]; then
+    echo "DRIFT: PR head moved to $HEAD" >&2; exit 1
+  fi
+  if [ "$HEAD" = "EXPECTED_40_CHAR_SHA" ] && jq -e --argjson req "$REQUIRED_JSON" '
+    (.statusCheckRollup // []) as $r |
+    ($r | length) > 0 and
+    ($req | all(. as $need | $r | any((.name // .context) == $need))) and
+    ($r | all(if .__typename == "StatusContext" then (.state != "PENDING" and .state != "EXPECTED") else (.status == "COMPLETED") end))
+  ' >/dev/null 2>&1 <<<"$PR"; then
+    jq -r '.statusCheckRollup[] | if .__typename == "StatusContext" then "\(.state)\t\(.context)" else "\(.status)/\(.conclusion // "-")\t\(.name)" end' <<<"$PR"
+    jq -e '.statusCheckRollup | all(if .__typename == "StatusContext" then .state == "SUCCESS" else (.conclusion == "SUCCESS" or .conclusion == "SKIPPED" or .conclusion == "NEUTRAL") end)' >/dev/null <<<"$PR" || exit 1
+    resolved=1
+    break
+  fi
+  sleep 45
+done
+[ "$resolved" -eq 1 ] || { echo "UNRESOLVED: timed out waiting for PR checks on EXPECTED_40_CHAR_SHA" >&2; exit 1; }
+```
+
+For multi-job runs where one shard fails early while siblings are still running, `gh run view --log-failed` blocks until the whole run finishes. Read the completed job's log immediately via its job ID:
+
+```bash
+JOB_ID=$(gh run view RUN_ID -R OWNER/REPO --json jobs -q '.jobs[] | select(.name=="JOB_NAME") | .databaseId')
+gh api "repos/OWNER/REPO/actions/jobs/$JOB_ID/logs" | tail -n 100
 ```
 
 ---
@@ -354,6 +419,79 @@ gh workflow run deploy.yml \
 
 ## Monitoring and Debugging
 
+### Resolve missing checks and fork approval
+
+Treat `no checks reported` as an observation, not a passing result or a test
+failure. Read the current PR head, then list the repository's workflow runs for
+that exact head, following pagination:
+
+```bash
+HEAD_SHA=$(gh pr view NUMBER -R OWNER/REPO --json headRefOid --jq .headRefOid) || exit 1
+gh api -X GET "repos/OWNER/REPO/actions/runs?head_sha=$HEAD_SHA&per_page=100" \
+  --paginate --jq '.workflow_runs[] | {id,event,path,head_sha,status,conclusion,run_attempt}'
+```
+
+Classify the observed run before taking action:
+
+| Observation | Next action |
+|---|---|
+| No matching run | Inspect event/path filters and the required workflow. Keep CI unrun or unknown until its actual cause is established. |
+| `action_required` | Inspect the run/UI for a fork-contributor approval requirement. A different approval cause needs its own procedure. |
+| Queued or in progress | Observe the existing run; do not approve or rerun it to create another attempt. |
+| Failed or never started | Inspect jobs, steps and annotations. Distinguish a test failure from installation, budget or runner admission failures. |
+
+#### Pre-merge local CI equivalence for zero-step budget blocks
+
+When hosted checks fail in seconds with `steps: 0` due to an account spending-limit or
+billing block and an authorized maintainer-bypass merge (`--admin`) is permitted by the
+repository policy:
+
+1. **Enumerate every triggered workflow before merging.** Read `.github/workflows/*.yml`
+   at the exact PR head and match all `pull_request` / `push` `paths` filters against the
+   PR's changed files (`git diff --name-only <base>...<head>`). Do not check only the single
+   workflow you remember by name; path-scoped linters (for example, README or manifest
+   pattern checks) are easy to miss when hosted runs never start.
+2. **Run local equivalence before merge, never after.** Execute the exact commands of each
+   matched workflow locally against the exact immutable PR head SHA before calling
+   `gh pr merge`, and post the verified head SHA plus local pass evidence on the PR. Merging
+   first and running local equivalence afterward lets silent lint or contract failures land
+   on `main`.
+3. **Keep evidence layers separate.** Record hosted CI as `not started (budget-blocked, 0 steps)`
+   alongside the exact-head local equivalence pass; never describe a zero-step hosted run as
+   green.
+
+For a fork-contributor approval, bind the base repository, PR, current reviewed
+full head SHA, run ID and workflow path. Read that workflow and its invoked
+scripts and actions at the reviewed revision; inspect token permissions, secrets,
+event context and runner trust, especially self-hosted execution of fork code.
+Use existing task authorization only when it covers this execution and cost.
+Unknown prerequisites remain pending; do not enable repository-wide automatic
+approval or change the trust boundary to clear one run.
+
+Immediately reread the PR head and run's `head_sha`, event and approval state.
+If the head moved or the run is not the reviewed one, reassess before approving.
+Pass the named write through the checked invocation from the Skill entry:
+
+```bash
+uv run python <github-ops-dir>/scripts/checked_gh.py \
+  --expected-login EXPECTED_LOGIN --host HOST -- \
+  api --method POST repos/OWNER/REPO/actions/runs/RUN_ID/approve
+gh api -X GET repos/OWNER/REPO/actions/runs/RUN_ID \
+  --jq '{head_sha,status,conclusion,run_attempt}'
+gh run watch RUN_ID -R OWNER/REPO --exit-status
+gh pr checks NUMBER -R OWNER/REPO --watch
+```
+
+Require independent evidence that the same reviewed head actually started and
+all required checks succeeded; approval acceptance alone is insufficient. If
+approval times out, reread that run before retrying. Recheck the live PR head
+before landing. Keep workflow approval separate from PR review approval, merge
+bypass and environment/deployment approval.
+
+Consult the [fork-run approval API](https://docs.github.com/en/rest/actions/workflow-runs#approve-a-workflow-run-for-a-fork-pull-request)
+and [fork approval guidance](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/approve-runs-from-forks)
+for the current endpoint and execution constraints.
+
 ### Diagnose a prerequisite failure before rerunning
 
 Bind the investigation to the run's exact `head_sha` and the failed job/step.
@@ -389,6 +527,25 @@ required checks. Keep earlier valid evidence only while its inputs remain
 unchanged. Do not replace the failed required job with an unrelated local pass
 or turn one image mismatch into a blanket ban on moving runner labels.
 
+### Preserve failure evidence across workspace cleanup
+
+Before a runner's post-job cleanup can remove command captures, export the failed
+command's stdout/stderr and status through the deployment owner's existing
+private evidence path. Bind the files to the repository, exact revision, run,
+attempt and failed phase, then verify their content identity at the retained
+location. A path, byte count or hash in the job log cannot replace missing bytes.
+Trace every invoking workflow to its actual exporter; a helper writing into an
+artifact-shaped directory does not prove that the workflow preserves it.
+
+Keep console diagnostics bounded and redacted: phase, operation class, exit or
+transport status and duration are usually enough. Do not print private captures,
+credentials or response bodies. Preserve the original command failure separately
+from an export failure. Exercise the real failure → export → workspace-cleanup
+sequence and retrieve the original error afterward; a successful capture before
+cleanup alone does not establish recoverability. Reuse an unchanged completed
+check through [the existing input-matching procedure](ci-demand-and-notifications.md),
+without creating a new run merely to obtain another copy of its evidence.
+
 ### Common Debugging Techniques
 
 ```bash
@@ -410,15 +567,47 @@ gh workflow view workflow-name --yaml
 
 ### Workflow Performance Monitoring
 
+Before adding runners or blaming queue congestion when CI feels slow, break
+observed runs into three durations and bind each job to its actual execution
+pool:
+
+1. **Queue wait** (`job.started_at - job.created_at`) — separates runner
+   saturation from slow execution (a negative value indicates a carried-over
+   job from a partial rerun; exclude it from queue-wait averages).
+2. **Setup, checkout, and post-job cleanup** (`Set up job`, `actions/checkout`,
+   package/system installs, and `Complete job` workspace wipes).
+3. **Workload execution** (serial test loops, single-threaded suites, builds).
+
 ```bash
 # Get average run duration
 gh run list --workflow=ci --limit 50 --json createdAt,updatedAt | \
   jq '[.[] | ((.updatedAt | fromdate) - (.createdAt | fromdate))] | add / length'
 
-# Find longest running jobs
-gh api repos/{owner}/{repo}/actions/runs/{run_id}/jobs | \
-  jq '.jobs | sort_by(.started_at) | reverse | .[0:5]'
+# Break one run down by runner pool, queue wait, total duration, and slowest steps
+gh api -X GET 'repos/OWNER/REPO/actions/runs/RUN_ID/jobs?per_page=100' --paginate \
+  --jq '.jobs[] | {
+    name,
+    runner_name,
+    labels,
+    queue_s: (if .started_at and .created_at then ((.started_at | fromdateiso8601) - (.created_at | fromdateiso8601)) else null end),
+    total_s: (if .completed_at and .started_at then ((.completed_at | fromdateiso8601) - (.started_at | fromdateiso8601)) else null end),
+    top_steps: ([(.steps // [])[] | select(.started_at != null and .completed_at != null) | {
+      name,
+      duration_s: ((.completed_at | fromdateiso8601) - (.started_at | fromdateiso8601))
+    }] | sort_by(-.duration_s) | .[0:5])
+  }'
 ```
+
+Inspect two recurring misdiagnoses from that output before changing capacity:
+
+- **Wrong runner pool:** confirm `runner_name` and `labels`. Jobs running on
+  GitHub-hosted runners or a separate repository's pool gain nothing from adding
+  runners elsewhere.
+- **Shared-host cgroup ceiling:** when multiple self-hosted Linux listeners
+  share a host slice/cgroup and execution steps are slow despite low queue wait,
+  compare effective unit and ancestor `CPUQuota`/`MemoryMax` against actual host
+  cores and available memory before adding more listeners (see
+  [Self-Hosted Runner Capacity and Acceptance](#self-hosted-runner-capacity-and-acceptance)).
 
 ---
 
@@ -486,6 +675,12 @@ operator procedure; no bundled tool enforces its deployment or process boundarie
    deployment inventory. Reuse a compatible profile or prepare a separate one
    within existing setup authorization; do not treat missing registration as
    unavailable hardware or borrow another repository's production listener.
+
+   **Represent replica pools as patterns, not growing exact-name sets.** When the
+   pre-scale allowlist check below finds selector or validation-reuse identity
+   gates, express a homogeneous numbered pool as a validated pattern (for example
+   `private-ci-skills-4090-*` plus `skills-*`). Keep foreign or malformed names
+   fail-closed; adding the next numbered listener then requires no code edit.
 2. **Reuse the deployment owner.** Locate the project's current IaC, runner
    profiles and runbook, then read a successful run of the actual target job.
    Preserve its supported OS, architecture, isolation, resource budget and network
@@ -535,6 +730,16 @@ operator procedure; no bundled tool enforces its deployment or process boundarie
    installation and test checks; a configured path or existing directory alone
    is not proof. A cold-cache miss still performs normal installation and checks.
 
+   Resolve each consumer's checkout and working directory from its actual workflow,
+   including `actions/checkout`'s relative `path` and nested recovery entries
+   ([checkout path input](https://github.com/actions/checkout#usage)). Prepare the
+   verified source/dependency cache for those exact locations and the job's service
+   identity through the existing deployment owner. A warmed ordinary CI checkout
+   does not prove a differently located release or cleanup checkout will reuse it.
+   Accept the cache from that consumer's actual job and required revision/object
+   availability; keep cold-cache installation and tests correct. Do not overwrite
+   another job's active checkout or copy its work-in-progress as a cache seed.
+
    For jobs running directly on a shared Linux runner host, use per-job service
    containers with free host ports and read the assigned port from
    `job.services.<service>.ports[<container-port>]`;
@@ -549,12 +754,36 @@ operator procedure; no bundled tool enforces its deployment or process boundarie
    Set test-worker concurrency from the effective CPU allocation, including
    ancestor quota/period and cpuset/affinity bounds, rather than the host's
    advertised core count or a runtime's parallelism default. Shared-parent
-   capacity is an upper bound, not an exclusive reservation. Use the existing
+   capacity is an upper bound, not an exclusive reservation. Avoid stacking
+   competing low-CPU duplicate check containers on the same physical host; prefer
+   fewer adequately sized listeners matched to real host cores. Use the existing
    test runner's worker controls and verify the original suite under the real
    service limits before increasing timeouts. Keep assertions and timeout
    failure semantics; a lower worker count cannot excuse a genuine regression.
    The repository executor owns worker settings; read cgroup/runtime observations
    and actual suite results to accept the change.
+
+   **Container concurrency caps:** inside cgroup-limited runner containers
+   (`cpus`, `mem_limit`, `pids_limit`), `nproc` often reports host CPUs rather
+   than container limits. Cap parallel build/test flags (such as `make -jN`) to
+   container limits or cgroup `cpu.max` (and `pids_limit`), never raw `$(nproc)`.
+
+   For mixed-architecture pools (for example, Linux ARM64 and X64 runners sharing
+   one checks label), pin architecture-specific checksums for downloaded tool
+   archives instead of a single-architecture hash, and keep tool/provider cache
+   paths partitioned by `${{ runner.os }}-${{ runner.arch }}`. Route heavy
+   target-architecture container builds (such as `linux/amd64` images) to a
+   dedicated native builder profile with strict job/workflow allowlisting rather
+   than slow QEMU emulation on an ARM64 check host. On Linux filesystems mounted
+   with `relatime`, avoid asserting full `os.stat()` equality to prove a file was
+   untouched because `st_atime` can advance on reads; compare inode, mode, size,
+   `st_mtime_ns` and `st_ctime_ns` instead.
+
+   **macOS-to-Linux self-hosted migration traps:**
+   - Service units with `UMask=0077` check out files as `0600`; workflows or tests asserting world-readable (`0o444`/`a+r`) static assets need an explicit permission step or compatible umask.
+   - `actions/setup-python` builds are dynamically linked against `libpython`; child processes that strip `LD_LIBRARY_PATH` can crash by loading a mismatched system `libpython`. When the minor version matches, pass a statically linked system interpreter (such as `/usr/bin/python3`) to isolated subprocesses.
+   - Linux `<6.13` coarse jiffy mtime (~4 ms) can cause same-tick collisions on immediate same-size overwrites in filesystem freshness tests.
+   - When migrating a repository whose hosted CI was previously billing-blocked, reproduce failing tests locally on `origin/main` before debugging the runner — merges landed during the outage often carry pre-existing regressions.
 
    Configure job hooks with the supported `.sh` or `.ps1` entry point: GitHub runs
    Bash with `-e <path>` or PowerShell with `-command ". '<path>'"`. A Python
@@ -569,6 +798,22 @@ operator procedure; no bundled tool enforces its deployment or process boundarie
    does not authorize relabeling, stopping or restarting an existing listener,
    another session's process or a shared service. Diagnose those read-only unless
    the current task explicitly authorizes the exact affected process and impact.
+
+   **Homogeneous latency pools and lane isolation:** avoid mixing significantly
+   slower hosts (such as 2x+ slower VM or WSL2 runners) into the same default
+   label pool as fast hosts — GitHub dispatches randomly across matching runners
+   and degrades p50/p90 latency. Move slower or specialized hosts to distinct
+   labels (such as `*-overflow` or `*-builder`), and keep dedicated
+   release/deploy labels isolated from routine PR check labels to prevent
+   head-of-line blocking.
+
+   **Pre-scale repository allowlist check:** before starting a newly registered
+   replica (such as `-2` or `-3`) for a repository, grep `.github/` and CI
+   scripts for hardcoded runner-name or artifact-profile allowlists (for example,
+   scope selectors, validation-reuse scripts, or `.github/actionlint.yaml` checking
+   exact `RUNNER_NAME`). Land the selector/reuse code and test update first — or
+   keep the new listener stopped until merged — so it does not reject live PR runs
+   on admission.
 5. **Accept the actual job on the intended runner.** Read the run's exact SHA and
    specific job's runner ID/name, labels, steps and terminal conclusion. Registration,
    `online`, a network probe or another runner's successful job cannot establish
@@ -578,6 +823,10 @@ operator procedure; no bundled tool enforces its deployment or process boundarie
    On failure, read the failed job/step and that runner's current Worker diagnostics
    before changing configuration. Report pending, offline, busy and failed states
    separately; stop once the requested workload and capacity claim are evidenced.
+
+   **Valid performance comparisons:** when benchmarking runners or capacity
+   changes, never compare an early-failing run's wall time against a full green
+   run; compare completed successful runs covering the same check scope.
 
 Use these read-only queries with verified repository/run identifiers:
 

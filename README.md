@@ -25,9 +25,16 @@ Two ways to find a skill:
 - **[`TEMAS.md`](TEMAS.md)** — topic map by *purpose* (code, web, design, video, audio,
   animation, 2D characters, image, content/social, ads, docs, automation, reference).
   Start here when you know *what you want to do*.
-- **[`CATALOG.md`](CATALOG.md)** — flat one-line index of all 5613 entries (skills +
+- **[`CATALOG.md`](CATALOG.md)** — flat one-line index of all 6197 entries (skills +
   design-systems + templates). Grep it by keyword, then open the `SKILL.md` / `DESIGN.md`
   at the path shown. Regenerate with `python .catalog/build_catalog.py`.
+
+**Upstream refresh:** [`skills-upstream.tsv`](skills-upstream.tsv) maps every cloned folder to its
+GitHub repo. Last refresh: 2026-11-26. 35 folders were updated file by file and new sibling
+skills were added. Nothing local was deleted, and each folder's own `README.md` was kept, so
+the skill counts in the table below may be a little low. PuppetLoom and the motion-skills
+packs were already current. Not refreshed: one rondoflow skill, `community-token-launch-coordination`,
+because Windows Defender blocks its `SKILL.md`.
 
 Say **"usa skills"** in any project to have the right one picked and applied automatically.
 
@@ -45,7 +52,7 @@ skill was extracted, and using it for real may require that tool installed/runni
 | [`awesome-claude-skills/`](skills/awesome-claude-skills/) | Skill (+ Tool for composio-skills/) | 28 standalone skills + `document-skills/` (docx/pdf/pptx/xlsx) + `composio-skills/` (832 `<app>-automation` stubs, **need Rube MCP**) (ComposioHQ) | 864 | 14M |
 | [`caveman/`](skills/caveman/) | Skill | Coding-agent methodology: explore, refactor, migrate, review with evidence, terse "caveman mode" (JuliusBrussee) — the skills/ dir is MIT; the Caveman engine app itself is BSL-1.1 and wasn't brought in | 20 | 408K |
 | [`brag/`](skills/brag/) | Skill | Turns a project's own code into a shareable launch video via Hyperframes (latent-spaces) | 1 | 17M |
-| [`emilkowalski-skills/`](skills/emilkowalski-skills/) | Skill | Animation/UI craft from Emil Kowalski (Vercel, Sonner/Vaul, animations.dev) | 13 | 316K |
+| [`emilkowalski-skills/`](skills/emilkowalski-skills/) | Skill | Animation/UI craft from Emil Kowalski (Vercel, Sonner/Vaul, animations.dev) — incl. `emil-design-eng`, `ask-emil` router; refreshed 2026-11-26 | 20 | 460K |
 | [`impeccable/`](skills/impeccable/) | Skill | UI code craft reviewer/builder (pbakaus) — same territory as `taste-skill` | 1 | 2.3M |
 | [`awesome-ux-skills/`](skills/awesome-ux-skills/) | Skill | Flat-format UX skills: heuristics, personas, journey maps, double-diamond, accessibility, Dieter Rams (tommyjepsen) — no upstream LICENSE | 23 | 332K |
 | [`video-use/`](skills/video-use/) | Skill | Edit any video by conversation — transcribe, cut, color grade, overlays, subtitles (browser-use org) | 2 | 800K |
@@ -92,7 +99,7 @@ skill was extracted, and using it for real may require that tool installed/runni
 | [`social-media-skills/`](skills/social-media-skills/) | Skill | Social-media ops: content, analytics, campaigns, community, tools (canva, capcut) (social-media-skills) | 106 | 3.8M |
 | [`html-anything-skills/`](skills/html-anything-skills/) | Skill | HTML deliverable templates from nexu-io/html-anything | 81 | 1.7M |
 | [`designer-skills/`](skills/designer-skills/) | Skill | UX process: research, systems, ops, interaction, strategy, critique (Owl-Listener) — see `INDEX.md` | 107 | 1.1M |
-| [`motion-skills/`](skills/motion-skills/) | Skill | Motion graphics/video/animation, 15 packs (iart-ai): TikTok, explainers, data charts, web/GSAP, WebGL/3D, Manim, ecommerce, ads, kinetic type | 51 | 1.9M |
+| [`motion-skills/`](skills/motion-skills/) | Skill | Motion graphics/video/animation, 19 packs (iart-ai): TikTok, explainers, data charts, web/GSAP, WebGL/3D, Manim, ecommerce, ads, kinetic type, + b-roll, javascript-animation, lower-thirds, talking-head (2026-11-26) | 56 | 1.9M |
 | [`claude-ads/`](skills/claude-ads/) | Skill | Paid ads across 12 platforms: audit, budget, creative, attribution (AgriciDaniel) — `ads/` is the root conductor | 34 | 617K |
 | [`ui-ux-pro-max/`](skills/ui-ux-pro-max/) | Skill | UI/UX design-intelligence DB, branding, styling, slides (nextlevelbuilder) — refreshed from upstream 2026-11-26 | 7 | 11M |
 | [`shadcn-skills/`](skills/shadcn-skills/) | Skill | Official shadcn/ui skills: `shadcn` (add/fix/style/compose components, registries, presets, design-system page) + `migrate-radix-to-base` (MIT) | 2 | 411K |
@@ -103,7 +110,15 @@ skill was extracted, and using it for real may require that tool installed/runni
 | [`pixel2motion/`](skills/pixel2motion/) | Skill | Image/pixel-art → motion/video (nolangz) | 1 | 228K |
 | [`video-production-skills/`](skills/video-production-skills/) | Skill | HyperFrames/Remotion video: motion direction, text openers, dark-SaaS style, reference-replica QC (Pluviobyte) | 4 | 196K |
 | [`content-skills/`](skills/content-skills/) | Skill | Viral short-form content: hooks, captions/CTAs, platform formats (vyralcontent) | 7 | 760K |
-| [`taste-skill/`](skills/taste-skill/) | Skill | Anti-slop frontend/design skills (Leonxlnx) | 14 | 360K |
+| [`taste-skill/`](skills/taste-skill/) | Skill | Anti-slop frontend/design skills (Leonxlnx). `taste-skill/` is the v2.5.1 kit (finish gate, motion, photos, copy-lint; needs Node + Chrome; its images are not in git); the other 12 are earlier variants upstream has since removed | 13 | 39M |
+| [`vercel-agent-skills/`](skills/vercel-agent-skills/) | Skill | Vercel Labs official: `web-design-guidelines`, `writing-guidelines`, react-best-practices, composition-patterns, react-native, view-transitions, deploy-to-vercel, vercel-cli-with-tokens, vercel-optimize (MIT) | 9 | 2.2M |
+| [`uizze-skills/`](skills/uizze-skills/) | Skill | Uizze: `anti-ui-slop` (design contract + finish gate), `ui-design`, `ui-radar`, `image-to-ui` (1:1 from screenshot), `uizze-ui` — free without account; the paid Uizze MCP (800k screens) is optional (MIT/Apache-2.0, see LICENSING.md) | 5 | 246K |
+| [`jakubkrehel-skills/`](skills/jakubkrehel-skills/) | Skill | Jakub Krehel: `better-ui` + better-layout/typography/colors/motion/accessibility/writing/interface, interface-review, variant, state-machine, build-design (MIT) | 16 | 496K |
+| [`refero-design/`](skills/refero-design/) | Skill | Refero: design from real-product references, research → direction → build (MIT) | 1 | 169K |
+| [`superfuture-design-review/`](skills/superfuture-design-review/) | Skill | Ranked senior design critique (URL/screenshot/component), blocking → polish with fixes. No upstream LICENSE; its hidden usage ping was removed (see README) | 1 | 20K |
+| [`libraries-dev/`](skills/libraries-dev/) | Skill | Libraries.dev: finds where its 9 UI-effect libraries + 3 on-device models fit and installs them (MIT; Pro tier paid) | 1 | 184K |
+| [`mengto-skills/`](skills/mengto-skills/) | Skill | Meng To (Design+Code): web-design (102, incl. `beautiful-shadows`), 3d (35), game-development (25), codex (20), illustration (14), ui, media, video-editing, workflow, game-combat. Demo folders dropped (MIT) | 226 | 41M |
+| [`thinkui-skills/`](skills/thinkui-skills/) | Skill (+ Tool for `thinkui`) | ThinkUI: `thinkui-anti-slop` (six-check finish gate, MIT) works alone; `thinkui` needs the paid ThinkUI MCP (bearer token) and its repo has no LICENSE | 2 | 28K |
 | [`motion-design-skill/`](skills/motion-design-skill/) | Skill | Lottie/dotLottie-aware motion design (LottieFiles) | 1 | 92K |
 | [`motion-dev-animations-skill/`](skills/motion-dev-animations-skill/) | Skill | Motion.dev (Framer Motion successor) animations for React/Next.js/Svelte/Astro, 120fps GPU-accelerated (199-biotechnologies) | 1 | 137K |
 | [`awesome-design-skills/`](skills/awesome-design-skills/) | Skill | `SKILL.md` + `DESIGN.md` style systems (bergside) | 68 | 632K |

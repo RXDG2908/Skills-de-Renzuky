@@ -6,6 +6,8 @@
 - The 3-path pattern
 - Mock upstream pattern
 - Result matrix and interpretation
+- Timing boundaries and timeout identity
+- Latency investigation priorities
 - Failure modes and probe self-verification
 - Intermittent failures: return to the original condition
 - Extended variants (4+ paths, client-side variation)
@@ -87,6 +89,76 @@ The observed constant in the failing path (here: 126s) is usually close to a kno
 
 **Do not** treat this table as authoritative for your environment. These are starting points to cross-check against your measured constant. Confirm via vendor documentation or direct testing before citing as cause.
 
+## Timing boundaries and timeout identity
+
+Record each measured interval's start, end, observer and applicable deadline.
+Keep these quantities distinct:
+
+| Observation | What it measures |
+| --- | --- |
+| Database execution or wait time | The server-side interval actually reported by the database instrument |
+| Upstream response headers | The client's request start until headers arrive, including the path and upstream work |
+| Complete upstream response | That request's start until its entire body is consumed successfully |
+| User-facing completion | The outer request or interaction, including authentication, permissions and multiple upstream calls |
+
+An upstream HTTP 200 header does not prove complete reception or a successful
+outer request. A deadline can remain active during body consumption. Conversely,
+an outer request can outlast one upstream call's budget while every individual
+call meets it. Do not call header latency SQL execution time or use the outer
+total to infer a particular call's deadline violation.
+
+Capture non-sensitive error code/category, failing stage, response status, timing
+boundary and request correlation when the failure occurs. Distinguish a client
+deadline from an explicit server error, such as PostgreSQL `57014`; the code alone
+does not identify cancellation's cause, so retain the accompanying safe error
+message and server evidence. Do not infer a configured timeout from elapsed time
+or discard all error identity into a hash that later needs reconstruction.
+
+Keep original-budget observations and extended diagnostic reads in separate rows.
+An extended read can establish content or expose a server error; it cannot pass
+the original deadline. Record any unresolved interval as unknown, and do not
+attribute header-to-body delay wholly to transport without server-side evidence.
+
+After a repair, observe the original caller's natural operation as well as the
+synthetic probe. Retain intermediate states, retries and the eventual result;
+successful final responses do not erase earlier timeouts. Report alert delivery
+and request recovery separately: fewer notifications do not establish recovery.
+
+## Latency investigation priorities
+
+Use this sequence when a page or API is slow and its limiting layer is unknown.
+Keep bulk-transfer rate experiments in the throughput workflow.
+
+1. Bind the user operation, complete-content boundary and existing latency budget.
+   Keep first-observed and subsequent requests separate; neither label proves
+   database, operating-system or connection-cache coldness.
+2. Correlate browser, gateway, application and upstream observations for the same
+   request. Record actual release, data scope, role, parameters and route. Do not
+   combine unrelated requests or compare different datasets as a speedup ratio.
+3. Partition the critical path: add disjoint serial intervals, take the observed
+   critical path for concurrent work, and keep nested spans inside their parents.
+   Leave unobserved time unassigned. Durations from different hosts do not establish
+   one-way network timing without clock and boundary evidence.
+4. Estimate the end-to-end benefit before tuning a component. For a fixed critical
+   path with other intervals unchanged, removing a serial component saves at most
+   its exclusive time. Treat queueing and other indirect effects as separate
+   hypotheses to measure. A hot SQL node, fewer scans or cache hits alone does not
+   establish a meaningful improvement to the user's wait.
+5. Choose the next probe by the decision it can change and its likely benefit,
+   using existing evidence first. If most time is unassigned, obtain the missing
+   boundary observation before more local tuning. When a candidate's measured
+   benefit is too small to address the remaining wait, stop that candidate rather
+   than add rounds until it looks convincing. Do not infer a resource bottleneck
+   from local-versus-cloud timing alone; inspect the relevant resource and waits.
+6. For an intervention, preserve request inputs and complete results, permissions,
+   ordering and the original budget. Use the bounded return-to-original comparison
+   below for intermittent symptoms. Reuse passed checks whose inputs are unchanged;
+   then verify the affected operation through the original consumer. A warm success
+   or extended diagnostic deadline does not pass a failing first-request budget.
+
+For established problem-statement, workload and time-division methods, see
+[Performance Analysis Methodology](https://www.brendangregg.com/methodology.html).
+
 ## Failure modes and probe self-verification
 
 The experiment is only as valid as its isolation. Common ways to poison the result:
@@ -96,6 +168,17 @@ The experiment is only as valid as its isolation. Common ways to poison the resu
 If the client has a system-level HTTP proxy (Shadowrocket, corporate proxy, VPN client), `curl` will silently route through it even when `--resolve` is set. Path B (intended to bypass CDN) gets routed through the same proxy and the isolation fails.
 
 **Mitigation**: use `env -i curl` to strip the environment before running the probe, and explicitly unset `http_proxy / https_proxy / HTTP_PROXY / HTTPS_PROXY / ALL_PROXY / NO_PROXY`. Verify the path with `curl -v` and check the `* Trying IP:port` line matches the expected target.
+
+Before interpreting a container experiment, compare the production process,
+temporary probe and positive control separately: client/library version, effective
+proxy environment and client-level overrides, namespace and actual destination.
+An empty proxy value is not a configured proxy; a key's presence alone is not
+contamination. A fresh container can inherit a different proxy from the production
+container. Exercise the positive control through the same client and proxy policy
+as the failing probe. A direct host curl cannot validate a proxied container
+client. Restore the intended production policy in the probe before drawing
+conclusions; do not modify healthy production settings to accommodate a poisoned
+probe. If the contexts cannot be matched, label that comparison unverified.
 
 Real example from this case study: run 1 Path B appeared to fail at 126s, which would have falsely implicated the origin. It turned out the client's Shadowrocket was proxying localhost-targeted requests back through Cloudflare. `env -i curl --resolve ...` reproduced the clean 220s that correctly exonerated the origin.
 
@@ -116,6 +199,17 @@ When A fails and a changed condition B succeeds, return once to the original A w
 - **Original A cannot be restored safely or the budget expires:** stop the experiment and retain the causal uncertainty. Do not keep retrying until a preferred answer appears.
 
 For example, a request failing with a plugin, succeeding without it, then succeeding with it again does not establish that the plugin caused the failure. Preserve the feature while investigating any remaining symptom. A successful transfer can still satisfy its file-integrity acceptance criterion even when the earlier timeout's cause remains unknown.
+
+For multi-WAN comparisons, keep the same authenticated host and interface, source
+address, client, request and deadline where possible; changing wired to Wi-Fi is
+an additional intervention. Record the actual egress and any available CDN edge
+identifier. A fixed anycast destination IP does not fix the physical edge: a WAN
+change can also change peering and CDN PoP. From this comparison alone, attribute
+only the observed end-to-end path difference, not an entire ISP, a hardware fault
+or a specific internal hop; stronger attribution needs independent evidence.
+Compare each URL's A/B/A results separately; failures on different URLs do not
+establish recurrence of the same failing request. Preserve unavailable egress or
+edge identity as unknown, especially when a request never obtains a response.
 
 ## Extended variants
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Selected Git inputs and monitored runs under one explicit disk budget (POSIX)."""
+"""Budget Git inputs and runs; explicitly register and retire consumed outputs (POSIX)."""
 from __future__ import annotations
 
 import argparse
@@ -21,7 +21,8 @@ import time
 STATE = ".materialization.json"
 LOCK = ".materialization.lock"
 EXIT = {"budget_exceeded": 20, "free_space_low": 21, "measurement_unknown": 22,
-        "child_failed": 23, "interrupted": 130}
+        "child_failed": 23, "closeout_pending": 24, "interrupted": 130, "invalid_manifest": 2}
+OUTPUT_KINDS = ("rebuildable", "transport", "evidence", "unique")
 
 
 class MaterializationError(Exception):
@@ -30,12 +31,63 @@ class MaterializationError(Exception):
         self.reason = reason
 
 
-def relative_path(value):
+def relative_path(value, *, allow_git=False):
     if not isinstance(value, str) or not value or value.startswith(("/", ":")):
         raise MaterializationError("paths must be explicit repository-relative paths")
-    if any(p in ("", ".", "..", ".git") for p in value.split("/")) or "\x00" in value:
+    forbidden = ("", ".", "..") if allow_git else ("", ".", "..", ".git")
+    if any(p in forbidden for p in value.split("/")) or "\x00" in value:
         raise MaterializationError(f"unsafe path: {value!r}")
     return value
+
+
+def capacity_config_path(value):
+    if not isinstance(value, str) or not value.strip():
+        raise MaterializationError("capacity_config must be a nonblank absolute physical path")
+    path = Path(value)
+    if not path.is_absolute() or ".." in path.parts:
+        raise MaterializationError("capacity_config must be an absolute physical path")
+    return path
+
+
+def resolve_capacity_limits(record, capacity_config=None):
+    """Freeze a caller-selected reserve; never discover a machine policy implicitly.
+
+    Mutate only the selected binding and its greatest observed reserve. Callers
+    persisting a task record must hold that task's lock before adopting a change.
+    Cleanup uses the stored contract without calling this execution preflight.
+    """
+    selected = record.get("capacity_config")
+    if capacity_config is not None:
+        requested = str(capacity_config_path(capacity_config))
+        if "capacity_config" in record and requested != str(capacity_config_path(selected)):
+            raise MaterializationError("an existing capacity_config binding cannot be replaced")
+        selected = requested
+    limits = {key: record[key] for key in ("max_total_bytes", "minimum_free_bytes")}
+    if selected is None and "capacity_config" not in record:
+        return limits
+    path = capacity_config_path(selected)
+    try:
+        if path.resolve(strict=True) != path:
+            raise ValueError("capacity config path is not physical")
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd) as source:
+            if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+                raise ValueError("capacity config is not a regular file")
+            value = json.load(source)
+    except (OSError, ValueError) as error:
+        raise MaterializationError("selected capacity config is unavailable or invalid") from error
+    floor = value.get("minimum_free_bytes") if isinstance(value, dict) else None
+    if type(floor) is not int or floor <= 0:
+        raise MaterializationError("capacity config minimum_free_bytes must be a positive integer")
+    frozen = record.get("capacity_policy", {}).get("minimum_free_bytes", floor)
+    if type(frozen) is not int or frozen <= 0:
+        raise MaterializationError("invalid frozen capacity reserve")
+    frozen = max(frozen, floor)
+    limits["minimum_free_bytes"] = max(limits["minimum_free_bytes"], frozen)
+    record["capacity_config"] = str(path)
+    record["capacity_policy"] = {"minimum_free_bytes": frozen,
+                                 "effective_minimum_free_bytes": limits["minimum_free_bytes"]}
+    return limits
 
 
 def validate_manifest(data, require_source=True):
@@ -49,6 +101,14 @@ def validate_manifest(data, require_source=True):
     for key in ("max_total_bytes", "minimum_free_bytes"):
         if type(data.get(key)) is not int or data[key] <= 0:
             raise MaterializationError(f"{key} must be an explicit positive integer")
+    if "capacity_config" in data:
+        capacity_config_path(data["capacity_config"])
+    if "capacity_policy" in data:
+        policy = data["capacity_policy"]
+        if ("capacity_config" not in data or not isinstance(policy, dict)
+                or any(type(policy.get(key)) is not int or policy[key] <= 0
+                       for key in ("minimum_free_bytes", "effective_minimum_free_bytes"))):
+            raise MaterializationError("invalid persisted capacity policy")
     if not isinstance(data.get("paths"), list) or not data["paths"]:
         raise MaterializationError("paths must be a nonempty explicit list; no whole repository")
     paths = [relative_path(p) for p in data["paths"]]
@@ -185,13 +245,23 @@ def free_bytes(root):
 
 
 def check_limits(record, root):
-    if record["charged_bytes"] > record["max_total_bytes"]:
+    limits = resolve_capacity_limits(record)
+    if record["charged_bytes"] > limits["max_total_bytes"]:
         raise MaterializationError("cumulative task byte budget exceeded", "budget_exceeded")
-    if free_bytes(root) < record["minimum_free_bytes"]:
+    available = free_bytes(root)
+    sampled_at = time.time()
+    capacity = record.setdefault("capacity", {
+        "scope": "mixed_filesystem_available_space",
+        "initial_free_bytes": available, "initial_sampled_at": sampled_at,
+        "min_free_bytes": available, "min_sampled_at": sampled_at})
+    capacity.update(latest_free_bytes=available, latest_sampled_at=sampled_at)
+    if available < capacity["min_free_bytes"]:
+        capacity.update(min_free_bytes=available, min_sampled_at=sampled_at)
+    if available < limits["minimum_free_bytes"]:
         raise MaterializationError("free space below explicit minimum", "free_space_low")
 
 
-def scan(root):
+def scan(root, *, retained_specials=()):
     """Bounded to this root; account allocated and logical sizes, never follow links."""
     sizes = {}
 
@@ -221,7 +291,8 @@ def scan(root):
                     if error.errno != errno.ENOENT:
                         raise
                     continue
-                if not (stat.S_ISREG(s.st_mode) or stat.S_ISDIR(s.st_mode) or stat.S_ISLNK(s.st_mode)):
+                if not (stat.S_ISREG(s.st_mode) or stat.S_ISDIR(s.st_mode) or stat.S_ISLNK(s.st_mode)
+                        or path.relative_to(root).as_posix() in retained_specials):
                     raise OSError(f"cannot account special file: {path}")
                 sizes[path.relative_to(root).as_posix()] = max(s.st_size, s.st_blocks * 512)
         after = root.lstat()
@@ -233,15 +304,17 @@ def scan(root):
     return sizes
 
 
-def measure(record, root):
-    sizes = scan(root)
+def measure(record, root, *, enforce_limits=True):
+    specials = retained_special_paths(record)
+    sizes = scan(root, retained_specials=specials) if specials else scan(root)
     highwater = record["path_highwater"]
     for name, size in sizes.items():
         old = highwater.get(name, 0)
         record["charged_bytes"] += max(0, size - old)
         highwater[name] = max(old, size)
     record["observed_bytes"] = sum(sizes.values())
-    check_limits(record, root)
+    if enforce_limits:
+        check_limits(record, root)
 
 
 def save(root, record):
@@ -270,6 +343,7 @@ def root_record(root, owner):
         if (not entry["path"].startswith("arms/") or not re.fullmatch(r"[0-9a-f]{64}", entry["sha256"])
                 or entry.get("mode") not in ("100644", "100755")):
             raise MaterializationError("invalid persisted input entry")
+    validate_outputs(record)
     return root, record
 
 
@@ -290,7 +364,7 @@ def lock_root(root, owner):
     try:
         fd = os.open(root / LOCK, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
     except FileExistsError as e:
-        raise MaterializationError("root is locked; do not run/finish concurrently") from e
+        raise MaterializationError("root is locked; do not mutate it concurrently") from e
     identity = os.fstat(fd)
     with os.fdopen(fd, "w") as f:
         json.dump({"owner": owner, "pid": os.getpid()}, f)
@@ -305,8 +379,9 @@ def lock_root(root, owner):
             pass
 
 
-def prepare(manifest, destination):
+def prepare(manifest, destination, *, capacity_config=None):
     data = validate_manifest(manifest)
+    limits = resolve_capacity_limits(data, capacity_config)
     target = Path(destination).absolute()
     if target.exists() or target.is_symlink():
         raise MaterializationError("destination must be new; existing roots are never reused")
@@ -322,7 +397,7 @@ def prepare(manifest, destination):
     estimate = sum(max(block, math.ceil(f["size"] / block) * block) for f in files) * len(data["arms"])
     if estimate > data["max_total_bytes"]:
         raise MaterializationError("selected ref × all arms exceeds budget before export", "budget_exceeded")
-    if free_bytes(parent) - estimate < data["minimum_free_bytes"]:
+    if free_bytes(parent) - estimate < limits["minimum_free_bytes"]:
         raise MaterializationError("projected free space below explicit minimum", "free_space_low")
     target.mkdir(mode=0o700)
     s = target.stat()
@@ -383,13 +458,13 @@ def stop_group(process):
     process.wait()
 
 
-def run(root, owner, arm, argv, poll_interval=0.1):
+def run(root, owner, arm, argv, poll_interval=0.1, *, capacity_config=None):
     if not argv or not all(isinstance(a, str) and a for a in argv):
         raise MaterializationError("run requires a nonempty argv, never a shell string")
     if not math.isfinite(poll_interval) or poll_interval <= 0:
         raise MaterializationError("poll_interval must be positive and finite")
     root, record = root_record(root, owner)
-    if arm not in record["arms"] or not record.get("prepared_at") or record["state"] in ("preparing", "prepare_failed", "finished"):
+    if arm not in record["arms"] or not record.get("prepared_at") or record["state"] in ("preparing", "prepare_failed", "finished", "closeout_pending"):
         raise MaterializationError("arm unavailable or root not prepared")
     if alive(record.get("child_pgid"), group=True):
         raise MaterializationError("a child process group is still active")
@@ -398,6 +473,7 @@ def run(root, owner, arm, argv, poll_interval=0.1):
         trial = {"arm": arm, "argv": argv, "started_at": time.time(), "state": "starting"}
         record["runs"].append(trial)
         try:
+            resolve_capacity_limits(record, capacity_config)
             measure(record, root)
             cwd = root / "arms" / arm
             # cwd and output directory must not traverse any child-created symlink.
@@ -493,15 +569,400 @@ def remove_unchanged(root, entry):
         return False
 
 
+def output_contract(data, record):
+    """Validate one caller classification; no discovery or external-path adoption."""
+    if not isinstance(data, dict):
+        raise MaterializationError("output manifest must be an object")
+    if set(data) - {"path", "kind", "consumer", "rebuild_from", "consumer_pid", "retention_only"}:
+        raise MaterializationError("unknown output manifest field")
+    if "retention_only" in data and type(data["retention_only"]) is not bool:
+        raise MaterializationError("retention_only must be an explicit boolean")
+    retention_only = data.get("retention_only", False)
+    if retention_only and data.get("kind") not in ("unique", "evidence"):
+        raise MaterializationError("retention_only is restricted to unique/evidence; it never authorizes deletion")
+    path = relative_path(data.get("path"), allow_git=retention_only)
+    parts = PurePosixPath(path).parts
+    if (path in (STATE, LOCK) or parts[0].startswith(".materialization.")
+            or (parts[0] == "artifacts" and len(parts) < 2)
+            or (parts[0] == "arms" and (len(parts) < 3 or parts[1] not in record["arms"]))):
+        raise MaterializationError("output must name an exact non-runner path within the task root")
+    if data.get("kind") not in OUTPUT_KINDS:
+        raise MaterializationError("output kind must be rebuildable, transport, evidence or unique")
+    if not isinstance(data.get("consumer"), str) or not data["consumer"].strip():
+        raise MaterializationError("output consumer must be nonblank")
+    if (data["kind"] in ("rebuildable", "transport") or "rebuild_from" in data) and (
+            not isinstance(data.get("rebuild_from"), str) or not data["rebuild_from"].strip()):
+        raise MaterializationError("rebuildable/transport outputs require nonblank rebuild_from")
+    if "consumer_pid" in data and (type(data["consumer_pid"]) is not int or data["consumer_pid"] <= 0):
+        raise MaterializationError("consumer_pid must be a positive integer when supplied")
+    if (data["kind"] in ("rebuildable", "transport") and parts[0] == "artifacts"
+            and re.fullmatch(r"run-[0-9]+", parts[1])):
+        raise MaterializationError("runner logs are retained evidence, not disposable outputs")
+    for entry in record["inputs"]:
+        if overlaps(path, entry["path"]) and not (
+                path == entry["path"] and data["kind"] in ("unique", "evidence")):
+            raise MaterializationError("output classification overlaps a declared input")
+    return dict(data)
+
+
+def overlaps(left, right):
+    return left == right or left.startswith(right + "/") or right.startswith(left + "/")
+
+
+def file_identity(value):
+    return [value.st_dev, value.st_ino, value.st_mode, value.st_size,
+            value.st_mtime_ns, value.st_ctime_ns, value.st_nlink]
+
+
+def retained_special_paths(record):
+    return {item["path"] for output in record.get("outputs", [])
+            if output.get("retention_only") is True for item in output["files"]}
+
+
+def validate_outputs(record):
+    outputs = record.get("outputs", [])
+    if not isinstance(outputs, list):
+        raise MaterializationError("invalid persisted outputs")
+    seen = []
+    for output in outputs:
+        if not isinstance(output, dict):
+            raise MaterializationError("invalid persisted output")
+        declaration = {key: output[key] for key in
+                       ("path", "kind", "consumer", "rebuild_from", "consumer_pid", "retention_only") if key in output}
+        output_contract(declaration, record)
+        retention_only = output.get("retention_only", False)
+        if any(overlaps(output["path"], path) for path in seen):
+            raise MaterializationError("overlapping persisted outputs")
+        seen.append(output["path"])
+        if (output.get("state") not in ("registered", "retired", "retained")
+                or not isinstance(output.get("files"), list)
+                or not isinstance(output.get("directories"), list)
+                or not isinstance(output.get("ancestors"), list)
+                or not (output["files"] or output["directories"])):
+            raise MaterializationError("invalid persisted output inventory")
+        names = set()
+        for key in ("files", "directories", "ancestors"):
+            for item in output[key]:
+                if not isinstance(item, dict):
+                    raise MaterializationError("invalid persisted output entry")
+                name = relative_path(item.get("path"), allow_git=retention_only)
+                identity = item.get("identity")
+                length = 7 if key == "files" else 2
+                if (not isinstance(identity, list) or len(identity) != length
+                        or any(type(value) is not int for value in identity)):
+                    raise MaterializationError("invalid persisted output identity")
+                if key == "ancestors":
+                    if not output["path"].startswith(name + "/"):
+                        raise MaterializationError("invalid output ancestor")
+                    continue
+                if (name in names or not (name == output["path"] or name.startswith(output["path"] + "/"))):
+                    raise MaterializationError("output entry escapes its declared path")
+                names.add(name)
+                if key == "files" and not retention_only and (not isinstance(item.get("sha256"), str)
+                                        or not re.fullmatch(r"[0-9a-f]{64}", item["sha256"])
+                                        or not stat.S_ISREG(identity[2]) or identity[6] != 1):
+                    raise MaterializationError("invalid persisted output file")
+                if key == "files" and retention_only and (stat.S_ISDIR(identity[2])
+                        or stat.S_IFMT(identity[2]) not in (stat.S_IFREG, stat.S_IFLNK, stat.S_IFIFO,
+                                                           stat.S_IFSOCK, stat.S_IFCHR, stat.S_IFBLK)):
+                    raise MaterializationError("invalid retained-only entry type")
+
+
+def snapshot_output(root, declaration):
+    files, directories, ancestors = [], [], []
+    path = PurePosixPath(declaration["path"])
+    retention_only = declaration.get("retention_only", False)
+    for index in range(1, len(path.parts)):
+        name = PurePosixPath(*path.parts[:index]).as_posix()
+        with safe_directory(root, name) as fd:
+            value = os.fstat(fd)
+            ancestors.append({"path": name, "identity": [value.st_dev, value.st_ino]})
+
+    def visit(parent_fd, name, relative):
+        relative_path(relative, allow_git=retention_only)
+        before = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+        if stat.S_ISDIR(before.st_mode):
+            fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
+            try:
+                current = os.fstat(fd)
+                if (before.st_dev, before.st_ino) != (current.st_dev, current.st_ino):
+                    raise MaterializationError("output directory changed while registering")
+                directories.append({"path": relative, "identity": [current.st_dev, current.st_ino]})
+                for child in sorted(os.listdir(fd)):
+                    visit(fd, child, relative + "/" + child)
+                after = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+                if (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino):
+                    raise MaterializationError("output directory changed while registering")
+                if retention_only and file_identity(before) != file_identity(after):
+                    raise MaterializationError("retained-only directory changed while registering")
+            finally:
+                os.close(fd)
+        elif retention_only:
+            item = {"path": relative, "identity": file_identity(before)}
+            if stat.S_ISLNK(before.st_mode):
+                item["link_target"] = os.readlink(name, dir_fd=parent_fd)
+            after = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+            if file_identity(before) != file_identity(after):
+                raise MaterializationError("retained-only entry changed while registering")
+            # Metadata-only retention never opens a FIFO/device or follows links,
+            # hashes Git objects, or creates an output eligible for retirement.
+            files.append(item)
+        elif stat.S_ISREG(before.st_mode) and before.st_nlink == 1:
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent_fd)
+            with os.fdopen(fd, "rb") as source:
+                opened = os.fstat(source.fileno())
+                if file_identity(before) != file_identity(opened):
+                    raise MaterializationError("output file changed while opening")
+                digest, size = digest_chunks(iter(lambda: source.read(65536), b""))
+            after = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+            if file_identity(before) != file_identity(opened) or file_identity(before) != file_identity(after):
+                raise MaterializationError("output file changed while registering")
+            files.append({"path": relative, "identity": file_identity(before), "sha256": digest})
+        else:
+            raise MaterializationError("output inventory refuses symlinks, hard links and special files")
+
+    with safe_directory(root, str(path.parent)) as parent_fd:
+        visit(parent_fd, path.name, path.as_posix())
+    return {**declaration, "files": files, "directories": directories, "ancestors": ancestors,
+            "state": "registered", "registered_at": time.time()}
+
+
+def register_output(root, owner, declaration, *, replace=False):
+    if type(replace) is not bool:
+        raise MaterializationError("replace must be an explicit boolean")
+    root, _record = root_record(root, owner)
+    with lock_root(root, owner):
+        root, record = root_record(root, owner)
+        if record["state"] == "preparing" or alive(record.get("child_pgid"), group=True):
+            raise MaterializationError("registration refuses an active child process group")
+        declaration = output_contract(declaration, record)
+        existing = [output for output in record.get("outputs", [])
+                    if overlaps(declaration["path"], output["path"])]
+        if existing and (not replace or len(existing) != 1 or existing[0]["path"] != declaration["path"]):
+            raise MaterializationError("output already registered or overlaps a registration; use a new path")
+        if replace and not existing:
+            raise MaterializationError("replacement requires an existing exact registration")
+        if existing and alive(existing[0].get("consumer_pid")):
+            raise MaterializationError("replacement refuses an active consumer PID")
+        output = snapshot_output(root, declaration)
+        # Registration allocates no payload and remains available when cleanup is
+        # urgent. Charge observed storage without admitting a child or resetting limits.
+        if existing:
+            old = existing[0]
+            output["replaces"] = {"kind": old["kind"], "state": old["state"],
+                                  "snapshot_sha256": hashlib.sha256(
+                                      json.dumps(old, sort_keys=True).encode()).hexdigest()}
+            record["outputs"][record["outputs"].index(old)] = output
+        else:
+            record.setdefault("outputs", []).append(output)
+        if "cleanup" in record:
+            invalidate_closeout(record)
+        save(root, record)
+        measure(record, root, enforce_limits=False)
+        if "cleanup" in record:
+            refresh_closeout(root, record)
+        save(root, record)
+        return record
+
+
+@contextlib.contextmanager
+def output_parent(root, relative, identities):
+    """Hold physical parent descriptors and verify registered directory identities."""
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        current = []
+        for part in PurePosixPath(relative).parent.parts:
+            current.append(part)
+            new = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = new
+            value = os.fstat(fd)
+            if identities.get("/".join(current)) != [value.st_dev, value.st_ino]:
+                raise MaterializationError("registered output parent changed")
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def retire_output_file(root, item, identities):
+    relative = PurePosixPath(item["path"])
+    try:
+        with output_parent(root, relative, identities) as parent_fd:
+            before = os.stat(relative.name, dir_fd=parent_fd, follow_symlinks=False)
+            if file_identity(before) != item["identity"] or not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
+                return "retained"
+            fd = os.open(relative.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent_fd)
+            with os.fdopen(fd, "rb") as source:
+                opened = os.fstat(source.fileno())
+                if file_identity(opened) != item["identity"]:
+                    return "retained"
+                digest, size = digest_chunks(iter(lambda: source.read(65536), b""))
+            after = os.stat(relative.name, dir_fd=parent_fd, follow_symlinks=False)
+            if (file_identity(opened) != item["identity"] or file_identity(after) != item["identity"]
+                    or digest != item["sha256"] or size != item["identity"][3]):
+                return "retained"
+            os.unlink(relative.name, dir_fd=parent_fd)
+            return "removed"
+    except FileNotFoundError:
+        return "missing"
+    except (OSError, MaterializationError):
+        return "retained"
+
+
+def retire(root, owner, consumer, *, consumed=False):
+    if not isinstance(consumer, str) or not consumer.strip() or consumed is not True:
+        raise MaterializationError("retire requires a nonblank consumer and explicit consumed=True")
+    root, _record = root_record(root, owner)
+    with lock_root(root, owner):
+        root, record = root_record(root, owner)
+        if record["state"] == "preparing" or alive(record.get("child_pgid"), group=True):
+            raise MaterializationError("retirement refuses an active child process group")
+        selected = [output for output in record.get("outputs", []) if output["consumer"] == consumer]
+        if not selected:
+            raise MaterializationError("no outputs registered for this consumer")
+        if any(alive(output.get("consumer_pid")) for output in selected):
+            raise MaterializationError("registered consumer PID is still active; no processes are stopped")
+        result = {"consumer": consumer, "removed": [], "retained": [], "missing": [],
+                  "directories_removed": [], "complete": True, "consumed_at": time.time()}
+        for output in selected:
+            if output["kind"] not in ("rebuildable", "transport"):
+                result["retained"].append(output["path"])
+                output["state"] = "retained"
+                continue
+            identities = {item["path"]: item["identity"] for item in output["ancestors"] + output["directories"]}
+            retained = False
+            for item in output["files"]:
+                disposition = retire_output_file(root, item, identities)
+                result[disposition].append(item["path"])
+                retained |= disposition == "retained"
+            for item in reversed(output["directories"]):
+                relative = PurePosixPath(item["path"])
+                try:
+                    with output_parent(root, relative, identities) as parent_fd:
+                        value = os.stat(relative.name, dir_fd=parent_fd, follow_symlinks=False)
+                        if not stat.S_ISDIR(value.st_mode) or [value.st_dev, value.st_ino] != item["identity"]:
+                            raise MaterializationError("registered output directory changed")
+                        os.rmdir(relative.name, dir_fd=parent_fd)
+                        result["directories_removed"].append(item["path"])
+                except FileNotFoundError:
+                    pass
+                except (OSError, MaterializationError):
+                    retained = True
+                    result["retained"].append(item["path"])
+            output["state"] = "retained" if retained else "retired"
+            result["complete"] &= not retained
+        record["output_retirement"] = result
+        if "cleanup" in record:
+            refresh_closeout(root, record)
+        # No capacity config read or free-space gate can block safe retirement.
+        # Keep cumulative charges and the original run/finish state intact.
+        save(root, record)
+        return record
+
+
+def closeout_status(root, record):
+    """Inspect the live root without deleting or guessing classifications.
+
+    Only the runner's exact metadata, declared input container directories and
+    recorded stdout/stderr paths are implicitly covered. Registrations cover
+    their captured entries, never later additions under the same directory.
+    """
+    specials = retained_special_paths(record)
+    current = scan(root, retained_specials=specials) if specials else scan(root)
+    covered = {".", STATE, LOCK}
+
+    def cover_directory(name):
+        if name in current and stat.S_ISDIR((root / name).lstat().st_mode):
+            covered.add(name)
+
+    cover_directory("arms")
+    cover_directory("artifacts")
+    for arm in record["arms"]:
+        cover_directory("arms/" + arm)
+
+    def ancestors(name):
+        for parent in PurePosixPath(name).parents:
+            if parent.as_posix() != ".":
+                cover_directory(parent.as_posix())
+
+    for entry in record["inputs"]:
+        ancestors(entry["path"])
+    runs = record.get("runs")
+    if not isinstance(runs, list) or any(not isinstance(run, dict) for run in runs):
+        raise MaterializationError("invalid run inventory for closeout")
+    for index, _run in enumerate(runs, 1):
+        directory = f"artifacts/run-{index:04d}"
+        if directory in current and stat.S_ISDIR((root / directory).lstat().st_mode):
+            covered.add(directory)
+        for name in (directory + "/stdout.log", directory + "/stderr.log"):
+            if name in current and stat.S_ISREG((root / name).lstat().st_mode):
+                covered.add(name)
+    pending, missing = [], []
+    for output in record.get("outputs", []):
+        disposable = output["kind"] in ("rebuildable", "transport")
+        entries = output["files"] + output["directories"]
+        if disposable and (output["state"] != "retired"
+                           or any(item["path"] in current for item in entries)):
+            pending.append(output["path"])
+        for item, regular in [(item, True) for item in output["files"]] + [
+                (item, False) for item in output["directories"]]:
+            name = item["path"]
+            if name not in current:
+                if not disposable:
+                    missing.append(name)
+                continue
+            value = (root / name).lstat()
+            retained_type = output.get("retention_only") is True and regular and (
+                stat.S_IFMT(value.st_mode) == stat.S_IFMT(item["identity"][2]))
+            if (retained_type or (regular and stat.S_ISREG(value.st_mode))
+                    or (not regular and stat.S_ISDIR(value.st_mode))):
+                covered.add(name)
+                ancestors(name)
+        for item in output["ancestors"]:
+            name = item["path"]
+            if name in current and stat.S_ISDIR((root / name).lstat().st_mode):
+                covered.add(name)
+    unclassified = sorted(set(current) - covered)
+    cleanup = record.get("cleanup")
+    input_complete = isinstance(cleanup, dict) and cleanup.get("inventory_complete") is True
+    active_child = alive(record.get("child_pgid"), group=True)
+    complete = input_complete and not (unclassified or pending or missing or active_child)
+    return {"scope": "task_root", "complete": complete, "inventory_complete": True,
+            "unclassified": unclassified, "pending_retirement": sorted(pending),
+            "missing_preserved": sorted(missing), "active_child": active_child,
+            "checked_at": time.time()}
+
+
+def invalidate_closeout(record):
+    record["state"] = "closeout_pending"
+    record["closeout"] = {"scope": "task_root", "complete": False, "inventory_complete": False,
+                          "unclassified": None, "pending_retirement": None, "missing_preserved": None,
+                          "checked_at": time.time()}
+
+
+def refresh_closeout(root, record):
+    invalidate_closeout(record)
+    try:
+        record["closeout"] = closeout_status(root, record)
+    except (MaterializationError, OSError):
+        save(root, record)
+        raise
+    record["state"] = "finished" if record["closeout"]["complete"] else "closeout_pending"
+
+
 def finish(root, owner):
     root, record = root_record(root, owner)
     if alive(record.get("child_pgid"), group=True):
         raise MaterializationError("finish refuses an active child process group")
     with lock_root(root, owner):
+        root, record = root_record(root, owner)
+        if alive(record.get("child_pgid"), group=True):
+            raise MaterializationError("finish refuses an active child process group")
         removed = []
         retained = []
         inventory_complete = False
         record["outcome_before_finish"] = record.get("outcome_before_finish", record.get("recovered_from", record["state"]))
+        invalidate_closeout(record)
         try:
             # Inventory before deletion; unreadable contents are not a green cleanup.
             for directory, dirs, files in os.walk(root, followlinks=False,
@@ -511,10 +972,12 @@ def finish(root, owner):
                     if relative not in (STATE, LOCK):
                         retained.append(relative)
             inventory_complete = True
+            preserved = {item["path"] for output in record.get("outputs", [])
+                         if output["kind"] in ("evidence", "unique") for item in output["files"]}
             for entry in record["inputs"]:
-                if remove_unchanged(root, entry):
+                if entry["path"] not in preserved and remove_unchanged(root, entry):
                     removed.append(entry["path"])
-            record["state"] = "finished"
+            record["state"] = "closeout_pending"
         except KeyboardInterrupt:
             record["state"] = "cleanup_interrupted"
             raise
@@ -527,6 +990,8 @@ def finish(root, owner):
                                  "inventory_complete": inventory_complete,
                                  "finished_at": time.time()}
             save(root, record)
+        refresh_closeout(root, record)
+        save(root, record)
         return record
 
 
@@ -556,7 +1021,8 @@ def recover(root, owner):
 def cleanup_summary(record):
     """Project declared-input cleanup scope and counts; unknown stays unknown.
 
-    Only declared inputs are ever removed. Counts are reported only when the
+    This finish-only projection reports declared inputs; output retirement is
+    separate. Counts are reported only when the
     recorded inventory is complete; a missing, null, or failed inventory stays
     unknown instead of implying an emptied directory. Paths are never echoed.
     """
@@ -578,6 +1044,15 @@ def receipt_summary(record):
               ("state", "charged_bytes", "max_total_bytes", "outcome_before_finish")
               if key in record}
     result["receipt_path"] = str(Path(record["root"]) / STATE)
+    if "capacity_policy" in record:
+        result["capacity_policy"] = {key: record["capacity_policy"][key] for key in
+                                     ("minimum_free_bytes", "effective_minimum_free_bytes")
+                                     if key in record["capacity_policy"]}
+    if "capacity" in record:
+        result["capacity"] = {key: record["capacity"][key] for key in
+                              ("scope", "initial_free_bytes", "initial_sampled_at",
+                               "latest_free_bytes", "latest_sampled_at",
+                               "min_free_bytes", "min_sampled_at") if key in record["capacity"]}
     runs = record.get("runs")
     if isinstance(runs, list) and runs and isinstance(runs[-1], dict):
         result["last_run"] = {key: runs[-1][key] for key in ("state", "returncode")
@@ -585,6 +1060,18 @@ def receipt_summary(record):
     cleanup = cleanup_summary(record)
     if cleanup is not None:
         result["cleanup"] = cleanup
+    if "outputs" in record:
+        result["output_count"] = len(record["outputs"])
+    closeout = record.get("closeout")
+    if isinstance(closeout, dict):
+        result["closeout"] = {"scope": "task_root", "complete": closeout["complete"],
+                              **{key + "_count": len(closeout[key]) if isinstance(closeout.get(key), list) else None for key in
+                                 ("unclassified", "pending_retirement", "missing_preserved")}}
+    retirement = record.get("output_retirement")
+    if isinstance(retirement, dict):
+        result["output_retirement"] = {"scope": "registered_outputs", "complete": retirement["complete"],
+                                       **{key + "_count": len(retirement[key]) for key in
+                                          ("removed", "retained", "missing", "directories_removed")}}
     return result
 
 
@@ -594,9 +1081,10 @@ def _main(argv=None):
     p = sub.add_parser("prepare")
     p.add_argument("--manifest", required=True)
     p.add_argument("--root", required=True)
+    p.add_argument("--capacity-config", help="explicit physical JSON with minimum_free_bytes; no implicit machine policy")
     p.add_argument("--summary", action="store_true",
                    help="print outcome fields and the full receipt path instead of the full JSON")
-    for command in ("run", "finish", "recover"):
+    for command in ("run", "finish", "recover", "register-output", "retire"):
         p = sub.add_parser(command)
         p.add_argument("--root", required=True)
         p.add_argument("--owner", required=True)
@@ -604,20 +1092,37 @@ def _main(argv=None):
                        help="print outcome fields and the full receipt path instead of the full JSON")
         if command == "run":
             p.add_argument("--arm", required=True)
+            p.add_argument("--capacity-config", help="select or retain this task's explicit capacity config")
             p.add_argument("--poll-interval", type=float, default=0.1)
             p.add_argument("argv", nargs=argparse.REMAINDER)
+        elif command == "register-output":
+            p.add_argument("--manifest", required=True,
+                           help="JSON with exact in-root path, kind, consumer and rebuild_from for disposable payloads")
+            p.add_argument("--replace", action="store_true",
+                           help="explicitly reclassify and resnapshot one existing exact registration")
+        elif command == "retire":
+            p.add_argument("--consumer", required=True)
+            p.add_argument("--consumed", action="store_true", required=True,
+                           help="assert all consumers finished; retire only unchanged registered rebuildable/transport files")
     args = parser.parse_args(argv)
     try:
         if args.command == "prepare":
             with open(args.manifest) as f:
-                result, code = prepare(json.load(f), args.root), 0
+                result, code = prepare(json.load(f), args.root, capacity_config=args.capacity_config), 0
         elif args.command == "finish":
-            result, code = finish(args.root, args.owner), 0
+            result = finish(args.root, args.owner)
+            code = EXIT.get(result["state"], 0)
         elif args.command == "recover":
             result, code = recover(args.root, args.owner), 0
+        elif args.command == "register-output":
+            with open(args.manifest) as f:
+                result, code = register_output(args.root, args.owner, json.load(f), replace=args.replace), 0
+        elif args.command == "retire":
+            result, code = retire(args.root, args.owner, args.consumer, consumed=args.consumed), 0
         else:
             command = args.argv[1:] if args.argv[:1] == ["--"] else args.argv
-            result, code = run(args.root, args.owner, args.arm, command, args.poll_interval)
+            result, code = run(args.root, args.owner, args.arm, command, args.poll_interval,
+                               capacity_config=args.capacity_config)
         print(json.dumps(receipt_summary(result) if args.summary else result, sort_keys=True))
         return code
     except (MaterializationError, OSError, ValueError, KeyError) as e:

@@ -130,6 +130,31 @@ Prefer:
 
 Do not globally shrink type or hide overflow.
 
+### Complete Operational Table Rows
+
+Use this case for request, log or audit tables whose identifiers and counts must
+remain exact. Treat the row as the reading unit: request object, result, source
+time, version, traffic label, original-record action and count meaning must stay
+associated after wrapping. Preserve the supplied values; shortening an identifier
+or dropping the subject of a zero count does not repair readability.
+
+For maintainer calibration, compare healthy and fixed-height rows with the same
+long path and count text only when the task supplies or authorizes that control.
+An ordinary read-only audit does not require creating a fault version. On the
+actual populated page, check rendered text fragments against both horizontal
+and vertical cell bounds, then inspect the screenshots. Wrapping can fix
+horizontal overflow while the next line remains clipped by a row or inner wrapper.
+Use the longest real field and a multi-digit count, not only the first short row.
+Keep normal vertical table scrolling distinct from clipping inside a cell: scroll
+to the remaining records before judging a partially visible viewport-edge row.
+
+Execute the original-record action and compare its selected identity and time
+range with that row. Wait for the matching record body, not merely its URL or
+query editor. A model readback, an enabled wrapping option or an HTTP 200 response
+does not complete this reading and handoff check. Stop when the populated rows
+and handoff satisfy the existing page contract; do not widen a table repair into
+unrelated auth, deployment or backend work.
+
 ## Layout And Composition
 
 Judge the whole page before local pixel alignment.
@@ -297,6 +322,42 @@ If imagery is a stable identity cue, missing media needs an intentional visible
 state or an explicitly chosen reflow; a blank gap or text crossing into the next
 column is not a healthy empty state. A successful image request in other rows
 does not verify the missing-media branch.
+
+### Optional Visual Assets Must Collapse
+
+When a thumbnail, avatar, cover, icon, or other visual asset is optional, the
+no-asset branch must collapse the reserved visual slot rather than preserve a
+blank hole. Inspect a real populated row, a row without the asset, and a failed
+asset at the same viewport and with long adjacent text. The text must reflow into
+the freed width or into an intentional compact slot; it must not cross columns,
+leave a misleading empty frame, or expose a broken-image control. If the product
+instead reserves space for alignment, that choice needs a visible intentional
+empty state and must still keep labels, actions, and row height stable. A loaded
+asset elsewhere in the list does not verify this branch.
+
+For a hardware catalog or topology that prefers real photographs, exercise the
+existing media checks with these cases:
+
+- Resolve the recorded model and variant from the project's authoritative data.
+  Look for a matching product photograph in approved or authoritative sources
+  before accepting that none is available. Verify its identity and provenance;
+  visual resemblance or a nearby model name does not establish a match. Preserve
+  a verified photograph as the preferred view; cut out its background only when
+  permitted and the crop retains identifying features.
+- Keep an explicitly labeled schematic when the exact photograph is unavailable,
+  the model is unknown, or the photograph cannot decode. Do not substitute a
+  similar device or remove the existing illustration merely because no matching
+  photograph was found. Retain necessary unknown-model and source information.
+- Inspect a normal photograph and the no-photo/unknown-model branches. In an
+  authorized isolated target, also fail the photograph's actual browser decode
+  or request, then inspect the visible fallback. A manually selected schematic
+  does not test the image-error branch. Preserve the original target in audit-only
+  mode and mark that branch unverified when no safe probe is authorized.
+- Open the resulting screenshots at the required widths. Check that each image
+  or schematic remains recognizable and its caption stays inside its allocated
+  area without overlapping the image or adjacent text. Use geometry to explain
+  a visible collision; a successful request or nonzero image size cannot prove
+  the right model or a usable fallback.
 
 Classify media before calling it broken:
 

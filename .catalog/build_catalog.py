@@ -145,7 +145,7 @@ for f in sorted(glob.glob(f"{BASE}/designer-skills/*/skills/*/SKILL.md")):
 total += len(rows); out.append("\n".join(rows) + "\n")
 
 # 7. taste-skill
-section("taste-skill (14)",
+section("taste-skill (13)",
         "Frontend/diseño anti-slop: landing, portfolios, rediseños, calidad Awwwards, gen. de imágenes.")
 rows = []
 for f in sorted(glob.glob(f"{BASE}/taste-skill/*/SKILL.md")):
@@ -298,7 +298,7 @@ rows.append(entry(fm.get("name","brag"), clean(fm.get("description",""), 300), f
 total += len(rows); out.append("\n".join(rows) + "\n")
 
 # 22. emilkowalski-skills
-section("emilkowalski-skills (13)",
+section("emilkowalski-skills (20)",
         "Skills de animación/craft UI de Emil Kowalski (Vercel, Sonner/Vaul, animations.dev).")
 rows = []
 for f in sorted(glob.glob(f"{BASE}/emilkowalski-skills/skills/*/SKILL.md")):
@@ -576,6 +576,26 @@ for repo in ["shadcn-skills", "magic-ui", "storybook-skills", "playwright-skills
     for f in sorted(glob.glob(f"{BASE}/{repo}/**/SKILL.md", recursive=True)):
         fm = frontmatter(read(f))
         rows.append(entry(fm.get("name", os.path.basename(os.path.dirname(f))), clean(fm.get("description",""), 240), os.path.dirname(f), repo))
+total += len(rows); out.append("\n".join(rows) + "\n")
+
+# 48. anti AI slop [batch 2026-11-26 b]
+section("Anti AI slop: Vercel, Uizze, ThinkUI (batch 2026-11-26)",
+        "vercel-agent-skills (oficial Vercel Labs, MIT). uizze-skills: gratis sin cuenta, MCP de pago opcional. thinkui-skills: thinkui-anti-slop funciona solo; thinkui necesita el MCP de pago de ThinkUI.")
+rows = []
+for repo in ["vercel-agent-skills", "uizze-skills", "thinkui-skills"]:
+    for f in sorted(glob.glob(f"{BASE}/{repo}/*/SKILL.md")):
+        fm = frontmatter(read(f))
+        rows.append(entry(fm.get("name", os.path.basename(os.path.dirname(f))), clean(fm.get("description",""), 240), os.path.dirname(f), repo))
+total += len(rows); out.append("\n".join(rows) + "\n")
+
+# 49. design craft batch [2026-11-26 c]
+section("Design craft: Jakub Krehel, Refero, design-review, Libraries.dev, Meng To (batch 2026-11-26)",
+        "jakubkrehel-skills (better-ui y familia, MIT). refero-design (MIT). superfuture-design-review (sin LICENSE; se quitó su ping de uso oculto). libraries-dev (MIT). mengto-skills: 226 skills de Meng To (web-design, 3d, games, illustration, media, ui...; demos omitidos, MIT).")
+rows = []
+for repo in ["jakubkrehel-skills", "refero-design", "superfuture-design-review", "libraries-dev", "mengto-skills"]:
+    for f in sorted(glob.glob(f"{BASE}/{repo}/**/SKILL.md", recursive=True)):
+        fm = frontmatter(read(f))
+        rows.append(entry(fm.get("name", os.path.basename(os.path.dirname(f))), clean(fm.get("description",""), 220), os.path.dirname(f), repo))
 total += len(rows); out.append("\n".join(rows) + "\n")
 
 out.insert(3,f"\n**Total: {total} entradas.**\n")

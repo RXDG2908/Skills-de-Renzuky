@@ -8,7 +8,7 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const skillRoot = path.resolve(__dirname, '..');
+const skillRoot = path.resolve(__dirname, '..', 'archify');
 const repoRoot = path.resolve(skillRoot, '..');
 
 test('guide page: checked-in HTML is reproducible from the shared recipe source', () => {
@@ -39,19 +39,13 @@ test('guide page: ships bilingual recipes and syntactically valid interaction co
     staticVersionLabel?.[1],
     `Scenario guide / ${releaseIdentity} / v${packageVersion}`,
   );
-  assert.match(html, /Question-first diagramming/);
-  assert.match(html, /先问题，后图表/);
-  assert.match(html, /archify guide &quot;your scenario&quot;|archify guide "your scenario"/);
 
   const dataMatch = html.match(/<script id="guide-data" type="application\/json">([\s\S]*?)<\/script>/);
   assert.ok(dataMatch);
   const data = JSON.parse(dataMatch[1]);
-  assert.equal(data.length, 11);
-  assert.equal(data.filter((recipe) => recipe.type === 'workflow').length, 3);
   assert.ok(data.every((recipe) => recipe.en.prompt && recipe.zh.prompt && recipe.proof));
+  assert.ok(data.some((recipe) => recipe.id === 'layout-repair'));
   assert.match(html, /gallery\.html#proof-/);
-  assert.match(html, /Open verified example/);
-  assert.match(html, /打开验证成品/);
 
   const scriptMatch = html.match(/<script>\n([\s\S]*?)\n  <\/script>\n<\/body>/);
   assert.ok(scriptMatch);

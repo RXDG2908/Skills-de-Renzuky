@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 function linguistGenerated(relativePath) {
   const output = execFileSync(
@@ -18,7 +18,7 @@ function linguistGenerated(relativePath) {
 test('repository language metadata separates generated artifacts from implementation source', () => {
   for (const generatedPath of [
     'archify/assets/template.html',
-    'archify/examples/web-app-rendered.html',
+    'examples/web-app-rendered.html',
     'examples/web-app.html',
     'docs/cases/mco-runtime.architecture.html',
     'docs/gallery.html',

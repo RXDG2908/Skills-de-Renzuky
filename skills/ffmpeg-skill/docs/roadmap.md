@@ -20,13 +20,10 @@ minor and `fix` PRs into a patch, so each block below is one or two `feat` PRs p
   later used for an unrelated release (the table above), and the items of it that did ship are
   listed there under the release that shipped them.
 
-The released version today is **2.22.3** (notes in CHANGELOG.md); **2.2.1** — `render.py`, `caption.py --mode mux` and
-`sequence.py` now check every input before any work, as `join.py --list` (2.2.0) does: every
-missing or broken TTS/render segment is named at once (`--on-missing skip` joins the rest). 2.1.0: `render.py --export-timeline` hands the cut to an
-editor as FCPXML, CMX 3600 EDL or OpenTimelineIO (clips, speed, dissolves, music bed, chapter
-markers; everything else listed as `not_exported`), plus the eval-24 follow-up that stops
-`export.py` calling a BT.2020 SDR source HDR. 2.0.0 made the five changes 1.10.0 announced
-(docs/contract.md "What 2.0 changed"). Tool count still 42.
+The released version today is **4.16.1** (notes in CHANGELOG.md); **4.0.0** (notes in CHANGELOG.md), the third deliberate break: the 12 core tools keep
+the stable promise and the rest are `beta`; a platform export meets its loudness by default (`--no-normalize` keeps
+3.x's report-only); a stream-copy join of AAC clips that would drift more than 50 ms is refused; and a standalone
+review page shows a project's plan and result (docs/contract.md "What 4.0 changed"). Tool count still 42.
 
 | version | state | evidence |
 |---|---|---|
@@ -63,6 +60,10 @@ markers; everything else listed as `not_exported`), plus the eval-24 follow-up t
 | 1.24.1 | shipped, evaluated (eval 23b) | `caption.py --karaoke-style word` (#276, #278): one ASS Dialogue event per word, active word scaled by `--karaoke-scale` (default 112%) and emboldened, past/upcoming words coloured -- not a colour-only sweep. `loudness.py`'s stream-copy branch gains `-movflags +faststart` (#277, #275), fixing a `render.py --template ... --normalize` delivery that lost faststart. Eval 23b's `kw1`/`ff1` prompts (`evals/results/iteration-23b.json`) confirm both for real: the generated ASS carries `\fscx112\fscy112` on the active word, and a loudness-normalised template-youtube delivery still has `moov` before `mdat`, with `check.py`'s loudness/true-peak rows PASS |
 | 1.25.0 | shipped, evaluated (eval 23b) | `chore:` release bump; closes the remaining mp4 stream-copy paths over to `-movflags +faststart` (#279). No script API change, tool count still 42. Covered by eval 23b alongside 1.24.1 -- same faststart code path, no regression found |
 | 2.0.0 | shipped | see "2.0.0 — the announced breaks" below |
+
+The table and the per-version blocks below end at 2.0.0. Releases after it (2.1 onward and 3.x)
+have no row and no block of their own here: `CHANGELOG.md` is their record. The "released version"
+sentence above follows them, and the "Eval 25" block records one evals run on 2.1/2.2.
 
 ## 1.8.0 — one-call delivery, quieter checks, encoder flags (shipped + evaluated, eval 8)
 
@@ -228,8 +229,10 @@ encode because `export.py` ran without `--normalize` first.
 - `export.py` presets for shorts / tiktok / linkedin as named targets (today aliases of
   reels / youtube), `youtube-hdr` (HEVC Main10 HDR10 kept), `youtube-av1`; a preset carries its
   loudness spec so `--normalize` and `check.py` read one table.
-- `look.py --best-frame` picks a thumbnail candidate by sharpness and exposure (measured, no
-  content judgement) and writes it at the platform's thumbnail size; `report.py` embeds it.
+- **Not shipped:** `look.py --best-frame` (a thumbnail candidate picked by measured sharpness and
+  exposure, written at the platform's thumbnail size and embedded by `report.py`) was planned for
+  this release and was never built. No released version has the flag; `look.py --at` with a time
+  the caller chooses is what exists.
 - Eval 15 on the delivery prompts (`dl1`–`dl8`), three repeats, measuring the encode count per
   delivery rather than pass/fail alone.
 

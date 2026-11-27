@@ -53,6 +53,7 @@ class SourceFreshnessTests(unittest.TestCase):
 
     def retrieve(self, *extra):
         result = self.cli("retrieve", "--business-outcome", "Reuse the verified provider contract.",
+                          "--filesystem-scope", str(self.repo),
                           "--outcome-term", "reusable", "--query", "reusable", "--term", "reusable",
                           "--session-id", "fixture", "--json", *extra)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -63,6 +64,47 @@ class SourceFreshnessTests(unittest.TestCase):
     def complete(self, run):
         return self.cli("complete", "--run", run["run_id"], "--session-id", "fixture",
                         "--reuse", self.candidate["candidate_id"] + "=reuse the opened verified contract", "--json")
+
+    def install_failing_git(self):
+        binary = shutil.which("git", path=self.env["PATH"])
+        bin_dir = self.root / "bin"
+        bin_dir.mkdir()
+        wrapper = bin_dir / "git"
+        wrapper.write_text(
+            "#!" + sys.executable + "\nimport os, sys\n"
+            "args = sys.argv[1:]\n"
+            "mode = os.environ.get('PRIOR_WORK_FIXTURE_FAIL_GIT')\n"
+            "if len(args) > 2 and ((mode == 'head' and args[2] == 'rev-parse') "
+            "or (mode == 'diff' and args[2] == 'diff')):\n"
+            "    sys.exit(128)\n"
+            "os.execv(" + repr(binary) + ", [" + repr(binary) + ", *args])\n")
+        wrapper.chmod(0o755)
+        self.env["PATH"] = str(bin_dir) + os.pathsep + self.env["PATH"]
+
+    def test_git_probe_failure_retries_same_run_without_another_search(self):
+        run = self.retrieve()
+        self.install_failing_git()
+        for mode in ("head", "diff"):
+            with self.subTest(mode=mode):
+                self.env["PRIOR_WORK_FIXTURE_FAIL_GIT"] = mode
+                result = self.complete(run)
+                self.assertEqual(result.returncode, 2, result.stdout)
+                self.assertIn("retry the same command", result.stderr)
+                self.assertNotIn("retrieve again", result.stderr)
+                self.env.pop("PRIOR_WORK_FIXTURE_FAIL_GIT")
+                self.assertEqual(self.complete(run).returncode, 0)
+                self.assertEqual(self.cli("check", "--session-id", "fixture", "--json").returncode, 0)
+
+    def test_git_access_recovery_does_not_accept_a_changed_scope(self):
+        run = self.retrieve()
+        self.install_failing_git()
+        self.env["PRIOR_WORK_FIXTURE_FAIL_GIT"] = "head"
+        self.assertEqual(self.complete(run).returncode, 2)
+        self.env.pop("PRIOR_WORK_FIXTURE_FAIL_GIT")
+        (self.source / "new.md").write_text("A newly available reusable contract.\n")
+        result = self.complete(run)
+        self.assertEqual(result.returncode, 2, result.stdout)
+        self.assertIn("working scope changed; retrieve again", result.stderr)
 
     def test_unrelated_commit_and_identical_rebase_preserve_verified_evidence(self):
         run = self.retrieve()
@@ -264,6 +306,21 @@ class SourceFreshnessTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 2, result.stdout)
                 self.assertIn("scope dependencies changed", result.stderr)
 
+    def test_unresolved_required_coverage_fails_before_git_probes(self):
+        run = self.retrieve()
+        path = Path(run["run_path"])
+        self.install_failing_git()
+        self.env["PRIOR_WORK_FIXTURE_FAIL_GIT"] = "head"
+        for status in ("partial", "failed", "manual_required"):
+            with self.subTest(status=status):
+                payload = json.loads(path.read_text())
+                payload["coverage"][0]["status"] = status
+                path.write_text(json.dumps(payload))
+                result = self.complete(run)
+                self.assertEqual(result.returncode, 2, result.stdout)
+                self.assertIn("Required carriers are unresolved: ['docs']", result.stderr)
+                self.assertFalse((self.root / "state" / "receipts").exists())
+
     def test_new_requirement_still_invalidates_the_old_run(self):
         run = self.retrieve()
         event = {"hook_event_name": "UserPromptSubmit", "session_id": "fixture",
@@ -276,11 +333,15 @@ class SourceFreshnessTests(unittest.TestCase):
         self.assertIn("newer prompt", self.complete(run).stderr)
 
     def test_source_root_outside_git_preserves_nested_repository_support(self):
+        project = self.root / "project"
+        project.mkdir()
+        self.repo.rename(project / "repo")
+        self.repo = project / "repo"
         payload = json.loads(self.manifest.read_text())
-        payload["sources"][0]["root"] = str(self.root)
+        payload["sources"][0]["root"] = str(project)
         payload["sources"][0]["includes"] = ["**/*.md"]
         self.manifest.write_text(json.dumps(payload))
-        run = self.retrieve()
+        run = self.retrieve("--filesystem-scope", str(project))
         self.assertEqual(self.candidate["source_scope"], "legacy")
         self.assertEqual(self.complete(run).returncode, 0)
         (self.repo / "unrelated.txt").write_text("outside source root Git proof\n")

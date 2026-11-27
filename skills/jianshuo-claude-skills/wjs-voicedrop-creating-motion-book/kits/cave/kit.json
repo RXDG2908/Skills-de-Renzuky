@@ -1,0 +1,15 @@
+{
+ "name": "cave",
+ "label": "洞穴岩画（赭土岩壁带起伏明暗与裂纹、炭笔粗边＋喷点毛边＋赭石/白垩平涂、红赭手印、岩刻齿轮为贯穿物；数据用石柱/炭刻曲线/岩面十字）",
+ "grammar": "y1_kurzgesagt（图示）＋t3_finance_chart（拆块式图表，换成石柱/炭线/十字）",
+ "recipe": "01_cave",
+ "fits": "金融×AI、规则/机器/系统类叙事、‘把直觉写成规则’的古老对现代反差、数据概念多的章（柱图含负值、曲线、四象限、占比）、一镜一个主数字",
+ "avoid": "需要精细写实人脸/温暖情绪的人物故事；密表、细刻度、多系列折线（线宽≥10px 画不下）；热力图/矩阵；医学机制",
+ "from_book": "达利欧机器（dalio-trading-machine）",
+ "fonts": [],
+ "fonts_note": "不另带字体：标题/标签用引擎自带 PuHui-Heavy / PuHui-Bold（思源黑体 GB2312 子集，OFL 1.1）",
+ "palette": "岩壁 #CE925A/#6E4426/#B6643A｜炭 #21150D｜红赭 #A8331F（下行/风险/警示/结论）｜赭黄 #E3A526（上行/黄金/alpha）｜白垩 #F0DFBF（字）｜砂岩 #E8CE9A（石板底，配炭字 #2B1A12）｜野牛褐 #8C3D22（股票）｜炭灰蓝 #566D78（少量，增长）｜手印 #8E2A1A",
+ "api": "K.bg K.finish K.text K.stone K.plate K.popText K.callout K.tag K.stamp K.arrow K.hand K.icons(bison/sun/wave/human/arrow/coin) K.icon K.gear K.bars K.line K.quad K.shape K.ink K.slab K.rough K.poly K.smooth K.chapterCard K.cardCenter K.subtitle K.at K.pop K.once K.t0 K.round K.circle K.world K.C K.CHAPTER_NAMES",
+ "notes": "统一画法：K.shape(填充形)/K.ink(炭线)＝喷点毛边＋炭边＋平涂，炭颗粒每1/9秒平移『沸腾』；K.bg 必须每镜先调（缓存岩壁、同时设炭线沸腾时间），K.finish 最后调（整层叠岩面明暗颗粒＋火光＋字幕带压暗）。文字平涂白垩＋炭边，石板标签＝砂岩底＋炭字。K.bars(c,[{v,label,col?,hi?}],{x,y,w,h,prog,fmt}) 石柱含负值（负柱红向下）；K.line(c,pts,{prog,segCol,marks,axes,zero}) 炭刻曲线可描点挂标签；K.quad(c,{cols,rows,cells:[{label,sub,icon,hi,hand}],prog}) 岩面十字；K.gear(c,x,y,r,{lit,label,minis}) lit<1 只剩虚线轮廓（未完成草图）、minis 咬合小齿轮（每个代表一类资产）。图标：野牛=股票、太阳=黄金、波浪=债、人形、箭头、币=现金。线宽≥10px、字≥52px。章节卡：顶部 N 站进度点（N=章数）＋第 n 章＋砂岩石板章名＋大齿轮刻章号；换贯穿物改 K.cardCenter(c,lt,t,n)。",
+ "placeholder_bg": "K.bg(c, t, {})"
+}

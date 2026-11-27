@@ -1,0 +1,120 @@
+# folder	upstream	subpath (optional). Used to check skills for upstream updates.
+Agent-Reach	Panniantong/Agent-Reach	
+MotionLoom	lenhonbp/MotionLoom	
+OpenMontage	calesthio/OpenMontage	
+PuppetLoom	CheshireMew/PuppetLoom	
+VoiceStudio	debpalash/VoiceStudio	
+ae-agent-skills	yumehiko/ae-agent-skills	
+agent-skills-addyosmani	addyosmani/agent-skills	
+animation-principles	dylantarre/animation-principles	
+ant-design	ant-design/ant-design	.agents/skills
+anthropic-skills-official	anthropics/skills	
+archify	tt-a1i/archify	
+awesome-claude-code	hesreallyhim/awesome-claude-code	
+awesome-claude-design	VoltAgent/awesome-claude-design	
+awesome-claude-skills	ComposioHQ/awesome-claude-skills	
+awesome-design-skills	bergside/awesome-design-skills	
+awesome-gamedev-agent-skills	gamedev-skills/awesome-gamedev-agent-skills	
+awesome-ux-skills	tommyjepsen/awesome-ux-skills	
+behisecc-awesome-claude-skills	BehiSecc/awesome-claude-skills	
+brag	latent-spaces/brag	
+cadquery-skills	gAmUssA/cadquery-skills	
+caveman	JuliusBrussee/caveman	skills
+character-animation-skill	karem505/character-animation-skill	
+claude-ads	AgriciDaniel/claude-ads	
+claude-code-video-toolkit	wilwaldon/Claude-Code-Video-Toolkit	
+claude-quickstarts	anthropics/claude-quickstarts	
+claude-remotion-skill	haidrrrry/claude-remotion-skill	
+claude-video	bradautomates/claude-video	
+content-skills	vyralcontent/content-skills	
+cut-as-code	WhiteTowerAI/cut-as-code	
+cut-video	louisedesadeleer/cut-video	
+daymade-claude-code-skills	daymade/claude-code-skills	
+designer-skills	Owl-Listener/designer-skills	
+ecc-affaan-skills	affaan-m/ECC	skills
+ecc-video-editing	mit-network/everything-claude-code	skills/video-editing
+emilkowalski-skills	emilkowalski/skills	
+everything-claude-code	affaan-m/ECC	
+fabricjs	fabricjs/fabric.js	
+ffmpeg-skill	kajisho5/ffmpeg-skill	
+gpt-image2-layered-psd	JongLeePc/gpt-image2-layered-psd	
+html-anything-skills	nexu-io/html-anything	
+html-ppt-skill	lewislulu/html-ppt-skill	
+huashu-design	alchaincyf/huashu-design	
+hyperframes-official	heygen-com/hyperframes	skills
+img2game2d	MrFaraidun/img2game2d	
+impeccable	pbakaus/impeccable	.claude
+jianshuo-claude-skills	jianshuo/claude-skills	
+karpathy-skills	multica-ai/andrej-karpathy-skills	
+live2d-agent-kit	Ariakage/live2d-agent-kit	
+live2d-from-art	fifteen42/live2d-from-art	
+loom	uilianks/loom	
+master-skills	Jakeschincariol/master-skills	
+mattpocock-skills	mattpocock/skills	
+minecraft-agent-skills	Jahrome907/minecraft-agent-skills	
+minecraft-dev-skill	Extez61/minecraftdevelopment-skill	
+minecraft-forge-skills	mrquentin/minecraft-skills	
+minecraft-mod-builder	Riloox/minecraft-mod-builder	
+minecraft-mod-dev	chouzz/minecraft-mod-dev	
+motion-design-skill	LottieFiles/motion-design-skill	
+motion-dev-animations-skill	199-biotechnologies/motion-dev-animations-skill	
+motion-skills	iart-ai/motion-skills	
+onewave-claude-skills	OneWave-AI/claude-skills	
+open-design-skills	nexu-io/open-design	skills
+openscad-skills	joaorura/openscad-skills	
+pixel2motion	nolangz/pixel2motion	
+remotion-ffmpeg-video-skill	albertpikkop/remotion-ffmpeg-video-skill	
+remotion-skills-official	remotion-dev/skills	
+rondoflow	rondoflow/rondoflow	
+scenario-skills	scenario-labs/skills	
+security-audit-skill	cloudflare/security-audit-skill	
+shader-skills	gokayfem/shader-skills	
+social-media-skills	social-media-skills/skills	
+sourcepawn-l4d2	Mart-User/sourcepawn-l4d2	
+spine-animation-ai	GenielabsOpenSource/spine-animation-ai	
+superpowers	obra/superpowers	
+supabase-agent-skills	supabase/agent-skills	
+svg-character-animator	molauu/svg-character-animator	
+talking-head-rough-cut	vincentventalon/my-claude-skills	
+video-editing-ffmpeg-whisper	6missedcalls/video-editing-skill	
+video-editor-plugin	ElSalvatore-sys/video-editor-plugin	
+video-motion-craft	vibegameengine/video-motion-craft	
+vertical-video-editing-skills	nopefallacy/vertical-video-editing-skills	
+video-production-skills	Pluviobyte/video-production-skills	
+video-use	browser-use/video-use	
+ykdojo-yt-dlp	ykdojo/safeclaw	
+emilkowalski-skills	emilkowalski/skills	skills
+taste-skill	Leonxlnx/taste-skill	skills
+ui-ux-pro-max	nextlevelbuilder/ui-ux-pro-max-skill	.claude/skills
+shadcn-skills	shadcn-ui/ui	skills
+magic-ui	magicuidesign/magicui	skills
+storybook-skills	storybookjs/storybook	code/lib/claude-plugin
+playwright-skills	microsoft/playwright	packages/playwright-core/src/tools/skills
+motion-improve	motiondivision/motion	.agents/skills/improve
+vercel-agent-skills	vercel-labs/agent-skills	skills
+uizze-skills	uizze/uizze	skills
+thinkui-skills	Dionisselami/thinkui	skills
+jakubkrehel-skills	jakubkrehel/skills	skills
+refero-design	referodesign/refero_skill	skills
+superfuture-design-review	Superfuture/design-review	design-review
+libraries-dev	Jakubantalik/Libraries.dev	skills
+mengto-skills	MengTo/Skills	agent-skills
+motion-skills/ad-video-skills	iart-ai/ad-video-skills	
+motion-skills/b-roll-skills	iart-ai/b-roll-skills	
+motion-skills/data-animation-skills	iart-ai/data-animation-skills	
+motion-skills/ecommerce-video-skills	iart-ai/ecommerce-video-skills	
+motion-skills/explainer-video-skills	iart-ai/explainer-video-skills	
+motion-skills/freelance-motion-skills	iart-ai/freelance-motion-skills	
+motion-skills/generative-illustration-skills	iart-ai/generative-illustration-skills	
+motion-skills/javascript-animation-skills	iart-ai/javascript-animation-skills	
+motion-skills/kinetic-typography-skills	iart-ai/kinetic-typography-skills	
+motion-skills/lower-thirds-skills	iart-ai/lower-thirds-skills	
+motion-skills/manim-skills	iart-ai/manim-skills	
+motion-skills/map-animation-skills	iart-ai/map-animation-skills	
+motion-skills/motion-design-skills	iart-ai/motion-design-skills	
+motion-skills/talking-head-skills	iart-ai/talking-head-skills	
+motion-skills/text-message-video-skills	iart-ai/text-message-video-skills	
+motion-skills/tiktok-video-skills	iart-ai/tiktok-video-skills	
+motion-skills/web-animation-skills	iart-ai/web-animation-skills	
+motion-skills/webgl-animation-skills	iart-ai/webgl-animation-skills	
+motion-skills/youtube-video-skills	iart-ai/youtube-video-skills	

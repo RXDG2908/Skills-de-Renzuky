@@ -27,15 +27,50 @@ Report which gate actually passed; a same-repository release is not a successful
 helper attestation. If no applicable gate is defined, resolve the publication
 contract before pushing rather than inventing a readiness claim.
 
-## Integrate current main before binding review
+<a id="integrate-current-main-before-binding-review"></a>
+
+## Separate source review from current publication admission
 
 Resolve the named remote's current main branch through GitHub Operations'
 [publication preflight](https://github.com/daymade/claude-code-skills/blob/main/github-ops/references/pr_operations.md#coordinate-publication-before-expensive-checks).
 Apply the repository's update/check policy before freezing the candidate. Integrate
 when that policy, a conflict or changed validation inputs require it; preserve
-parallel work. An unrelated base advance alone does not require a new PR head or
-another CI run. Keep the final-tree comparison, version checks and exact-candidate
-review binding; do not reopen unrelated Skills merely because main advanced.
+parallel work.
+
+Independent review and its receipt bind the exact source commit. For a PR from
+a non-default branch, the repository's publication gates may admit that same
+commit through a real three-way merge projection against one fresh full base.
+An unrelated base advance with a clean projection preserves the reviewed head;
+it does not require integration, a new binding or another CI run. A conflict,
+an actual version-counter collision or changed source requires reconciliation
+and a binding for the resulting exact candidate. Review only the changed delta
+and reuse unaffected evidence.
+
+### Case: two releases share a plugin version
+
+The release executor checks the owning plugin, not just the edited Skill name,
+before freezing review. Two different Skill directories can share one registered
+plugin version; their releases can collide in the manifest even when their
+reference files do not overlap. Inspect the current base and open changes for
+that plugin, its shared manifest/CHANGELOG and validation dependencies. Coordinate
+the order with any actual writer through the existing publication preflight;
+an empty coordination registry is not an exclusive publication window.
+
+For example, if another release of the same suite lands first, derive the next
+version from that immutable base and preserve its changelog entry. Freeze and
+review the resulting candidate. If reconciliation occurs after review, inspect
+the actual distribution and dependency delta before choosing normal review or
+the opt-in rebind procedure. An unchanged edited reference alone is insufficient:
+a sibling Skill or shared validation input may have changed. Reuse unaffected
+behavior evidence; do not rerun it merely to obtain a newer timestamp or treat it
+as evidence for the changed delta. Finish through the existing version, review,
+CI and exact-head merge gates. This early conflict check is executor procedure;
+the release helper does not discover or reserve other writers' work.
+
+After integration changes a move/deletion candidate, repeat inbound-reference verification
+on the entire final tree, including consumers outside the original diff. Follow
+[Docs Cleaner's reference-maintenance procedure](https://github.com/daymade/claude-code-skills/blob/main/daymade-docs/docs-cleaner/SKILL.md#updating-references-to-a-file-you-moved-or-deleted)
+before binding review; retain its checks for forms outside the repository's checker.
 
 If a stale marketplace guard blocks the change, integrate main first. Rebuild any
 remaining manifest conflict from that immutable base plus only the owned changes;
@@ -47,14 +82,11 @@ fast-forward accepts staged content that equals the target; ort never does.
 Preserve other writers' changes throughout this recovery. Stage and commit as
 separate commands under the repository's commit contract.
 
-Resolve the selected candidate with `git rev-parse HEAD`, then run the version
-check before binding review evidence:
-
-```bash
-python3 <marketplace-path>/scripts/ci/check_version_progression.py \
-  --repo <source-worktree> --base <fetched-main-full-sha> \
-  --candidate <integrated-candidate-full-sha>
-```
+Resolve the selected candidate with `git rev-parse HEAD`, then run the repository's
+version checks in the selected publication frame before binding evidence. After
+attestation, run the release gate against that same frame.
+Use their declared PR-projection mode only for that admission route; CI event
+snapshots, default-branch updates and tags retain their existing snapshot policy.
 
 Read the merged CHANGELOG and confirm its entries remain under the intended
 heading; a union merge preserves lines, not their placement. Review this candidate,
@@ -93,12 +125,84 @@ the shared PII guard still receives the original update set. CI does not have
 access to the private archive and does not run this
 local evidence check.
 
+A historical receipt or tag does not establish that a candidate can merge into
+today's base; a projected PR merge does not replace an actual snapshot's checks.
+
 Before attesting a public release, check that the private review records the
 [public-distribution axes](independent-review-protocol.md#public-distribution-axes)
 against this exact candidate and the public files declared for that pass. Use the
 shared `scripts/packaging_policy.py` for the distributed dependency set. Source dispositions and
 dependency observations belong in the review; a `passed` metadata field alone
 does not establish them.
+
+## Exact-head release preflight
+
+Complete this checklist before the first public push of a reviewed candidate. It
+binds the source review, private evidence and repository hook inputs to one
+immutable frame. Local installation is a separate post-publication gate and is
+required only when local availability is part of the authorized delivery.
+
+| Check | Required evidence | Stop condition |
+|---|---|---|
+| Candidate and base | Full candidate SHA, full fetched base SHA, clean or declared WIP state | Base moved into a version collision or conflict |
+| Version progression | Repository checker passes for the exact index/commit and projected merge | Any regression, missing bump or stale suite version |
+| Review block | Private review contains `<!-- skill-release-review ... -->` with the exact candidate and every shipped Skill root | Missing, malformed, stale or narrowed block |
+| Review source | Review path is committed and unchanged at the recorded review commit; a temporary review worktree is clean | Dirty, replaced, uncommitted or ambiguous review path |
+| Receipt binding | `release_readiness.py attest` succeeds for the exact candidate and review commit | Missing receipt, wrong scope or candidate changed after attestation |
+| Sparse hook closure | Materialize every repository-managed pre-commit/pre-push dependency before invoking hooks | Missing module, validator or helper; never bypass the hook |
+| Publication audit | PII/sanitization and repository-required checks pass for the exact pushed range | New blocking finding, missing required scanner or unavailable evidence |
+| LFS audit context | For an LFS-bearing repository, the publication worktree uses the registered source's LFS storage and the exact base evidence is prepared there | Independent clone has an empty/different LFS store, required objects are absent, or `GIT_LFS_SKIP_SMUDGE` would be needed to make the audit run |
+
+For an LFS-bearing repository, prefer a sparse linked worktree of the registered source over an ordinary independent clone for publication. Linked worktrees share the repository's LFS object storage; clones do not. Do not bulk-copy `.git/lfs/objects`, disable smudge with `GIT_LFS_SKIP_SMUDGE`, or treat an empty clone store as acceptable audit evidence. Check free space before any explicit object materialization.
+
+When the normal push reports `rebuild-required` with `base_evidence_unavailable`, prepare the exact full base OID through the guard's existing background entry from the registered publication worktree, then retry the same normal push:
+
+```bash
+python3 <git-pii-guard>/prepare-base.py --repo <registered-publication-worktree> --ref <full-base-oid>
+```
+
+A completed `base-prepared:` receipt may exit nonzero for inherited findings; inspect it and let the normal push compare inherited versus new findings. Missing objects, unsupported LFS environment, disk exhaustion or an incomplete preparation are not permission to bypass the audit.
+
+For this marketplace's sparse publication worktree, the hook closure currently
+includes `$REPO_ROOT/scripts/git-mainline-guard.mjs`,
+`$REPO_ROOT/scripts/ci/check_version_progression.py`,
+`$REPO_ROOT/scripts/ci/git_projection.py`, and
+`$REPO_ROOT/scripts/ci/check_skill_release.py`, plus the repository's `.githooks`
+dispatcher and the Skill Creator scripts used by the release checker. Treat this
+list as a current observation, not a substitute for reading the live hook imports.
+
+### Post-publication local adoption
+
+Run this gate only after the reviewed candidate is reachable at the published ref
+and the user authorized local availability. A source-only or package-only release
+stops at publication; it must not modify activation state merely to satisfy a
+pre-push checklist.
+
+When local adoption is authorized, invoke `skill-governance` and the
+`claude-switch-models-setup` source owner. Require separate readback of:
+
+- the complete distribution for the authorized host scope against the published
+  commit — whole owning plugin for Claude, suite or multi-host delivery; individual
+  Skill bundle for an explicitly Codex-only direct link — including bidirectional
+  paths, modes, types, blob identities and symlink targets;
+- the actual installed file or source-backed alias;
+- the requested fresh-host catalog under the existing host policy;
+- task behavior only when it is part of the delivery.
+
+A valid link or visible catalog entry with stale or unknown consumed bytes is not
+complete. Preserve host disables and unrelated WIP, and report publication,
+installed-content, discovery and behavior as separate observations.
+
+When the private archive's maintained checkout has unrelated WIP, create a clean
+sparse review worktree at the exact review commit and use that as `--review-repo`.
+Unrelated archive WIP does not invalidate the helper's path check; the clean
+temporary worktree is an operator policy that keeps the evidence source
+unambiguous. Keep that worktree while any schema-1 or schema-2 receipt can reopen
+it. `rebind` does not release the original `review_repo` path: the verifier still
+opens the original receipt's archive. Retire the temporary checkout only after all
+dependent receipts are retired, or after the existing review-locator migration
+below has preserved every dependent proof. Re-attest after any candidate, version
+or review-evidence change.
 
 ## Commit the current review first
 
@@ -129,8 +233,6 @@ python3 <skill-creator-path>/scripts/release_readiness.py attest \
   --skill-path <skill-root> \
   --review-repo <private-knowledge-worktree> \
   --review-commit <archive-full-sha> --review-path <review-relative-path>
-python3 <marketplace-path>/scripts/ci/check_skill_release.py \
-  --repo <source-worktree> --base <fetched-main-full-sha> --candidate <reviewed-full-sha>
 ```
 
 Repeat `--skill-path` for multiple roots. The receipt is local under Git's common
@@ -140,6 +242,68 @@ archive commits are allowed. A missing, dirty, replaced, stale or non-passed rev
 blocks push. A new candidate commit needs a new review binding. A nonzero or
 ambiguous result pauses dependent mutations until its documented meaning and
 the required readback establish readiness; do not batch unchecked mutations.
+
+## Retire a temporary review checkout
+
+Before removing a review worktree, inspect the affected source repository's local
+release receipts for its exact `review_repo` path. Prefer the private archive's
+maintained checkout for the durable binding; a receipt pointing at a temporary
+checkout keeps that checkout in use even after publication. Keep private receipt
+paths and review content out of the public distribution. A review report's
+historical mention of a source checkout is not itself a machine binding; classify
+it separately from an actual receipt `review_repo` or another live consumer.
+
+If the maintained archive cannot safely converge, a clean existing review
+worktree that already contains the exact review commits may instead be moved to
+a durable archive path with `git worktree move`. This is relocation, not deletion
+or a substitute for publication. Before moving, freeze its HEAD, branch, clean
+status, review blobs and receipt bytes, and resolve scheduler, process and known
+consumer occupancy. After moving, prove old-path absence and new-path identity,
+then use that retained checkout for the same attestation below. Do not manufacture
+a fresh archive with missing refs or rewrite the review to match a different HEAD.
+
+A locator-only migration is **not a new review**. Reuse the original committed
+review metadata and candidate binding; never create a fresh reviewer, rewrite the
+review's candidate, or treat the migration as evidence that the changed Skill was
+independently reviewed again. The terminal closeout is zero task-owned temporary
+review worktrees and zero live receipts pointing to them. Renaming a temporary
+checkout `durable` does not remove its consumers and is not a closeout state.
+
+1. Record each affected receipt's candidate, exact Skill scope, review commit,
+   path and blob, plus its current verification outcome. Separate a currently
+   valid binding from an already stale or missing historical review. A pre-existing
+   failure is not a relocation failure or evidence that the review never passed.
+   Include derived schema-2 receipts naming an affected `original_candidate`:
+   they pin `original_receipt_sha256`, which changes even for a locator-only edit.
+   If a required dependent cannot retain its verification through the owning
+   workflow, stop before rewriting the original receipt and retain the checkout.
+   Do not patch dependent digests to manufacture a passing relocation.
+2. Land useful review changes in the maintained private archive through its normal
+   publication flow. Preserve the original review commits when receipts refer to
+   them; a squash replacement alone does not retain their identities. Read back
+   each recorded commit/path/blob from the retained repository. For a currently
+   valid binding, also require its current HEAD and working file to match that
+   blob and remain clean, as required by `evidence()` in `release_readiness.py`.
+3. For a currently valid binding, rerun the existing `attest` command with the
+   retained checkout as `--review-repo`, keeping the original candidate, Skill
+   scope, review commit and path. Independently run `verify` and compare the
+   resulting receipt: only the repository locator may change. Stop on changed
+   identity/content or a new verification failure; retain the temporary checkout.
+4. Keep obsolete records as historical evidence, not fresh release approvals.
+   When relocating their local receipt locator, back up the exact old record,
+   compare before writing to avoid overwriting a concurrent edit, and preserve
+   every other field. Compare verification outcomes before and after and confirm
+   the original commit/path/blob remains readable. Do not rewrite the historical
+   review to make it match today's HEAD or report an unchanged stale result as a
+   successful current validation. Report those limits separately.
+5. Confirm no affected consumer still needs the temporary path, then resolve the
+   installed Git Safety Net or its verified source and follow its
+   [worktree retirement procedure](https://github.com/daymade/claude-code-skills/blob/main/git-safety-net/references/merge_verification.md#worktree-retirement--prove-the-checkout-is-disposable-before-removal).
+   That separate owner is not bundled with standalone Skill Creator; if its
+   required procedure/tools are unavailable, retain the checkout.
+   Check the current binding again from the retained checkout after removal.
+   Unavailable required evidence or an unresolved live consumer keeps retirement
+   pending; an unrelated obsolete record does not require reviving its release.
 
 ## Rebind an unchanged distribution after main integration
 
@@ -192,8 +356,11 @@ fetched main. Rebased or rewritten ancestry needs a normal reviewed binding.
 Rebind writes a schema-2 local receipt and leaves both the original receipt and
 committed review untouched. The verifier reopens the original archive, checks its
 current committed clean path, original receipt digest, source identity, complete
-distribution equality and current fetched-main integration. A changed original
-receipt or stale candidate blocks verification. Repeated identical rebind is
+distribution equality and the recorded base's commit identity and ancestry.
+It recomputes this historical proof without substituting today's main. A changed
+original receipt or invalid recorded base blocks verification; later unrelated
+main advances leave that proof intact. Creating a rebind still requires current
+fetched-main integration. Repeated identical rebind is
 idempotent; existing different evidence is never overwritten.
 
 The exact-head publication checker consumes the new receipt. Version progression,

@@ -3,7 +3,11 @@
 Use these recipes when a change touches persisted formats, partial state updates,
 permission-sensitive checks, or output too large for a tool response. Select only the affected recipes. Run
 against an isolated state directory with synthetic values; do not mutate live
-accounts or journals to obtain test evidence. Stop when the changed contract is
+accounts or journals to obtain test evidence. For reusable Skills storing local
+domain/project context profiles outside the bundle, pair the recipes below with
+[context inversion and persistent local state](context-inversion-and-state.md#5-verify-the-inversion-and-persistence-contract)
+(empty-store exit-3 Ask-Once, stale local-pointer liveness alignment, partial
+merge, and malformed/symlinked profile rejection). Stop when the changed contract is
 decided by the checks below; the selected verification tier still governs review.
 
 ## Persisted-format compatibility
@@ -61,6 +65,30 @@ This matrix follows the mixed-version rollout concern in the
 Its binary-format guarantees do not establish compatibility for JSON/JSONL;
 exercise the actual format and consumers used by the Skill.
 
+## Establish recovery-test prerequisites
+
+Before asserting a recovery, cache-miss or failure branch, name the state that
+selects it and inspect that state independently of the tested verdict. For a
+derived-proof recovery test, check whether a retained native proof can satisfy
+the request first. Removing one report does not prove all reusable evidence is
+absent. Use the owner's actual selection rules rather than the fixture's label.
+
+Exercise a valid prerequisite, its absence and a malformed/empty value where the
+owner treats those states differently. Keep cold and reused decision paths
+separate. If an existing assertion fails, reproduce it on the immutable old
+implementation and check the fixture premise before attributing it to the edit.
+Correct a disproved fixture premise and rerun the affected assertion without
+loosening the product's decision; a valid premise with an incorrect result stays
+a product failure. Preserve the original failure and the deciding observations.
+
+Isolate state reached through HOME, cache/config roots, locks and execution-slot
+namespaces as well as fixture payloads. Inspect the owner's path resolution;
+changing HOME alone need not isolate every resource. Use synthetic fixture
+identities and the owner's existing runtime limits. Verify the fixture resolves
+away from live state; do not delete live caches, alter shared budgets or stop
+another caller to make a test pass. Keep any authorized read-only real-input
+replay separate from these synthetic controls.
+
 ## Partial updates and persisted evidence
 
 List the independent state dimensions and what makes an update explicit. Start
@@ -88,6 +116,42 @@ arrival gaps; adapt these values to the domain's real states.
 Prove the regression detects the original failure using the frozen faulty code or
 an isolated mutation of the same write/read path. Use synthetic evidence URLs and
 account identifiers; do not copy live secrets into fixtures.
+
+## Interrupted writes and later human changes
+
+Select this case when a resumable writer can update state that people also edit.
+The author exercises the real writer and recovery consumer against an isolated
+state directory and a synthetic target. Adapt version transitions and request
+identities to the target's documented contract; do not assume every API advances
+a revision by exactly one or offers an idempotency key.
+
+A value returning to its baseline does not establish that nothing happened. For
+example, start with a width of 100 at revision 4, apply the writer's change to 180
+at revision 5 but lose its reply, then let a person set 100 at revision 6. Recovery
+must preserve the person's 100 and stop further writes; accepting either the old
+or intended value would incorrectly treat that edit as unfinished work.
+
+Use the owning writer's durable checkpoint to retain the pre-write identity and
+version, intended request and expected complete affected state before the side
+effect. After restart, compare authoritative readback with that checkpoint under
+the API's actual concurrency semantics. A success receipt does not waive this
+check, and checking only the field just written can miss another edited field.
+
+| Control | Required observation through the recovery consumer |
+|---|---|
+| Write succeeds, reply is lost, no later edit | The completed operation is recognized without another mutation. |
+| Lost reply, then a human returns the value to its baseline | Recovery reports a conflict, preserves the human value and performs no further mutation. |
+| A normal reply is followed by an unexpected version or another field changing | Recovery preserves that change and stops before a later write can overwrite it. |
+| Required post-write baseline or revision evidence is missing | Outcome remains unknown/pending; recovery does not invent a default or resend to obtain a receipt. |
+| The exact pre-write checkpoint remains and the API permits a safe conditional/idempotent retry | Recovery follows that documented retry path without a duplicate effect; value equality alone is insufficient. |
+
+Close and reopen the actual persisted checkpoint before the recovery step. Assert
+the final values, recovery decision and mutation count, including zero writes on
+the conflict controls. Reuse the domain repository's existing regression for this
+failure instead of duplicating its publisher in the Skill. Prove the bad recovery
+predicate fails that regression using a frozen faulty implementation or isolated
+mutation. These tests enforce the domain behavior; this recipe alone does not.
+Keep private document identities, URLs and checkpoint files out of shipped examples.
 
 ## Operational route changes
 
@@ -129,6 +193,57 @@ probe; prose itself does not enforce it. Stop when the changed cases have decisi
 evidence, and retain an unavailable live case as unverified rather than expanding
 into a generic monitoring framework.
 
+### Installed consumer projection
+
+For an affected installed route, follow the selected source revision through its
+actual binding/helper, consuming interpreter, loaded service and ordinary entry.
+Read the binding before changing it: a source-backed Skill can dispatch to an
+older frozen producer, and a service can use a different environment from its
+client. Install missing dependencies only through the owning environment's setup.
+
+| Controlled state | Required outcome |
+|---|---|
+| New source, old frozen helper still selected | Report the consumer unchanged; source version/tests cannot close installation. |
+| Dependency installed in service environment, absent in the bound client interpreter | Keep that consumer pending; prepare the declared client environment rather than silently loading another runtime. |
+| Correct helper/interpreter, service still running the old provider | Preserve the request and pending state; coordinate an authorized idle version switch, then read the loaded provider back. |
+| New route active, human-edited native result already exists | The normal operation returns a usable result while retaining original input, old derived versions and applicable human edits. |
+
+Use synthetic owned files for destructive/recovery controls. Native originals and
+completed inference remain reusable; this recipe does not authorize another model
+call, service restart during active work or broad installation. Readback through
+the actual installed entry completes this check; a temporary candidate entry only
+proves its declared distribution form.
+
+### Optional dependencies and the repository test entry
+
+Read the repository's real runner and dependency-install steps before selecting
+tests. Execute its ordinary discovery/import path without optional packages, then
+run the affected assertions with those packages installed. Record a skip as a
+skip, not a passed feature test. Catch only the exact declared optional package;
+a missing transitive dependency must remain an error.
+
+The following synthetic module-level pattern is compatible with stdlib unittest
+discovery; replace `optional_vendor` with the actual declared optional dependency.
+
+<!-- optional-test-import-example -->
+```python
+from unittest import SkipTest
+
+try:
+    import optional_vendor
+except ModuleNotFoundError as error:
+    if error.name != "optional_vendor":
+        raise
+    raise SkipTest("Optional tests require optional_vendor") from error
+```
+
+Verify three controls through the real runner: the dependency present executes
+the assertion, exact optional absence is an explicit skip, and a transitive
+missing module fails. For multiple optional packages name each exact package;
+do not catch all import errors. [The executable recipe check](../tests/test_documented_optional_dependency_guard.py)
+tests this snippet with isolated synthetic packages; application-specific test
+bodies still need their own affected checks.
+
 ## Execution identity and permission fixtures
 
 Before a permission-sensitive check, state which identity the tested behavior
@@ -160,155 +275,60 @@ does not require a new container or a blanket identity change for unrelated test
 
 ## Large command output
 
-When the host returns a running-session or cell identifier, the executing agent
-preserves the complete result: output, identifier and available status fields.
-Forwarding only the text field discards the handle needed to observe completion.
-Resume through that host's documented wait/poll API until a terminal exit status
-is received. Partial output without terminal status remains running or unknown.
-If the handle is lost, recover the existing run through the host's supported
-status/artifact query; leave its outcome unknown when that evidence is unavailable.
-Do not repeat a write to replace missing completion evidence.
-
-Before a command that may produce large output, choose an absolute new private
-output directory outside the shipped Skill. Treat unmeasured JSON output as
-potentially large; scope or count flags do not establish a byte bound. Capture
-raw stdout/stderr and the exit status before inspecting its shape or selecting
-values. Use the explicit owner through the fixed entry:
-
-```bash
-python3 <skill-creator-path>/scripts/creator.py capture_command \
-  --cwd <absolute-existing-business-directory> \
-  --output-dir <absolute-new-private-output-directory> \
-  -- <already-authorized-executable> <arg>...
-```
-
-Preserve the caller's business working directory with required `--cwd`; the fixed
-entry otherwise runs its owner from the skill-creator root. Supply an absolute,
-task-owned `--output-dir` that does not exist. The owner validates argv, paths and
-the summary budget before spawning, then creates the directory privately and
-exclusively instead of overwriting an existing path. Add
-`--max-output-bytes <bytes>` before `--` to set the metadata envelope budget.
-
-Run only the caller's already-authorized argv. The owner neither selects nor
-authorizes commands and is not a permission sandbox. It uses `shell=False`, so
-shell metacharacters remain literal; ordinary empty arguments after the nonblank
-executable also reach the child unchanged.
-
-Read one bounded JSON metadata envelope on wrapper stdout, persisted unchanged as
-`result.json`. It contains real paths and byte counts for separate `stdout.bin`
-and `stderr.bin` files, plus status and the exact child returncode; it does not
-contain command text, environment values or output bodies. The serialized envelope,
-including metadata and its newline, stays within the selected budget. Unusable
-budget/path metadata fails before launch. Separate files preserve stream identity;
-they do not establish cross-stream ordering.
-
-Expect `child_exited` with the exact integer returncode, including a negative
-signal code, or `spawn_failed` with a null returncode and explicit error class and
-errno. A spawn failure exits 127 at the wrapper. A nonzero child remains nonzero
-at the wrapper, and its metadata is persisted as well. Do not rerun the command to
-recapture output or replace failure evidence.
-
-Inspect the saved files through the bounded reader below. Bind each range to the
-returned SHA-256 and return one reader envelope per outer call. Use `--schema-json`
-for JSON key/type/count metadata, then select exact scalar leaves with repeatable
-`--json-pointer /path` arguments and the returned `--expect-sha256`. Missing keys
-fail; a container requires a schema query or explicit leaf selection. Do not
-construct a summary by excluding guessed field names: an unexpected key can carry
-the entire payload. Preserve present null/empty values as distinct from missing.
-
-If a response is already truncated, read the missing evidence from the saved output;
-if nothing was saved, rerun only a safe read-only command or retrieve its existing
-artifact. Do not rerun a write merely to recapture its output. Truncated responses
-cannot establish completeness. File length alone does not justify reorganizing
-the Skill.
+Use the standalone [bounded I/O contract](bounded-io.md#large-command-output).
+It owns command capture, result handles, exit status, bounded schema/leaf reads
+and truncation recovery. This Skill consumes that generic tool; ordinary file
+reading does not enter Skill development.
 
 ## Complete file reads
 
+Use the same [bounded I/O contract](bounded-io.md#complete-file-reads), including
+its [Codex receipt](bounded-io.md#codex-code-mode-receipt) and
+[hash-bound ranges](bounded-io.md#planned-ranges-and-whole-file-coverage).
+The generated bundled contract and implementations keep a standalone Skill
+package usable. Existing `creator.py skill_read_plan`, direct
+`scripts/skill_read_plan.py`, and `creator.py capture_command` calls remain
+supported compatibility entries; prefer the generic commands for business work.
+
 ### Codex Code Mode receipt
 
-When the host exposes `functions.exec`, use one literal absolute `cat` or bounded
-`sed` command per cell. Emit the source text separately from command metadata;
-keep both the inner command and outer response within their output budgets:
-
-```javascript
-const result = await tools.exec_command({
-  cmd: "sed -n '1,20p' '<absolute-source-file>'",
-  max_output_tokens: 2000,
-});
-text({ exit_code: result?.exit_code, session_id: result?.session_id });
-if (result === null || typeof result !== "object" || Array.isArray(result)
-    || result.exit_code !== 0 || typeof result.output !== "string"
-    || Object.prototype.hasOwnProperty.call(result, "session_id")) exit();
-text(result.output);
-```
-
-Replace the path and range with the selected source before execution. This is a
-range read, not a whole-file loading claim; use the hash-bound plan below when
-the complete file is required. A running command must reach its terminal receipt
-before its output can establish a completed read.
-
-For hosts with a loading-evidence adapter, an inner PostToolUse observation may
-say `model-facing-receipt-pending` before the outer cell returns. The next guarded
-boundary can reconcile that returned text. Check the resulting source-bound
-coverage rather than rereading solely because of the earlier pending notice.
-Serialized command results can also be recognized by current adapters; JSON
-wrapping alone does not prove a read failed. Omitted text, partial ranges and
-unrecognized host envelopes remain incomplete or unknown. This recipe neither
-sets a loaded marker nor overrides the host's loading check.
+Follow the standalone [Code Mode receipt procedure](bounded-io.md#codex-code-mode-receipt).
+This compatibility anchor retains existing callers; the complete contract lives there.
 
 ### Planned ranges and whole-file coverage
 
-Prefer the host's Skill/Read loader. For a shell fallback, use the fixed entry with
-an absolute source path. The original direct `skill_read_plan.py <file>
---max-chunk-bytes <bytes>` invocation remains supported. First request a plan:
+Follow the standalone [hash-bound range procedure](bounded-io.md#planned-ranges-and-whole-file-coverage).
+This compatibility anchor retains existing callers without duplicating that contract.
 
-```bash
-python3 <skill-creator-path>/scripts/creator.py skill_read_plan <file> \
-  --max-chunk-bytes 2000 --max-output-bytes 6000
-```
+## Local automation, MCP tools, and LaunchAgent guardrails
 
-Choose a budget below both the inner tool and outer response limits; these values
-are starting choices. `--max-output-bytes` caps the final UTF-8 JSON envelope,
-including escaping, metadata and its newline. Oversized content fails with exit 2
-before any content is emitted. Error envelopes obey a valid usable budget;
-malformed arguments with only an unusable budget may return a small generic
-diagnostic or no output, never source content. Success exits 0. The reader
-does not constrain several results aggregated into one outer tool response or
-prevent truncation when the caller chooses a smaller token budget. Return one
-reader envelope per outer call, with adequate inner and outer response budgets;
-do not append several pages into one capped payload.
+When a Skill ships a local MCP server, CLI catalog/loader, or scheduled background runner
+(LaunchAgent/cron) that mutates shared host configs, verify these four contracts before calling
+the change done:
 
-Read a planned range in a separate call, binding it to the returned `sha256`:
-
-```bash
-python3 <skill-creator-path>/scripts/creator.py skill_read_plan <file> \
-  --lines 1:20 --expect-sha256 <sha256> --max-output-bytes 6000
-```
-
-Use one-based inclusive line ranges; use `--chars 0:200` for a zero-based,
-half-open Unicode character range when a single line is too large. `--chars` can
-also accompany exactly one `--json-pointer` to slice a large string leaf. It
-cannot accompany several pointers or a schema query. Read JSON shape first with
-`--schema-json`, optionally `--at-pointer /path`, then request only the needed
-leaves. Character positions count decoded codepoints; output limits count bytes.
-
-If a first plan refuses an oversized plain-text line before returning a hash,
-compute that same file's SHA-256 with a local hashing tool, then pass the digest
-with `--expect-sha256` to the character read. Do not remove the hash requirement.
-
-Plan/schema responses contain only a bounded page. Follow `next_cursor` using
-`--cursor` and the same `--expect-sha256`; `plan_complete`/`schema_complete` are
-true only when one response contains the whole plan/shape. Collect pages against
-that hash. A complete plan is metadata, not source-content loading. Content
-responses identify the requested range or pointers and `source_coverage`;
-`requested_range_complete` describes the selection, not whole-file loading.
-
-Track successfully received content ranges against the source hash. A changed
-hash fails rather than stitching versions together. If either tool layer
-truncates, reduce the budget and recover the missing range. The reader never sets
-a loaded marker: preserve unknown when a host's loading-evidence adapter does not
-recognize its receipt. For such a host's mandatory loading check, retain the
-recognized native Read or separate literal `sed -n '<start>,<end>p' <file>` path
-using the bounded plan; do not bypass the check. Do not promote a JSON selection
-to a complete file read. Reuse verified loading in the same session instead of
-repeatedly rereading unchanged text.
+1. **Bounded tool/MCP output & strict input validation**: cap every file/catalog read with an
+   explicit `max_chars` default + hard ceiling + `offset` pagination (never dump an unbounded
+   `SKILL.md` or full catalog into context); return raw Markdown rather than JSON-escaped prose;
+   require an explicit boolean guard (e.g. `confirm_full_scan=true`) for full-catalog scans and
+   parse booleans strictly (never `bool("false") -> True`); validate non-dict JSON-RPC `params`/`arguments`.
+2. **Scheduled runner hygiene (macOS LaunchAgent)**: explicitly resolve a Python 3.11+ binary
+   when relying on stdlib modules like `tomllib` (macOS `/usr/bin/python3` is 3.9.x); fail loud on
+   missing scripts or dependencies rather than degrading to shell `:` no-ops; write a machine-readable
+   `.status` heartbeat (`OK`/`FAIL`, timestamp, elapsed time) so silent stalls are immediately visible;
+   never write non-actionable browse events into a `WatchPaths`-monitored file where cooldown can
+   starve real events.
+3. **Cross-daemon locking & transactional host projection**: use kernel `fcntl.flock` on a shared
+   sidecar lock file across both readers/appenders and rewriters/pruners (never shell `mkdir` PID
+   locks with TOCTOU races); when coordinating with an existing host daemon touching the same
+   config, match its exact lock protocol (for example, `sync-local-skill-sources.py` uses a `0o600`
+   `~/.claude/.daymade-skill-sync.lock.guard` `flock` paired with a `0o700` directory/PID marker at
+   `~/.claude/.daymade-skill-sync.lock` — opening the directory path as a flat file breaks sibling
+   daemons); merge host configs non-destructively
+   (preserving sibling keys and nested rules), validate syntax (JSON/TOML) before replace, auto-roll
+   back atomically on mid-flight error, and keep unchanged `apply` runs a true no-op with bounded
+   backup retention.
+4. **Independent adversarial audit + official host readback**: author unit tests only verify the
+   happy paths the author remembered. Before declaring a multi-host automation change ready, run at
+   least one fresh-context read-only adversarial audit targeting edge cases and token budgets, plus
+   the affected host's official surface probe (e.g. `audit_codex_skill_surface.py`,
+   `audit_claude_skill_surface.py`, or a fresh `agy -p` session).

@@ -1,20 +1,47 @@
 ---
 name: meeting-notes
-zh_name: "会议纪要"
-en_name: "Meeting Notes"
-emoji: "🗒️"
-description: "标题 + 出席 + 议程 + 决议 + action items + 下次"
-category: doc
-scenario: operations
-aspect_hint: "长页面"
-tags: ["minutes", "meeting", "1:1", "纪要"]
+description: |
+  Meeting notes page — title bar with attendees, agenda checklist, decisions
+  block, action items table with owners + dates, and a "next meeting" footer.
+  Use when the brief mentions "meeting notes", "minutes", "1:1 notes",
+  "all-hands recap", or "会议纪要".
+triggers:
+  - "meeting notes"
+  - "minutes"
+  - "1:1 notes"
+  - "all-hands recap"
+  - "会议纪要"
+od:
+  mode: prototype
+  platform: desktop
+  scenario: operations
+  preview:
+    type: html
+    entry: index.html
+  design_system:
+    requires: true
+    sections: [color, typography, layout, components]
+  example_prompt: "Write up notes from a 60-minute Growth squad weekly — agenda, decisions, action items with owners, next meeting."
 ---
 
-【模板: 会议纪要】
-【意图】现代会议纪要, 强 action items。
-【布局】
-- Title bar (会议名 + 时间 + 出席 avatars)
-- Agenda checklist
-- Decisions block (圆角卡片)
-- Action items table (Owner / Due / Status)
-- Next meeting footer
+# Meeting Notes Skill
+
+Produce a single-screen meeting notes page.
+
+## Workflow
+
+1. Read DESIGN.md.
+2. Layout:
+   - Header: meeting title, date, time, location/Zoom, attendees row.
+   - Agenda checklist (4–6 items).
+   - Decisions panel — bulleted list with strong styling.
+   - Action items table with owner, due date, status.
+   - "Open questions" + "next meeting" footer.
+3. Subdued colour palette, clear hierarchy.
+
+## Output contract
+
+```
+<artifact identifier="notes-name" type="text/html" title="Meeting Notes">
+<!doctype html>...</artifact>
+```

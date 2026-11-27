@@ -114,6 +114,31 @@ second-order trap: the reader checks the *stale* one, concludes "this is the old
 version", and dismisses a change that did ship. If an artifact carries a version
 in more than one place, they must be written together.
 
+### Cold entry before warm return
+
+For an unstyled-page complaint or a change to shared route styles, have the auditor
+open the exact target first through the project's authorized browser harness,
+then compare a return after visiting an adjacent route. Keep the actor, data,
+viewport and source identity fixed. Here "cold entry" means the target has not
+inherited another feature route's styles; it does not claim every HTTP cache is cold.
+
+**Failing case:** a shared navigation renders as plain text on direct entry, but
+looks correct after another page has loaded its stylesheet. A screenshot taken
+only after that visit masks the defect. CSS rules existing in the bundle, all
+links appearing in the DOM, or a successful warm return cannot clear direct entry.
+
+Record the first-entry pixels and the affected region's computed layout before
+visiting another feature. Then visit the adjacent consumer, return, and compare
+the same region. If styling appears only on return, inspect stylesheet ownership
+and imports; after an authorized fix, rerun direct entry before the warm path.
+Do not navigate around until the target looks right and preserve only that result.
+
+**Healthy control:** direct entry already has the intended navigation, spacing and
+current-item treatment, and the same relationships survive the adjacent-route
+return. That supports the observed visual contract; clicks, permissions and delivery
+identity retain their separate checks. Stop at the reported target and affected
+shared consumers, without turning this into every-route cache testing.
+
 Record this state from the rendered page:
 
 ```js
@@ -487,6 +512,50 @@ reacquire an inspected frame or keep that position unverified. Observe offsets;
 do not assign `scrollLeft` or `currentTime`, or change CSS to stage a result.
 This is a journey-specific auditor check, not an automatic sweep verdict.
 
+### Nested vertical lists use the same fresh input-target check
+
+Apply the geometry and hit check above to the intended list and its actual
+scroll owner; the `closest <pre>` predicate remains specific to PRE reading.
+Record the list and relevant scrolling ancestors' `scrollTop`, `scrollHeight`
+and `clientHeight` before and after ordinary vertical wheel input at an explicit
+in-bounds point. A hit inside the list does not prove that this scroll owner
+moved: a nested child or the page can receive the movement instead. Discard old
+coordinates after scrolling or layout changes and inspect the reached content.
+
+For an attempt that should move the list within its range, a successful tool
+receipt with unchanged offsets leaves the input unverified. It does not prove
+that a bottom control disappeared, nor establish a bottom-state test: the actual
+owner's offsets must establish the reached position. Re-target from fresh
+geometry, retry ordinary input and read back the result before judging that
+state. If a retry changes both the pointer position and wheel delta, its success
+does not isolate hover or delta size as the cause. Observe offsets; do not assign
+`scrollTop` to stage the journey.
+
+### Separate viewport movement from layout movement
+
+For confirmation transitions and moving click targets, compare observations in
+the same coordinate system. Record the pointer's viewport position, target
+identity, bounding rectangle, document scroll offset, relevant scrolling ancestor
+offsets and whether entrance transforms have settled. Compare like states after
+natural settling; do not change CSS to manufacture stability. Inspect intermediate
+frames separately when the transition itself can affect input.
+
+Synthetic coordinate example: an ordinary document-flow control has `rect.y = 620`
+at `scrollY = 180`, then `rect.y = 580` at `scrollY = 220`. Its document position
+can be compared using `rect.y + scrollY`; compute it from these samples rather
+than treating the viewport delta as evidence of a layout collapse. It is not a universal
+correction for nested scrollers, fixed or sticky elements, or transformed targets;
+identify their scroll owner and positioning behavior before selecting a reference
+frame. A small residual while an entrance transform is still running is likewise
+not enough to diagnose layout movement.
+
+Keep cause and interaction consequence separate: scrolling or animation may still
+replace the hit target under a stationary pointer. Check that risk in viewport
+coordinates using the [confirmation-transition journey](journey-and-page-contracts.md#action-targets-after-confirmation),
+even when stable document geometry rules out a layout defect. Stop diagnosis when
+the comparable observations identify the cause, or report it as unknown if the
+needed frame or scroll evidence is unavailable.
+
 ### Wheel requests are not browser-received wheel events
 
 When judging wheel-driven pan or zoom sensitivity, reuse the fresh geometry and
@@ -544,12 +613,24 @@ assert on **state** (`dialog.open`, counter text, `src` changed — a dispatched
 click alone proves nothing, per trap 1) → encode the assertion results into
 `document.title` → dump and grep the marker-plus-brace.
 
-On macOS, pass `--disable-features=MacAppCodeSignClone` to a direct Chrome
-command: every launch copies the Chrome app into a temporary directory, and a
-Chrome that gets killed leaves the copy behind. Avoid `--user-data-dir` on a
-one-shot `--dump-dom`: with it, headless Chrome 154 can print the complete dump
-and then keep running. If a profile is unavoidable, read the output until it
-contains `</html>`, then stop Chrome, with a timeout.
+For Playwright on macOS, use **Chrome for Testing** or Playwright's bundled
+Chromium for one-shot automation. Regular `/Applications/Google Chrome.app`
+creates a per-launch `code_sign_clone`; if the process is terminated before
+`browser.close()`, that clone remains. The bundled resolver never silently falls
+back to regular Chrome: `CHROME_PATH` is explicit, and regular Chrome also needs
+`FRONTEND_VISUAL_QA_ALLOW_CLONING_CHROME=1`. Do not add
+`--disable-features=MacAppCodeSignClone` to Playwright launch args: Chrome keeps
+only the last `--disable-features` value, so this can replace Playwright's own
+list. Prefer a non-cloning executable and still close the browser in `finally`
+with a hard timeout.
+
+For a direct Chrome CLI command, pass
+`--disable-features=MacAppCodeSignClone`: every launch otherwise copies the
+Chrome app into a temporary directory, and a Chrome that gets killed leaves the
+copy behind. Avoid `--user-data-dir` on a one-shot `--dump-dom`: with it,
+headless Chrome 154 can print the complete dump and then keep running. If a
+profile is unavoidable, read the output until it contains `</html>`, then stop
+Chrome, with a timeout.
 
 ## 11. A media stall may be the test server: Range support × moov position
 
@@ -628,13 +709,30 @@ evidence is notoriously noisy from anti-aliasing, sub-pixel positioning and font
 smoothing, and a frame captured at a different device scale factor than the
 viewport it claims to represent will crop or letterbox what you see.
 
-- **Before filing "content is clipped / overflowing", falsify it against DOM
-  geometry.** If `document.documentElement.scrollWidth === clientWidth` and the
-  suspect element's `getBoundingClientRect().right` sits inside `clientWidth`,
-  the page fits and the clipping lives in your capture, not in the product. This
-  is the one direction where DOM geometry *overrides* the visual impression
-  instead of explaining it — report the reverse and you send someone to "fix"
-  CSS that was already correct.
+- **Before attributing clipping to the capture, inspect the text's actual
+  clipping and paint boundaries.** The auditor uses browser inspection and an
+  opened capture to distinguish these observations:
+  - **Complete text:** inspect the expected string and rendered text fragments
+    (`Range.getClientRects()` or SVG text geometry), including transforms. DOM
+    text presence alone does not prove that every character paints.
+  - **Within boundaries:** compare those fragments with the viewport and every
+    applicable ancestor's clipping area: `overflow-x/y`, legacy `clip`,
+    `clip-path`, masks and SVG viewports. A page with no horizontal overflow can
+    still crop a label inside a smaller SVG or card. When that crop removes
+    required characters, report a product defect even if the entire text box
+    lies inside the browser window. Intentional ellipsis or a scroll window
+    needs its own reading/expansion journey, not an automatic clipping failure.
+  - **Actually readable:** inspect the painted label for markers, paths, other
+    text or overlays covering characters. Full text inside every boundary is
+    still insufficient. Hit testing can corroborate ordinary overlays; SVG
+    graphics with `pointer-events:none` can cover glyphs without winning a hit
+    test. Do not call the label legible from geometry or hit testing alone.
+  - **Capture calibration:** compare image dimensions/device scale with the
+    claimed viewport, then re-capture the same settled state with the intended
+    engine and fonts when the image and browser observation disagree. Attribute
+    the defect to capture only with evidence of that discrepancy; a fitting
+    page or bounding box cannot establish it. Keep an unresolved discrepancy
+    unverified rather than dismissing the visible crop.
 - **Pin the scale factor** (`--force-device-scale-factor=1`) so the captured
   frame and the CSS viewport agree, and capture only after fonts have loaded and
   animation/network have settled; those are the standard sources of diff noise.

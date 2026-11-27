@@ -6,13 +6,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { ChromeVisualBrowser, findChrome } from '../bin/visual-check.mjs';
-import { MIN_PROJECTED_NODE_TEXT_PX } from '../renderers/shared/desktop-readability.mjs';
+import { ChromeVisualBrowser, findChrome } from '../archify/bin/visual-check.mjs';
+import { MIN_PROJECTED_NODE_TEXT_PX } from '../archify/renderers/shared/desktop-readability.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const skillRoot = path.resolve(__dirname, '..');
+const skillRoot = path.resolve(__dirname, '..', 'archify');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'archify-viewer-chrome-layout-'));
 const chromePath = process.env.ARCHIFY_CHROME ? findChrome() : null;
+const renderedArtifacts = new Map();
 
 const CASES = {
   architecture: 'web-app.architecture.json',
@@ -23,7 +24,9 @@ const CASES = {
 };
 
 function render(mode, example) {
-  const output = path.join(tmp, `${mode}.html`);
+  const key = JSON.stringify([mode, example]);
+  if (renderedArtifacts.has(key)) return renderedArtifacts.get(key);
+  const output = path.join(tmp, `${mode}-${renderedArtifacts.size}.html`);
   execFileSync(process.execPath, [
     path.join(skillRoot, 'bin', 'archify.mjs'),
     'render',
@@ -31,6 +34,7 @@ function render(mode, example) {
     path.join(skillRoot, 'examples', example),
     output,
   ]);
+  renderedArtifacts.set(key, output);
   return output;
 }
 
@@ -517,6 +521,66 @@ test('camera pan clips authored relationship paint at the protected stage bounda
   }
 });
 
+test('the initial architecture Dock leaves the formatted-result return readable', {
+  skip: chromePath ? false : 'Set ARCHIFY_CHROME to run the real browser regression.',
+}, async t => {
+  const browser = new ChromeVisualBrowser(chromePath);
+  t.after(() => browser.close());
+  const spec = JSON.parse(fs.readFileSync(
+    path.join(__dirname, 'fixtures/reader-readability/synthetic-wide.architecture.json'), 'utf8'));
+  spec.layout = { mode: 'auto' };
+  delete spec.meta.viewBox;
+  for (const card of spec.components) delete card.pos;
+  for (const link of spec.connections) {
+    delete link.fromSide;
+    delete link.toSide;
+    delete link.labelAt;
+  }
+  const input = path.join(tmp, 'automatic-wide.json');
+  const output = path.join(tmp, 'automatic-wide.html');
+  fs.writeFileSync(input, JSON.stringify(spec));
+  execFileSync(process.execPath, [path.join(skillRoot, 'bin/archify.mjs'), 'render', 'architecture', input, output]);
+  await browser.inspect({ artifactPath: output, width: 1440, height: 900, theme: 'light' });
+  const geometry = await evaluate(browser, await browser.sessionPromise, `(() => {
+    const dock = document.querySelector('.diagram-nav').getBoundingClientRect();
+    const plate = document.querySelector('g[data-edge-label="formatted result"] > rect').getBoundingClientRect();
+    const edge = document.querySelector('path[data-edge-label="formatted result"]');
+    const length = edge.getTotalLength();
+    const matrix = edge.getScreenCTM();
+    const contains = rect => rect.right > dock.left && rect.left < dock.right
+      && rect.bottom > dock.top && rect.top < dock.bottom;
+    const hitsRoute = Array.from({ length: 33 }, (_, index) => edge.getPointAtLength(length * index / 32)
+      .matrixTransform(matrix)).some(point => contains({ left: point.x - 1, right: point.x + 1,
+        top: point.y - 1, bottom: point.y + 1 }));
+    const liftedTop = innerHeight - 16 - dock.height;
+    return { hitsRoute, hitsPlate: contains(plate), dockWidth: dock.width, scroll: scrollY,
+      floatingWouldHit: dock.left < plate.right && dock.right > plate.left
+        && liftedTop < plate.bottom && innerHeight - 16 > plate.top };
+  })()`);
+  assert.equal(geometry.scroll, 0);
+  assert.ok(geometry.dockWidth > 0);
+  assert.equal(geometry.floatingWouldHit, true, JSON.stringify(geometry));
+  assert.equal(geometry.hitsRoute, false);
+  assert.equal(geometry.hitsPlate, false);
+});
+
+test('a diagonal route outside the lifted Dock leaves the controls in view', {
+  skip: chromePath ? false : 'Set ARCHIFY_CHROME to run the real browser regression.',
+}, async t => {
+  const browser = new ChromeVisualBrowser(chromePath);
+  t.after(() => browser.close());
+  const input = path.join(__dirname, 'fixtures/architecture-route-regressions/dock-false-overlap-diagonal.json');
+  const output = path.join(tmp, 'dock-diagonal.html');
+  execFileSync(process.execPath, [path.join(skillRoot, 'bin/archify.mjs'), 'render', 'architecture', input, output]);
+  const session = await load(browser, output, { width: 1024, height: 560 });
+  const dock = await evaluate(browser, session, `(() => {
+    const { top, bottom, width } = document.querySelector('.diagram-nav').getBoundingClientRect();
+    return { top, bottom, width, scroll: scrollY };
+  })()`);
+  assert.equal(dock.scroll, 0);
+  assert.ok(dock.width > 0 && dock.top >= 0 && dock.bottom <= 552, JSON.stringify(dock));
+});
+
 test('live camera transitions keep authored relationship paint outside the Dock on every frame', {
   skip: chromePath ? false : 'Set ARCHIFY_CHROME to run the real browser regression.',
 }, async () => {
@@ -694,7 +758,12 @@ test('zoomed camera restores its bounded desktop rail after crossing the mobile 
     assert.ok(Math.abs(restored.reserve - baseline.reserve) <= 1, JSON.stringify({ baseline, zoomed, restored }));
     assert.equal(restored.receiptReserve, restored.reserve, JSON.stringify(restored));
     assert.equal(restored.receiptEligible, true, JSON.stringify(restored));
-    assert.ok(restored.scrollHeight <= restored.innerHeight, JSON.stringify(restored));
+    // Reading-size preservation may require ordinary page scroll before zoom.
+    // Crossing the breakpoint must restore that same layout, not grow it.
+    assert.ok(Math.abs(restored.scrollHeight - baseline.scrollHeight) <= 1, JSON.stringify({ baseline, restored }));
+    assert.ok(Math.abs(restored.containerHeight - baseline.containerHeight) <= 1, JSON.stringify({ baseline, restored }));
+    assert.ok(restored.scrollWidth <= restored.innerWidth, JSON.stringify(restored));
+    assert.equal(restored.dockStageIntersectionArea, 0, JSON.stringify(restored));
   } finally {
     await browser.close();
   }
@@ -704,17 +773,14 @@ test('localized multiline Legends remain clear across required viewports, themes
   skip: chromePath ? false : 'Set ARCHIFY_CHROME to run the real browser regression.',
 }, async () => {
   const browser = new ChromeVisualBrowser(chromePath);
-  const viewports = [[1440, 900], [1600, 1000], [1920, 1080], [2048, 1320]];
-  const cases = viewports.flatMap(([width, height]) => (
-    ['light', 'dark'].flatMap((theme) => (
-      ['classic', 'signal-flow', 'blueprint', 'editorial'].map((preset) => ({
-        width,
-        height,
-        theme,
-        preset,
-      }))
-    ))
-  ));
+  // Cover every supported viewport and every theme/preset pair without the
+  // 32-state Cartesian product of shared collision code.
+  const cases = [
+    [1440, 900, 'light', 'classic'], [1440, 900, 'dark', 'signal-flow'],
+    [1600, 1000, 'light', 'blueprint'], [1600, 1000, 'dark', 'editorial'],
+    [1920, 1080, 'dark', 'classic'], [1920, 1080, 'light', 'signal-flow'],
+    [2048, 1320, 'dark', 'blueprint'], [2048, 1320, 'light', 'editorial'],
+  ].map(([width, height, theme, preset]) => ({ width, height, theme, preset }));
   try {
     const sessionId = await load(browser, render('architecture', CASES.architecture), { width: 1920, height: 1080 });
     await evaluate(browser, sessionId, `(function () {
@@ -1098,6 +1164,58 @@ test('Chrome Layout preserves scheduling, mode restoration and Reader handoffs',
     });
   } finally {
     if (evidence) fs.writeFileSync(path.join(evidence, 'observations.json'), JSON.stringify(observations, null, 2) + '\n');
+  }
+});
+
+test('theme switches repaint the page and diagram without dropping the desktop rail', {
+  skip: chromePath ? false : 'Set ARCHIFY_CHROME to run the real browser regression.',
+}, async () => {
+  const file = render('architecture', CASES.architecture);
+  const browser = new ChromeVisualBrowser(chromePath);
+  try {
+    for (const initialTheme of ['dark', 'light']) {
+      const theme = initialTheme === 'dark' ? 'light' : 'dark';
+      const session = await load(browser, file, { query: '?theme=' + initialTheme });
+      const result = await evaluate(browser, session, `(async function () {
+        var root = document.documentElement;
+        var panel = document.querySelector('.diagram-container');
+        function sample() {
+          var rect = panel.getBoundingClientRect();
+          return {
+            theme: root.getAttribute('data-theme'),
+            colorScheme: getComputedStyle(root).colorScheme,
+            body: getComputedStyle(document.body).backgroundColor,
+            panel: getComputedStyle(panel).backgroundColor,
+            rail: root.getAttribute('data-nav-stage-rail'),
+            width: rect.width,
+            height: rect.height
+          };
+        }
+        var before = sample();
+        document.getElementById('btn-theme').click();
+        var frames = [sample()];
+        for (var i = 0; i < 8; i++) {
+          await new Promise(function (resolve) { requestAnimationFrame(resolve); });
+          frames.push(sample());
+        }
+        return { before: before, frames: frames };
+      })()`, true);
+      assert.equal(result.before.theme, initialTheme);
+      assert.equal(result.before.colorScheme, initialTheme, 'native controls follow the theme on load');
+      assert.equal(result.before.rail, 'true', 'fixture exercises the reserved stage rail');
+      assert.equal(result.frames.at(-1).theme, theme);
+      assert.ok(result.frames.every((frame) => frame.colorScheme === theme),
+        'native controls follow the theme from the first frame after toggling');
+      assert.notEqual(result.before.body, result.frames.at(-1).body);
+      assert.notEqual(result.before.panel, result.frames.at(-1).panel);
+      assert.ok(result.frames.every((frame) => frame.body === result.frames.at(-1).body),
+        'the page background must reach the new theme in the first paint');
+      assert.ok(result.frames.every((frame) => frame.rail === result.before.rail
+        && frame.width === result.before.width && frame.height === result.before.height),
+        'theme switching must not remove the rail or move the diagram');
+    }
+  } finally {
+    await browser.close();
   }
 });
 

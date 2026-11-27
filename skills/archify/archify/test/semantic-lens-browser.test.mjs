@@ -5,10 +5,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { findChrome } from '../bin/visual-check.mjs';
+import { findChrome } from '../archify/bin/visual-check.mjs';
 import { desktopBrowser, desktopPointerCheck } from './helpers/desktop-browser.mjs';
 
-const skillRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const skillRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'archify');
 const chrome = process.env.ARCHIFY_CHROME ? findChrome() : null;
 
 test('Semantic Lens preserves selection, legend preview and panel contracts', {
@@ -144,6 +144,14 @@ test('Semantic Lens preserves selection, legend preview and panel contracts', {
   await t.test('trusted buttons, selection transitions, return values and three cleanup operations stay distinct', async () => {
     await load(); await click('#btn-semantic-lens');
     await run(`lensWait(()=>document.activeElement.matches('#semantic-lens-kinds button'))`);
+    assert.deepEqual(await run(`(()=>{const panel=document.getElementById('semantic-lens'),event=new KeyboardEvent('keydown',{key:'Escape',cancelable:true,isComposing:true});panel.dispatchEvent(event);return {prevented:event.defaultPrevented,open:Archify.semanticLens.isOpen()};})()`),{prevented:false,open:true});
+    assert.deepEqual(await run(`(()=>{Archify.guide.open();const panel=document.getElementById('diagram-guide'),event=new KeyboardEvent('keydown',{key:'?',cancelable:true,isComposing:true});panel.dispatchEvent(event);return {prevented:event.defaultPrevented,open:!panel.hidden};})()`),{prevented:false,open:true});
+    await run('Archify.guide.close()');
+    await click('#btn-semantic-lens');
+    await run(`lensWait(()=>document.activeElement.matches('#semantic-lens-kinds button'))`);
+    const initialKind = await run('document.activeElement.dataset.kind');
+    assert.equal(typeof initialKind, 'string');
+    assert.deepEqual(await run(`(()=>{const before=document.activeElement.dataset.kind,event=new KeyboardEvent('keydown',{key:'End',bubbles:true,cancelable:true,shiftKey:true});document.activeElement.dispatchEvent(event);return {prevented:event.defaultPrevented,focus:document.activeElement.dataset.kind,before};})()`),{prevented:false,focus:initialKind,before:initialKind});
     await click('#semantic-lens-kinds [data-kind="backend"]');
     let s = await snapshot('one-kind'); assert.deepEqual(s.active, ['backend']); assert.equal(s.open, true);
     assert.deepEqual(s.selected, ['api', 'worker']); assert.ok(s.peers.length > 0); assert.ok(s.edges.length > 0);
@@ -171,6 +179,9 @@ test('Semantic Lens preserves selection, legend preview and panel contracts', {
     await run(`Archify.semanticLens.clear({closePanel:true})`);
     s = await snapshot('clear-default'); assert.equal(s.open, false); assert.equal(s.hash, ''); assert.equal(s.overlays, 0);
     assert.equal(await run('Archify.view.state().scale'), 1);
+    // The reset above animates the camera; measure the legend only once it settles.
+    await run(`lensWait(()=>!document.querySelector('.diagram-container').hasAttribute('data-camera-transaction'))`);
+    await run('Archify.viewerChromeLayout.whenStable()');
     await move(legend('backend')); assert.equal((await snapshot('preview-only')).preview, 'backend');
     assert.equal(await run(`Archify.semanticLens.clear({preserveView:true});document.querySelector('.diagram-container > svg').getAttribute('data-legend-preview-active')`), 'backend');
     assert.equal(await run('Archify.semanticLens.clearPreview()===undefined'), true);
@@ -262,6 +273,7 @@ test('Semantic Lens preserves selection, legend preview and panel contracts', {
     await run(`Archify.semanticLens.select('backend',{updateUrl:false})`);
     assert.equal(await run('location.hash'), '#unrelated=1');
     await run(`Archify.semanticLens.select('database')`); assert.equal(await run('location.search'), '?theme=dark&keep=yes');
+    const idleCopyLabel = await run(`document.getElementById('semantic-lens-copy').getAttribute('aria-label')`);
     // Never touch the host clipboard: replace both the preferred API and fallback.
     for (const mode of ['success', 'reject', 'absent', 'failure', 'throw']) {
       const copied = await run(`(async()=>{
@@ -269,13 +281,15 @@ test('Semantic Lens preserves selection, legend preview and panel contracts', {
         const expected=location.href.replace(/#.*$/,'')+'#lens=backend~database';
         Object.defineProperty(navigator,'clipboard',{configurable:true,value:${mode === 'success' ? "{writeText:v=>{captured=v;return Promise.resolve();}}" : mode === 'reject' ? "{writeText:()=>Promise.reject(new Error('fixture'))}" : 'undefined'}});
         document.execCommand=command=>{commands++;captured=document.activeElement.value;if(${JSON.stringify(mode)}==='throw')throw new Error('fixture');return ${JSON.stringify(mode)}!=='failure';};
-        try {const value=await Archify.semanticLens.copyLink();return {value,commands,correct:captured===expected,fields:document.querySelectorAll('textarea[readonly]').length,text:document.getElementById('semantic-lens-copy').textContent};}
+        try {const value=await Archify.semanticLens.copyLink();return {value,commands,correct:captured===expected,fields:document.querySelectorAll('textarea[readonly]').length,text:document.getElementById('semantic-lens-copy').textContent,label:document.getElementById('semantic-lens-copy').getAttribute('aria-label')};}
         finally {document.execCommand=exec;if(descriptor)Object.defineProperty(navigator,'clipboard',descriptor);else delete navigator.clipboard;}
       })()`);
       assert.equal(copied.value, !['failure', 'throw'].includes(mode)); assert.equal(copied.commands, mode === 'success' ? 0 : 1);
       assert.equal(copied.correct, true); assert.equal(copied.fields, 0);
       assert.match(copied.text, copied.value ? /Copied/ : /Copy failed/i);
+      assert.equal(copied.label, copied.text, 'accessible copy feedback matches the visible result');
       await run(`lensWait(()=>document.getElementById('semantic-lens-copy').textContent==='Copy link')`);
+      assert.equal(await run(`document.getElementById('semantic-lens-copy').getAttribute('aria-label')`), idleCopyLabel);
       records.push({ scenario: 'copy-' + mode, ...copied });
     }
     await snapshot('copy-feedback-restored');
@@ -285,12 +299,11 @@ test('Semantic Lens preserves selection, legend preview and panel contracts', {
     for (const [name, action] of [
       ['focus', `Archify.focus.set('api',{toggle:false})`],
       ['route', `Archify.routeProbe.begin({source:'users'})`],
-      ['guided', `Archify.guidedViews.activate('request-path');await lensWait(()=>!Archify.guidedViews.handoff())`],
       ['intent', `Archify.intentTrace.show('api',{announce:true})`],
     ]) {
       await load('trace'); await run(`(async()=>{${action}})()`); await run(`Archify.semanticLens.select('backend')`);
-      const result = await run(`({focus:Archify.focus.active(),route:Archify.routeProbe.active(),intent:Archify.intentTrace.active(),guided:Archify.guidedViews.active()})`);
-      assert.deepEqual(result, { focus: null, route: null, intent: null, guided: null });
+      const result = await run(`({focus:Archify.focus.active(),route:Archify.routeProbe.active(),intent:Archify.intentTrace.active()})`);
+      assert.deepEqual(result, { focus: null, route: null, intent: null });
       await run(`lensWait(()=>Archify.motionGovernor.owner()==='lens')`); await snapshot(name + '-to-lens');
     }
     await run('Archify.semanticLens.open();Archify.finder.open()');
@@ -300,7 +313,7 @@ test('Semantic Lens preserves selection, legend preview and panel contracts', {
     await load();
     const blockers = await run(`(()=>{
       const svg=document.querySelector('.diagram-container > svg'),html=document.documentElement,e=document.querySelector(${JSON.stringify(legend('backend'))});
-      return [[html,'data-present'],[svg,'data-focus-active'],[svg,'data-intent-trace-active'],[svg,'data-route-picking'],[svg,'data-route-active'],[svg,'data-story-active'],[svg,'data-relationship-preview-active']].map(([el,a])=>{
+      return [[html,'data-present'],[svg,'data-focus-active'],[svg,'data-intent-trace-active'],[svg,'data-route-picking'],[svg,'data-route-active'],[svg,'data-relationship-preview-active']].map(([el,a])=>{
         el.setAttribute(a,'true');e.dispatchEvent(new PointerEvent('pointerover',{bubbles:true,pointerType:'mouse'}));const preview=svg.getAttribute('data-legend-preview-active');e.dispatchEvent(new PointerEvent('pointerout',{bubbles:true,pointerType:'mouse'}));el.removeAttribute(a);return {attribute:a,preview};});
     })()`);
     assert.ok(blockers.every(row => row.preview === null)); records.push({ scenario: 'blocker-fixture', blockers });
@@ -360,7 +373,7 @@ test('Semantic Lens preserves selection, legend preview and panel contracts', {
         assert.deepEqual(exported, { clean: true, viewBox: true });
       }
     }
-    await load('trace'); await run(`Archify.semanticLens.select('backend')`);
+    await load('trace'); await run(`Archify.motionGovernor.resume()`); await run(`Archify.semanticLens.select('backend')`);
     const animation = await run(`getComputedStyle(document.querySelector('.semantic-lens-flow')).animationName`);
     assert.equal(animation, 'archify-semantic-lens-flow');
     await run(`lensWait(()=>lensEnds.some(e=>e.trusted&&e.name==='archify-semantic-lens-flow'))`);

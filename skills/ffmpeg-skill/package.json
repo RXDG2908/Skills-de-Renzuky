@@ -1,6 +1,7 @@
 {
   "name": "ffmpeg-skill",
-  "version": "2.22.3",
+  "version": "4.16.1",
+  "mcpName": "io.github.kajisho5/ffmpeg-skill",
   "description": "Agent Skill that gives coding agents (Claude Code, Cursor, Codex) a local video editor: 42 FFmpeg tools with a machine-readable contract, contract-derived MCP server, FFmpeg capability detection, probe-first / verify-last workflow. Cut, join, silence removal, fit, captions and karaoke, overlays, motion graphics, HDR to SDR, LUTs, audio clean-up and typed dynamics, sync with drift correction, multicam, loudness, delivery checks, project rendering, batch. No API keys, no cloud, no dependencies.",
   "keywords": [
     "ffmpeg",
@@ -44,13 +45,21 @@
     "references/devices.md",
     "references/ci-platform-pitfalls.md",
     "references/gotchas.md",
+    "references/flags.md",
+    "references/workflow.md",
+    "references/report.md",
+    "references/requests.md",
+    "references/timestamps.md",
     "docs/contract.md",
     "SKILL.md",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "!**/__pycache__/**",
+    "!**/*.pyc",
+    "!**/*.pyo"
   ],
   "scripts": {
-    "test": "python3 tests/run_parallel.py && python3 tests/test_contract.py",
+    "test": "python3 tests/run_parallel.py",
     "test:fast": "python3 tests/test_contract.py",
     "release-check": "bash tests/release_check.sh",
     "demo": "python3 demos/build.py",

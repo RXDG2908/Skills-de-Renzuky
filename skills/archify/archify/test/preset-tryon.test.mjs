@@ -7,7 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const skillRoot = path.resolve(__dirname, '..');
+const skillRoot = path.resolve(__dirname, '..', 'archify');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'archify-preset-tryon-'));
 
 const CASES = {
@@ -89,7 +89,7 @@ test('style picker follows the accessible menu-button interaction contract', () 
   assert.match(
     html,
     /@media \(max-width: 720px\)[\s\S]*?\.toolbar \{[\s\S]*?position: relative;/,
-    'the mobile toolbar must preserve its stacking context so the fixed preset menu stays above guided views',
+    'the mobile toolbar must preserve its stacking context so the fixed preset menu stays above the diagram',
   );
 });
 

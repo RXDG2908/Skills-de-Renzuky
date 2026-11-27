@@ -1,6 +1,6 @@
 # Credits and Sources
 
-All GLSL in this repository is an original implementation, released under the MIT license (see LICENSE). The
+The shader-art-coding GLSL library and templates are original implementations released under the [MIT license](LICENSE). The
 techniques come from the published work below. Numeric constants (matrices, fit coefficients, physical
 coefficients) are facts reproduced from their sources. No third-party shader source is copied; Shadertoy shaders
 default to CC BY-NC-SA 3.0, which is incompatible with MIT.
@@ -29,6 +29,7 @@ default to CC BY-NC-SA 3.0, which is incompatible with MIT.
 | Cornette-Shanks phase function | Cornette and Shanks 1992 | math |
 | Simplex noise and its analytic gradient | Stefan Gustavson, "Simplex noise demystified" (2005); Gustavson and McEwan, "Tiling simplex noise and flow noise in two and three dimensions", JCGT 11(1), 2022 | papers; math reimplemented, the psrdnoise reference code is not used |
 | Flow noise (rotating gradients) | Perlin and Neyret, "Flow Noise", SIGGRAPH 2001 technical sketch | math |
+| Footprint-filtered fBm | [Pharr, Jakob and Humphreys, PBRT 3e, Noise](https://pbr-book.org/3ed-2018/Texture/Noise) | octave clamping concept, original implementation |
 | Turbulence | Ken Perlin, "An Image Synthesizer", SIGGRAPH 1985 | math |
 | Gradient-noise learning reference | [Ken Perlin, improved noise](https://cs.nyu.edu/~perlin/noise/) | reference only; fixed-permutation Java code not copied |
 | Noise progression: fBm, ridges, cellular construction, domain warping | [Gonzalez Vivo and Lowe, The Book of Shaders, chapters 12](https://thebookofshaders.com/12/) and [13](https://thebookofshaders.com/13/) | explanatory sources; no source code copied |
@@ -44,3 +45,29 @@ default to CC BY-NC-SA 3.0, which is incompatible with MIT.
 | Finite-depth gravity-wave dispersion | [MIT Marine Hydrodynamics lecture 20](https://ocw.mit.edu/courses/2-20-marine-hydrodynamics-13-021-spring-2005/5d48a5937971d973fd8ca90c051a83f8_lecture20.pdf) | mathematical relation, original implementation |
 | Exact dielectric Fresnel and Beer-Lambert attenuation | [PBRT reflection/transmission](https://www.pbr-book.org/4ed/Reflection_Models/Specular_Reflection_and_Transmission), [transmittance](https://www.pbr-book.org/4ed/Volume_Scattering/Transmittance) | equations reimplemented; no PBRT source copied |
 | Coastal refraction pipeline comparison | [GPU Gems 2 chapter 19, Generic Refraction Simulation](https://developer.nvidia.com/gpugems/gpugems2/part-ii-shading-lighting-and-shadows/chapter-19-generic-refraction-simulation) | reference for scene-buffer alternatives; local coastal shader traces a procedural heightfield instead |
+
+
+## Material and vegetation studies
+
+The [Patinated Brass](skills/shader-art-coding/templates/patinated-brass.glsl) and [Woodland Edge](skills/shader-art-coding/templates/woodland-edge.glsl) shaders are original implementations informed by the following work.
+
+| Author and work | Contribution to these studies |
+|---|---|
+| Morten S. Mikkelsen, [*Practical Real-Time Hex-Tiling*](https://jcgt.org/published/0011/03/05/), JCGT 11(3), pp. 77–94 (2022) | The paper describes blending randomized samples across a triangular lattice. The brass shader applies this idea to procedural grain. |
+| SamG-Coder, [SmartImposter](https://github.com/SamG-Coder/SmartImposter/tree/34d4cb1) · [MIT license](https://github.com/SamG-Coder/SmartImposter/blob/34d4cb1/LICENSE) | The [ground shader](https://github.com/SamG-Coder/SmartImposter/blob/34d4cb1/shaders/tri.rchit) informed the brass sampling study. Its [forest generation](https://github.com/SamG-Coder/SmartImposter/blob/34d4cb1/src/world.rs) and [biome roles](https://github.com/SamG-Coder/SmartImposter/blob/34d4cb1/src/biome.rs) informed Woodland Edge’s single-cohort groves and canopy-dependent understory. |
+| SamG-Coder, [KingdomComeGlueMapper](https://github.com/SamG-Coder/KingdomComeGlueMapper/tree/47f031a) · [MIT license](https://github.com/SamG-Coder/KingdomComeGlueMapper/blob/47f031a/LICENSE) | The [two-UV material audit](https://github.com/SamG-Coder/KingdomComeGlueMapper/blob/47f031a/docs/building-material-audit.md) informed the brass study’s separate grain and recess masks. The [vegetation guide](skills/shader-art-coding/references/vegetation-habitats.md) cites [sector conversion](https://github.com/SamG-Coder/KingdomComeGlueMapper/blob/47f031a/tools/merged_vegetation.py) as a reference for preserving instance transforms. |
+
+## Research studies
+
+| Study | Primary source | Local implementation |
+|---|---|---|
+| Morpho structural color | [Kinoshita et al.](https://forma.katachi-jp.com/abstract/1702/17020103.html), [wing-scale curvature study](https://doi.org/10.1098/rsbl.2024.0358) | Original cubic outlines, procedural scale response and effective optical-period model |
+| Comb-row color | [Optical properties of the iridescent organ of Beroë cucumis](https://doi.org/10.1103/PhysRevE.73.041916) | Eight animated rows on two analytic interfaces, artistic RGB diffraction palette |
+| Schwarzschild disk | [Bruneton](https://arxiv.org/abs/2010.08735) | Null-ray ODE, original RK4 tracer, disk material and fixed-camera transfer texture |
+| Streamline engraving | [Cabral and Leedom](https://www.osti.gov/servlets/purl/10185520-hIb0EP/), [MIT cylinder flow](https://web.mit.edu/fluids-modules/www/potential_flows/Lectures/lec10/lecture10.pdf) | Bidirectional midpoint integration, tapered noise convolution and procedural print |
+| Reaction–diffusion | [Pearson](https://arxiv.org/abs/patt-sol/9304003) | Original finite-difference ping-pong simulation and relief display |
+| Elevation texture reuse | [Asirvatham and Hoppe](https://hhoppe.com/proj/gpugcm/) | Fixed rectangular cache for the existing alpine scene |
+
+## World studies
+
+The patch lighting studies use the classical diffuse interreflection formulation of Goral, Torrance, Greenberg and Battaile, [Modeling the Interaction of Light Between Diffuse Surfaces](https://doi.org/10.1145/800031.808601). The templates approximate patch transfer with center-to-center visibility and bounded diffuse weights. The bundled worlds retain the original MIT notices for [Maksymilian Dendura’s dive](worlds/dive/LICENSE) and [SamG-Coder’s landscape engine](worlds/landscape-engine/LICENSE).

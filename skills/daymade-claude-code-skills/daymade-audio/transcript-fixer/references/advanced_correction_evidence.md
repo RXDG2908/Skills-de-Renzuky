@@ -185,6 +185,49 @@ task, or require someone to enable exports before other items can be adjudicated
   transcript timestamp, calibrate one timestamp whose neighbouring words you can
   hear; a trimmed recording or wall-clock timestamp uses a different clock and
   otherwise reproduces the same mis-cut failure this rung is meant to prevent.
+  When the owning meeting platform's API exposes only a playback page rather than
+  a direct audio download URL, use that platform's authorized recording-retrieval
+  workflow to obtain the verified source media before treating audio as unavailable.
+- **Verify screen-shared UI tokens with a same-timestamp video frame.** When a
+  disputed span refers to an on-screen artifact during a screen-shared meeting
+  (a spreadsheet column letter, menu label, or slide heading) and even two audio
+  recognizers fail to resolve a short spoken letter/code into intelligible text
+  (synthetic example: the speaker points at a sheet saying "widen column F" and
+  both audio engines render it as meaningless Chinese syllables), extract a single
+  identity-bound PNG frame from the clock-calibrated source video via
+  `uv run scripts/source_clip.py frame --source-spec <spec.json> --cache-dir <cache> --timestamp <t> --output <frame.png>`
+  (or `ffmpeg -ss <t> -i <video> -frames:v 1 <frame.png>` when no source spec is
+  configured) and inspect the visible label. The frame is independent visual
+  evidence for that screen-referenced occurrence only; do not generalize it into a
+  dictionary rule.
+- **Triangulate dual-engine same-bias and OOV proper nouns.** Two text
+  recognizers can share the same homophone bias or both fail on an
+  out-of-vocabulary proper noun (an uncommon personal name, local site/project
+  name, or short English acronym). When neither engine outputs a clean written
+  form, combine direct multimodal listening of the extracted clip with an
+  authoritative project roster/glossary and, when screen-sharing video exists in
+  that meeting or a same-day sibling session, a single calibrated frame
+  (`source_clip.py frame`) showing the written spelling. Without a written or
+  authoritative anchor, keep the raw text pending rather than guessing a spelling
+  from sound alone.
+- **Record confirmed far-field / background-noise hallucinations explicitly.**
+  When direct listening on both tight and medium clips proves the active speaker
+  was silent and the disputed text was hallucinated from distant room chatter,
+  echo, or microphone noise rather than deliberate speech, preserve the original
+  verbatim body text (do not delete it or replace it with a guess), record
+  explicitly in the transcript's provenance note (`asr_note`) that the span is a
+  verified background-noise hallucination, and resolve any matching review-queue
+  row with `kept_original` citing the clip so `stats.pending_total == 0` holds.
+  That closes the item cleanly so future audits neither rewrite it nor re-flag
+  it as an unverified pending row.
+- **Resolve load-bearing pendings at rung 7 before parking when media is accessible.**
+  Do not reflexively park high-impact unresolved items (decisions, action owners,
+  dates/budgets, attrition/contract reasons, key proper nouns, or screen-shared UI
+  references) as "no audio checked" when authorized source audio/video and a
+  permitted second recognizer or multimodal inspection channel are already
+  available. Reserve parking without rung 7 for genuinely low-stakes/noise spans
+  or inaccessible/unauthorized media, and record the concrete media boundary when
+  rung 7 cannot run.
 - **Cut two clips, not one.** A tight cut (~±5 s around the token) stops a
   second engine from being dragged by surrounding context into "repairing" the
   token into something fluent. A medium cut (~±20 s) keeps enough acoustic
@@ -199,7 +242,8 @@ task, or require someone to enable exports before other items can be adjudicated
   - **Estimate the offset by position in the turn**, since speech rate within one
     turn is roughly constant: `token_start ≈ turn_start + (characters before the
     token ÷ characters in the turn) × turn_duration`, where `turn_duration` is the
-    next speaker timestamp minus this one. For the final timestamped turn (or a
+    next speaker timestamp minus this one. To compute this mechanically instead of
+    by hand, run `uv run scripts/source_clip.py locate --transcript <transcript.md> --needle '<phrase>' [--line N] [--source-spec <source.json>]`, which emits exploratory tight/medium windows directly from turn-start timestamps and character offsets (falling back to `--speech-rate` when no later turn exists). For the final timestamped turn (or a
     one-speaker file with no later timestamp), read the media duration and use
     `audio_duration - turn_start` instead:
 
@@ -307,6 +351,11 @@ spelling. Do not replace it with a familiar phrase merely because the phrase
 fits the topic.
 
 ### Batch pending adjudication — queue-level clip cross-check
+
+When the original stays on an already authorized remote machine, use the
+[source clip adapter](source_clips.md) with the same two-window command below.
+It binds the full source hash, source-host identity and clock, avoiding a whole
+original transfer. Existing local-file and URL inputs remain available.
 
 The single-token rung above scales to a backlog. A finished native pass often
 leaves a queue of pendings whose local ladder is already exhausted (entities,
@@ -510,7 +559,7 @@ When fixing multiple files (e.g., 5 transcripts from one day):
 5. **Verify all diffs.** Keep reviewed working files and their correction sidecars for the independent pass and verdict reconciliation below. If archived now, label them as drafts; use the [Native finalization workflow](native_ai_full_workflow.md) after reconciliation before claiming final quality.
 6. **Run the trap-scan** ([native_ai_full_workflow.md](native_ai_full_workflow.md) step 6) across the whole batch once — the domain's documented homophone traps, mechanically, after your read-through, to catch what the read missed
    For the Full-tier independent pass, use [Native review packets and recovery](native_review_packets.md) to account for all expected files and segments before claiming batch coverage; missing results are not Fast-tier exclusions.
-7. **Reconcile your uncertains against the user in ONE pass, then route each verdict** — a batch produces a shortlist of unverifiable candidates (a garbled name, a version number your training data contradicts, a name variant you cannot canonicalize). Present the whole shortlist at once (not item-by-item as you go): the user can hear the audio / know the person. Fix every confirmed occurrence immediately, then use the destination matrix in `SKILL.md`: only recurring deterministic garbles go to `--add`; important people go to the roster; contextual traps go to the domain context; rare sentence-local errors stay file-only. A human verdict proves the occurrence, not the replacement's reusability. Only after every item represented by a retained `*_changes.md` / `*_needs_review.md` report has an explicit disposition may that report be removed. `--close-sidecars --input <file>` decides that mechanically and removes the reports on `closed` (script_parameters.md). A version-number claim your training data contradicts is NOT an error until the user says so — "the current date is 2026, v4 exists" outranks a stale recollection of when v3 shipped; present, don't pre-judge.
+7. **Resolve uncertainties with available evidence; retain the rest in the background queue.** The agent checks existing source evidence first. If the user cannot or does not want to annotate, preserve the original wording and pending evidence, continue ordinary draft archival, and do not send a mandatory shortlist. Ask only when a consequential task decision requires information held by the user. Apply confirmed occurrences immediately, then use the destination matrix in `SKILL.md`: only recurring deterministic garbles go to `--add`; important people go to the roster; contextual traps go to the domain context; rare sentence-local errors stay file-only. A human verdict proves the occurrence, not the replacement's reusability. Only after every item represented by a retained `*_changes.md` / `*_needs_review.md` report has an explicit disposition may that report be removed. `--close-sidecars --input <file>` decides that mechanically and removes the reports on `closed` (script_parameters.md); moving reports outside the library does not close their items. A version claim that contradicts stale model knowledge is not itself an error; verify current evidence before proposing a correction. No automatic tool decides when a user-only business decision is necessary; the agent applies that boundary.
 
 ### Parallel via Dynamic Workflow (large batches)
 

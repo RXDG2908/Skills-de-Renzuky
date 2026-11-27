@@ -18,10 +18,25 @@ diarization turns; speaker attribution happens after continuous-context ASR.
 
 ## Route before ASR: the transcript is the result, not the run
 
+**Preserve course videos before choosing an ASR route.** When uploading a course
+video, or when the user requires the picture or original media, upload the
+original video file with its picture, audio and original speed. Skip Step 2 and
+the preprocessing section unless the user explicitly requests conversion.
+An existing transcript can satisfy the text request but does not satisfy an
+outstanding video upload. Slow transfers or upload failures do not authorize
+extracting audio, transcoding or speeding up the video.
+
+**Apply original-speed requirements to audio as well.** For an original-file or
+original-speed upload request, upload a compatible original directly. If merging
+or format conversion is needed and permitted, keep 1.0x speed and the original
+source-time mapping. Use 1.0x for playback/speaker review against the original
+media unless the user permits a time-mapped derivative. Metered billing alone
+does not authorize speedup; follow the preprocessing conditions below.
+
 Before starting transcription, check the owning project's transcript catalog,
 external source index, and declared prior-work carriers for an existing
 canonical transcript using source ID, date, title, and entity terms. A verified
-human-reviewed/current transcript ends the task unless the user explicitly
+human-reviewed/current transcript ends transcription unless the user explicitly
 asked for a new independent comparison. Raw audio existing is not a reason to
 regenerate text that already exists.
 
@@ -178,6 +193,8 @@ For third-party public podcasts or copyrighted media, save the transcript as a l
 
 ## Step 2: Extract Audio (if input is video)
 
+Apply this step to text-only ASR; skip it for the original-video upload route above.
+
 For video files (mp4, mov, mkv, avi, webm), extract as 16kHz mono WAV:
 
 ```bash
@@ -193,6 +210,10 @@ ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:no
 
 ## Preprocess: Merge Segments & Shrink Metered Uploads (optional)
 
+Skip this section for original-video uploads; retain the selected original file.
+For original-file or original-speed audio requests, follow the route above;
+neither this section nor its destination table overrides those constraints.
+
 Run this BEFORE transcription when either applies:
 
 - **The recording is a multi-segment dump** — body mics and field recorders split
@@ -202,7 +223,8 @@ Run this BEFORE transcription when either applies:
   Merge them once to preserve session order; the explicit long-audio runner
   (Step 3 Path L) then owns stable source-time blocks. Transcribing device
   segments separately throws away cross-segment context inside those chunks.
-- **The audio goes to a metered ASR** (Feishu Minutes, any per-minute quota) — a
+- **The audio goes to a metered ASR and the user permits speedup** (Feishu Minutes,
+  any per-minute quota) — a
   pitch-PRESERVED speedup cuts billed duration directly, and modern ASR does not care:
   1.3x was user-verified on Feishu Minutes (2026-07-16) with no perceptible recognition
   difference, and public Whisper benchmarks show no sharp WER drop until 2.0x
@@ -213,7 +235,7 @@ and verifies its own output instead of trusting the ffmpeg exit code:
 
 ```bash
 uv run ${CLAUDE_SKILL_DIR}/scripts/prepare_asr_input.py SEG1.wav SEG2.wav -o merged.wav   # merge only
-uv run ${CLAUDE_SKILL_DIR}/scripts/prepare_asr_input.py SEG*.wav -o upload.m4a --speed 1.3  # merge + quota-saving speedup
+uv run ${CLAUDE_SKILL_DIR}/scripts/prepare_asr_input.py SEG*.wav -o upload.m4a --speed 1.3  # only with speedup permission
 ```
 
 Expected output:
@@ -236,12 +258,16 @@ Wrote upload.m4a
   order or a missing segment); overall loudness prints for comparison with the source.
 - Speedup must be `atempo`-style pitch-preserved stretch — never sample-rate trickery,
   which shifts pitch and breaks both ASR accuracy and diarization voiceprints.
+- For authorized speedup, retain the originals, speed factor and segment boundaries.
+  Map timestamps back to the original media before source-time playback or speaker
+  review. If the downstream path cannot preserve that mapping, keep 1.0x speed;
+  sped-up upload timestamps are not original-media timestamps.
 - **Pick the output format by destination** — codec follows the file extension:
 
   | Destination | Format | Why |
   |---|---|---|
   | Local MLX pipeline (Path A) | `.wav` or `.m4a` | Both feed the pipeline directly (m4a verified 2026-07-18: a 3-min slice transcribed cleanly). M4A is ~5x smaller — 324 MB WAV → 63 MB M4A on a 2h49m merge, duration identical to the second |
-  | Metered upload (Feishu Minutes, per-minute quota) | `.m4a` + `--speed 1.3` | AAC 48k is speech-transparent for ASR, ~30% smaller than mp3 at equal speech quality; speedup cuts billed duration ~23% |
+  | Metered upload (Feishu Minutes, per-minute quota) | `.m4a` at 1.0x; `--speed 1.3` only with speedup permission and source-time mapping | AAC 48k is speech-transparent for ASR, ~30% smaller than mp3 at equal speech quality; permitted speedup cuts billed duration ~23% |
   | Self-hosted vLLM endpoint (Path B) | `.ogg` | Accepted where MP3 is refused, and ~8× smaller than WAV — which is what keeps a long recording under the server's 25 MB request cap. See Path B's limits section |
   | Lossless archive | `.flac` | ~50% of WAV, bit-perfect |
   | Only when the target rejects the above | `.mp3` | Compatibility fallback |
@@ -249,7 +275,8 @@ Wrote upload.m4a
 
 ## Option: Upload to Feishu Minutes for transcription
 
-After preprocessing, use this path when the user wants **Feishu Minutes**, or
+Use this path with the selected original video or preprocessed audio when the
+user wants **Feishu Minutes**, or
 when an ordinary meeting/DJI recording has no canonical transcript and cloud
 processing is allowed. It is the normal meeting-audio route, not a fallback
 that requires a failed local run first.
@@ -289,22 +316,26 @@ An explicit downstream outcome in the same request or project context wins.
 
 **Step-by-step**:
 
-1. **Use the already-preprocessed audio** from the section above when possible.
-   Feishu accepts `.m4a`, `.mp3`, `.wav`, `.aac` in an MP4/MOV wrapper; the
-   preprocessor's "Metered upload" row is already shaped for this. Keep the file
+1. **Select the media required by the outcome**: use the original video for a
+   course or other original-video upload; use already-preprocessed audio for the
+   ordinary meeting-audio route. Feishu supports MP4/MOV videos and audio formats
+   including `.m4a`, `.mp3`, `.wav` and `.aac`; the preprocessor's "Metered upload"
+   row applies to the meeting-audio route. Keep the file
    under 6 GB and under 6 hours — those are Feishu upload hard limits.
 
 2. **Upload to Drive as the user**:
    ```bash
    LARK_CLI_NO_PROXY=1 lark-cli drive +upload \
-     --file '<preprocessed-media-path>' \
+     --file '<selected-media-path>' \
      --name '<basename>' \
      --as user \
      --format json
    ```
    From the result, record `file_token`. If the command errors with a path
-   validation or multipart failure, do not retry blindly — switch format or size
-   strategy and try once more, then report the exact failure.
+   validation or multipart failure, do not retry blindly. For preprocessed audio,
+   switch format or size strategy and try once more, then report the exact failure.
+   For original video, diagnose the path or transfer failure and preserve the
+   selected media; do not change the video to audio to make it upload.
 
 3. **Create the minute from that Drive file**:
    ```bash
@@ -316,6 +347,10 @@ An explicit downstream outcome in the same request or project context wins.
    From the result, record `minute_token` and `minute_url`.
 
 4. **Branch on the previously fixed terminal outcome**:
+
+   For an original-video upload, independently read back the cloud file name and
+   size, then verify the ready Minute contains a video track and the original
+   duration. An audio-only Minute or a queued upload does not satisfy this outcome.
 
    - Upload-only: return `minute_url` and stop.
    - Transcript-only: use the current `lark-minutes` detail command with its
@@ -852,9 +887,11 @@ isolation. This section covers the pieces.
   a dominant near-field speaker beats session-level ASR. Everything else uses
   the decoupled default.
 - **Voiceprint identification** — diarization labels are anonymous
-  (`SPEAKER_00`…) and per-file. To map them to real names, unify a speaker
-  across files, or collapse diarization's over-segmentation, use CAM++
-  voiceprints via `scripts/voiceprint_id.py`. Recipe **and the critical
+  (`SPEAKER_00`…) and per-file. To collect name candidates across files or
+  investigate over-segmentation, use CAM++ voiceprints via `scripts/voiceprint_id.py`.
+  Match saves source-bound candidates, scores and refusal reasons without changing
+  existing labels; legacy thresholds and source claims cannot confirm identity.
+  Recipe **and the critical
   acoustic-domain caveat** — a voiceprint built from one mic type matches the
   same person on a different mic far less well:
   `references/voiceprint_speaker_id.md`.
@@ -890,9 +927,47 @@ Retain the existing self-contained page for offline or batch browsing. Its
 browser-local aliases and issue flags are separate from Listening Desk's saved
 per-item decisions; do not treat an alias as an independently verified identity.
 
-After diarization you get a CSV per file (`file,start,end,duration,speaker,text`). The bundled audit HTML generator turns those CSVs into a single, reader-first review page with audio playback, per-turn flags/notes, speaker aliasing, and export.
+Pass the speaker-transcribe output directory to the audit command.
 
-Generate it from a speaker-transcribe output directory:
+The command chooses the audit output from `MESSAGE_VIEWER_CONFIG` (default:
+`~/.config/daymade/message-viewer/service.json`):
+
+- **Adopted project.** Run with the project directory to refresh the registered
+  dataset through the installed `asr_entry.py`. Omit `--output` when the old HTML
+  path is retired. Use it only for a registered redirect. Title, subtitle,
+  known-speaker colors and material keywords reach the registry. Default
+  title/subtitle leave existing values intact. Review storage uses the registered
+  dataset identity, and `--storage-key` is unsupported for adopted projects.
+- **Unregistered project with a configured shared viewer.** Generate an offline
+  HTML page using the same viewer through the installed `convert-dataset.mjs`
+  and Node.js. If an old audit page occupies the target, use `--output` with a
+  new path and keep the old page available to export its reviews.
+- **No shared viewer configured.** Generate the standalone audit HTML below.
+
+The shared viewer registry's `service_script` points to the installed
+`viewer_service.py` beside its bridge and converter. An incomplete adoption,
+missing required helper, or rejected handoff stops with an error and preserves
+the existing reader. Open the resulting page from its intended location and
+seek to a known segment using the original audio. Offline HTML uses the
+declared audio paths.
+
+Before retiring an audit page with browser-local reviews, open it in the browser
+profile where the reviews were saved and export the report. If the page has
+already moved, use the viewer deployment's recovery procedure to restore an
+export surface at the original URL or file path. In the shared viewer, choose
+**Migrate legacy review** (`迁移旧审核`) and supply the source HTML and its
+exported JSON report. This verifies the source version and binds notes to the
+matching recording, speaker, text and time. Keep recovered reviews with unresolved
+source identity available for later verification. A report from one browser
+profile covers that profile.
+
+Refresh an adopted project at its fixed viewer URL:
+
+```bash
+uv run ${CLAUDE_SKILL_DIR}/scripts/generate_audit_html.py /path/to/adopted-project
+```
+
+Generate an audit file for an unregistered project or a standalone installation:
 
 ```bash
 uv run ${CLAUDE_SKILL_DIR}/scripts/generate_audit_html.py \
@@ -920,24 +995,16 @@ uv run ${CLAUDE_SKILL_DIR}/scripts/generate_audit_html.py \
   --known-speaker "Speaker B"
 ```
 
-**Key CLI options:**
+Get the current arguments from the installed script:
 
-| Option | Meaning |
-|--------|---------|
-| `project_dir` | Base project directory (required) |
-| `--output` | Where to write `index.html` |
-| `--csv-dir` | Directory containing `*.csv` transcript files |
-| `--txt-dir` | Directory containing `*.txt` plain-text transcripts (optional) |
-| `--diarization-dir` | Directory containing `*.diarization.json` files |
-| `--audio-dir` | Directory containing playback audio files |
-| `--original-dir` | Directory containing original source media (optional) |
-| `--manifest` | JSON manifest mapping file IDs to metadata (optional) |
-| `--title` / `--subtitle` | Page title and subtitle |
-| `--storage-key` | `localStorage` namespace for state persistence |
-| `--known-speaker` | Repeatable; `"Name"` auto-assigns a color, `"Name=#hex"` sets one explicitly |
-| `--material-final` / `--material-rough` | Repeatable material classification labels used for filtering |
+```bash
+uv run "${CLAUDE_SKILL_DIR}/scripts/generate_audit_html.py" --help
+```
 
-The output is a single self-contained HTML file with no external dependencies. Open it in a browser to review, flag, and annotate turns; the export button produces a report of all flagged rows with reasons and notes.
+Repeat speaker and material overrides as needed. Use `"Name=#hex"` to set an
+explicit speaker color or `"Name"` to assign one automatically.
+
+Open the fixed viewer URL for an adopted project, or open the generated HTML file for offline review. Use the review controls to flag and annotate turns, then export the report. Audio remains at its declared source paths.
 
 ## Troubleshooting
 
@@ -1002,9 +1069,9 @@ Substitute the resolved absolute path for `${CLAUDE_SKILL_DIR}` everywhere in th
 - `word_timestamps_whisper.py` — mlx-whisper word-level timestamps → JSON timing lattice (Apple Silicon)
 - `speaker_transcribe_cascade.py` — LEGACY cut-then-transcribe variant (extremely noisy / heavy-overlap audio only)
 - `diarize_speakers.py` — Speaker diarization alone (pyannote 3.1 @ MPS) → per-segment JSON
-- `voiceprint_id.py` — CAM++ voiceprint enroll/match: map anonymous SPEAKER_xx to real names
+- `voiceprint_id.py` — CAM++ enroll/match: preserve speaker-name candidates without relabeling originals
 - `overlap_merge_transcribe.py` — Chunked transcription with overlap merge (remote API fallback)
-- `generate_audit_html.py` — Build a self-contained HTML audit/review page from speaker-transcribe CSV outputs
+- `generate_audit_html.py` — Refresh an adopted audit dataset or build an offline audit page from speaker-transcribe outputs
 
 **References:**
 - `execution_location_and_comparison.md` — Conditional local/remote choice, existing transcript/cache reuse, safe runtime identity and same-source comparison
