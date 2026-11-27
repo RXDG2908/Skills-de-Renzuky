@@ -1,12 +1,30 @@
 #!/usr/bin/env python3
-"""Logo generation with Gemini or Atlas Cloud.
+"""Logo generation with Gemini, Atlas Cloud, MuAPI, or UberLLM.
 
 Gemini remains the default provider. Atlas Cloud is opt-in with
-``--provider atlas`` and uses its asynchronous image generation API.
+``--provider atlas`` and uses its asynchronous image generation API. MuAPI is
+opt-in with ``--provider muapi`` and uses its asynchronous image generation API
+with the selected model's prompt/aspect-ratio contract. UberLLM is opt-in with
+``--provider uberllm`` and uses its OpenAI-compatible image generation API; the
+image comes back inside the JSON answer, so nothing else is downloaded.
 
 Models:
 - Nano Banana (default): gemini-2.5-flash-image - fast, high-volume, low-latency
-- Nano Banana Pro (--pro): gemini-3-pro-image-preview - professional quality, advanced reasoning
+- Nano Banana Pro (--pro): gemini-3-pro-image - professional quality, advanced reasoning
+- MuAPI Nano Banana (--provider muapi): nano-banana - hosted asynchronous image generation
+- UberLLM (--provider uberllm): google/venice-nano-banana-2-lite - any image model id from
+  https://api.uberllm.dev/v1/models?type=image via --uberllm-model
+
+Set GEMINI_FLASH_IMAGE_MODEL or GEMINI_PRO_IMAGE_MODEL to use another Gemini
+model id, for example when Google retires one of these.
+
+Gemini returns PNG or JPEG data. The file gets the extension of the returned
+type, so ``--output logo.png`` can be saved as ``logo.jpg``; the path actually
+written is printed.
+
+Exit status is 1 when nothing was generated: a failed single request, or a
+batch where every variant failed. A batch where some variants succeed exits 0
+and reports how many were generated.
 
 Usage:
     python generate.py --prompt "tech startup logo minimalist blue"
@@ -14,21 +32,37 @@ Usage:
     python generate.py --brand "TechFlow" --industry tech --style minimalist
     python generate.py --brand "TechFlow" --pro  # Use Nano Banana Pro model
     python generate.py --brand "TechFlow" --provider atlas
+    python generate.py --brand "TechFlow" --provider muapi
+    python generate.py --brand "TechFlow" --provider muapi --muapi-model nano-banana-pro
+    python generate.py --brand "TechFlow" --provider uberllm
+    python generate.py --brand "TechFlow" --provider uberllm --uberllm-model venice/recraft-v4
 
 Batch mode (generates multiple variants):
     python generate.py --brand "Unikorn" --batch 9 --output-dir ./logos --pro
 """
 
 import argparse
+import base64
+import binascii
 import ipaddress
 import json
 import os
+import sys
 import time
 from datetime import datetime
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+
+# Batch mode prints ✓/✗, which raises UnicodeEncodeError when stdout/stderr is
+# a cp1252 pipe or file (Windows without PYTHONUTF8). Same guard as the one in
+# cip/generate.py.
+for _stream in (sys.stdout, sys.stderr):
+    _encoding = getattr(_stream, "encoding", None)
+    if _encoding and _encoding.lower().replace("-", "") != "utf8" and hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors=_stream.errors)
 
 
 # Load environment variables
@@ -42,7 +76,7 @@ def load_env():
 
     for env_path in env_paths:
         if env_path.exists():
-            with open(env_path) as f:
+            with open(env_path, encoding="utf-8", errors="replace") as f:
                 for line in f:
                     line = line.strip()
                     if line and not line.startswith("#") and "=" in line:
@@ -57,17 +91,33 @@ load_env()
 # ============ CONFIGURATION ============
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
 ATLASCLOUD_API_KEY = os.environ.get("ATLASCLOUD_API_KEY")
+MUAPI_API_KEY = os.environ.get("MUAPI_API_KEY")
+UBERLLM_API_KEY = os.environ.get("UBERLLM_API_KEY")
 
 # Gemini "Nano Banana" model configurations for image generation
-GEMINI_FLASH = "gemini-2.5-flash-image"  # Nano Banana: fast, high-volume, low-latency
-GEMINI_PRO = "gemini-3-pro-image-preview"  # Nano Banana Pro: professional quality, advanced reasoning
+GEMINI_FLASH = (
+    os.environ.get("GEMINI_FLASH_IMAGE_MODEL") or "gemini-2.5-flash-image"
+)  # Nano Banana: fast, high-volume, low-latency
+GEMINI_PRO = (
+    os.environ.get("GEMINI_PRO_IMAGE_MODEL") or "gemini-3-pro-image"
+)  # Nano Banana Pro: professional quality, advanced reasoning
+
+# File extensions for the image types Gemini returns as inline data
+IMAGE_EXTENSIONS = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp"}
 
 # Atlas Cloud model validated against the live model catalog and schema.
 ATLAS_MODEL = "google/nano-banana-2-lite/text-to-image"
 ATLAS_API_BASE = "https://api.atlascloud.ai/api/v1"
-HTTP_USER_AGENT = "ui-ux-pro-max/2.5 (Atlas Cloud logo provider)"
+MUAPI_MODEL = "nano-banana"
+MUAPI_MODELS = ("nano-banana", "nano-banana-pro")
+MUAPI_API_BASE = "https://api.muapi.ai/api/v1"
+UBERLLM_MODEL = "google/venice-nano-banana-2-lite"
+UBERLLM_API_BASE = "https://api.uberllm.dev/v1"
+HTTP_USER_AGENT = "ui-ux-pro-max/2.5 (logo generation)"
 ATLAS_POLL_INTERVAL = 2
 ATLAS_MAX_POLLS = 90
+MUAPI_POLL_INTERVAL = 2
+MUAPI_MAX_POLLS = 90
 
 # Supported aspect ratios
 ASPECT_RATIOS = ["1:1", "16:9", "9:16", "4:3", "3:4"]
@@ -156,13 +206,13 @@ def _validate_public_https_url(url):
         or parsed.username
         or parsed.password
     ):
-        raise ValueError("Atlas Cloud returned an invalid media URL")
+        raise ValueError("Provider returned an invalid media URL")
 
     hostname = parsed.hostname.lower().rstrip(".")
     if hostname == "localhost" or hostname.endswith(
         (".localhost", ".local", ".internal")
     ):
-        raise ValueError("Atlas Cloud media URL used a local hostname")
+        raise ValueError("Provider media URL used a local hostname")
 
     try:
         ip = ipaddress.ip_address(hostname)
@@ -170,17 +220,26 @@ def _validate_public_https_url(url):
         return
     else:
         if not ip.is_global:
-            raise ValueError("Atlas Cloud media URL used a non-public address")
+            raise ValueError("Provider media URL used a non-public address")
 
 
-def _json_request(url, api_key, method="GET", payload=None):
+def _json_request(
+    url, api_key, method="GET", payload=None, api_key_header="Authorization"
+):
+    if api_key_header == "Authorization":
+        auth_value = f"Bearer {api_key}"
+    elif api_key_header == "x-api-key":
+        auth_value = api_key
+    else:
+        raise ValueError("Unsupported API key header")
+
     body = json.dumps(payload).encode("utf-8") if payload is not None else None
     request = Request(
         url,
         data=body,
         method=method,
         headers={
-            "Authorization": f"Bearer {api_key}",
+            api_key_header: auth_value,
             "Accept": "application/json",
             "User-Agent": HTTP_USER_AGENT,
             **({"Content-Type": "application/json"} if body is not None else {}),
@@ -192,10 +251,10 @@ def _json_request(url, api_key, method="GET", payload=None):
     except HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="replace")
         raise RuntimeError(
-            f"Atlas Cloud request failed ({exc.code}): {detail[:300]}"
+            f"Provider request failed ({exc.code}): {detail[:300]}"
         ) from exc
     except (URLError, TimeoutError, json.JSONDecodeError) as exc:
-        raise RuntimeError(f"Atlas Cloud request failed: {exc}") from exc
+        raise RuntimeError(f"Provider request failed: {exc}") from exc
 
 
 def _atlas_prediction_data(response):
@@ -210,6 +269,10 @@ def _atlas_prediction_data(response):
 
 
 def _download_atlas_image(url, output_path):
+    _download_image(url, output_path, "image provider")
+
+
+def _download_image(url, output_path, provider_name):
     _validate_public_https_url(url)
     request = Request(
         url,
@@ -222,14 +285,14 @@ def _download_atlas_image(url, output_path):
             content_type = response.headers.get_content_type()
             if not content_type.startswith("image/"):
                 raise RuntimeError(
-                    f"Atlas Cloud output is not an image ({content_type})"
+                    f"{provider_name} output is not an image ({content_type})"
                 )
             image_data = response.read()
     except (HTTPError, URLError, TimeoutError) as exc:
-        raise RuntimeError(f"Unable to download Atlas Cloud image: {exc}") from exc
+        raise RuntimeError(f"Unable to download {provider_name} image: {exc}") from exc
 
     if not image_data:
-        raise RuntimeError("Atlas Cloud returned an empty image")
+        raise RuntimeError(f"{provider_name} returned an empty image")
     with open(output_path, "wb") as output_file:
         output_file.write(image_data)
 
@@ -281,7 +344,203 @@ def _generate_with_atlas(prompt, output_path, aspect_ratio, api_key, model):
     raise RuntimeError("Atlas Cloud prediction timed out while polling")
 
 
+def _muapi_response_objects(response):
+    """Return the response and common MuAPI envelopes without guessing fields."""
+    if not isinstance(response, dict):
+        raise TypeError("MuAPI returned an invalid response")
+
+    objects = [response]
+    for key in ("data", "output", "result"):
+        value = response.get(key)
+        if isinstance(value, dict) and value not in objects:
+            objects.append(value)
+    return objects
+
+
+def _muapi_response_value(response, keys):
+    for item in _muapi_response_objects(response):
+        for key in keys:
+            value = item.get(key)
+            if value not in (None, ""):
+                return value
+    return None
+
+
+def _muapi_error(response):
+    value = _muapi_response_value(response, ("error", "message", "detail"))
+    if isinstance(value, str):
+        return value[:300]
+    return "MuAPI request failed"
+
+
+def _muapi_result_url(response):
+    """Return the documented result URL from the creation response."""
+    for item in _muapi_response_objects(response):
+        urls = item.get("urls")
+        if not isinstance(urls, dict) or "get" not in urls:
+            continue
+
+        result_url = urls.get("get")
+        if not isinstance(result_url, str) or not result_url:
+            raise RuntimeError(
+                "MuAPI creation response did not include a valid HTTPS result URL"
+            )
+        try:
+            _validate_public_https_url(result_url)
+        except ValueError as exc:
+            raise RuntimeError(
+                "MuAPI creation response did not include a valid HTTPS result URL"
+            ) from exc
+        return result_url
+
+    raise RuntimeError(
+        "MuAPI creation response did not include a valid HTTPS result URL"
+    )
+
+
+def _muapi_output_url(response):
+    for item in _muapi_response_objects(response):
+        outputs = item.get("outputs")
+        if isinstance(outputs, list):
+            for output in outputs:
+                if isinstance(output, str) and output.startswith("https://"):
+                    return output
+                if isinstance(output, dict):
+                    for key in ("url", "image_url"):
+                        value = output.get(key)
+                        if isinstance(value, str) and value.startswith("https://"):
+                            return value
+    raise RuntimeError("MuAPI completed without an HTTPS image URL")
+
+
+def _download_muapi_image(url, output_path):
+    _download_image(url, output_path, "MuAPI")
+
+
+def _generate_with_muapi(prompt, output_path, aspect_ratio, api_key, model):
+    if not api_key:
+        raise RuntimeError("MUAPI_API_KEY not set")
+    if model not in MUAPI_MODELS:
+        raise RuntimeError(
+            f"Unsupported MuAPI logo model: {model}. "
+            f"Choose one of: {', '.join(MUAPI_MODELS)}"
+        )
+
+    payload = {
+        "prompt": prompt,
+        "aspect_ratio": aspect_ratio,
+    }
+    response = _json_request(
+        f"{MUAPI_API_BASE}/{model}",
+        api_key,
+        method="POST",
+        payload=payload,
+        api_key_header="x-api-key",
+    )
+    request_id = _muapi_response_value(response, ("request_id", "id"))
+    if not isinstance(request_id, str) or not request_id:
+        raise RuntimeError("MuAPI did not return a request ID")
+    result_url = _muapi_result_url(response)
+
+    data = response
+    for poll_number in range(MUAPI_MAX_POLLS + 1):
+        status = _muapi_response_value(data, ("status",))
+        normalized_status = str(status or "").lower()
+        if normalized_status in {"completed", "succeeded", "success"}:
+            _download_muapi_image(_muapi_output_url(data), output_path)
+            return
+        if normalized_status in {
+            "failed",
+            "error",
+            "timeout",
+            "canceled",
+            "cancelled",
+        }:
+            raise RuntimeError(f"MuAPI generation {normalized_status}: {_muapi_error(data)}")
+        if poll_number == MUAPI_MAX_POLLS:
+            break
+
+        time.sleep(MUAPI_POLL_INTERVAL)
+        data = _json_request(
+            result_url,
+            api_key,
+            api_key_header="x-api-key",
+        )
+
+    raise RuntimeError("MuAPI prediction timed out while polling")
+
+
+def _image_type_from_bytes(data):
+    """Return the MIME type of PNG, JPEG or WebP bytes, or None."""
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+def _generate_with_uberllm(prompt, output_path, aspect_ratio, api_key, model):
+    """Generate with UberLLM and return the path the image was saved to.
+
+    The request asks for ``b64_json``, so the picture comes back in the answer
+    and the API key is only ever sent to api.uberllm.dev.
+    """
+    if not api_key:
+        raise RuntimeError("UBERLLM_API_KEY not set")
+
+    response = _json_request(
+        f"{UBERLLM_API_BASE}/images/generations",
+        api_key,
+        method="POST",
+        payload={
+            "model": model,
+            "prompt": prompt,
+            "n": 1,
+            "aspect_ratio": aspect_ratio,
+            "response_format": "b64_json",
+        },
+    )
+    data = response.get("data") if isinstance(response, dict) else None
+    first = data[0] if isinstance(data, list) and data else None
+    encoded = first.get("b64_json") if isinstance(first, dict) else None
+    if not isinstance(encoded, str) or not encoded:
+        raise RuntimeError("UberLLM did not return an image")
+    try:
+        image_data = base64.b64decode(encoded, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise RuntimeError("UberLLM returned invalid image data") from exc
+
+    mime_type = _image_type_from_bytes(image_data)
+    if mime_type is None:
+        raise RuntimeError("UberLLM output is not a PNG, JPEG or WebP image")
+    saved_path = _path_for_image_type(output_path, mime_type)
+    if saved_path != output_path:
+        print(
+            f"UberLLM returned {mime_type}, "
+            f"so saving as {saved_path} instead of {output_path}"
+        )
+    with open(saved_path, "wb") as output_file:
+        output_file.write(image_data)
+    return saved_path
+
+
+def _path_for_image_type(output_path, mime_type):
+    """Return output_path with the extension of the returned image type.
+
+    An unknown image type keeps the requested path.
+    """
+    extension = IMAGE_EXTENSIONS.get(mime_type.split(";")[0].strip().lower())
+    path = Path(output_path)
+    suffix = path.suffix.lower()
+    if extension is None or suffix == extension or (suffix, extension) == (".jpeg", ".jpg"):
+        return output_path
+    return str(path.with_suffix(extension))
+
+
 def _generate_with_gemini(prompt, output_path, aspect_ratio, use_pro):
+    """Generate with Gemini and return the path the image was saved to."""
     if not GEMINI_API_KEY:
         raise RuntimeError("GEMINI_API_KEY not set")
 
@@ -328,9 +587,15 @@ def _generate_with_gemini(prompt, output_path, aspect_ratio, use_pro):
             and part.inline_data
             and part.inline_data.mime_type.startswith("image/")
         ):
-            with open(output_path, "wb") as output_file:
+            saved_path = _path_for_image_type(output_path, part.inline_data.mime_type)
+            if saved_path != output_path:
+                print(
+                    f"Gemini returned {part.inline_data.mime_type}, "
+                    f"so saving as {saved_path} instead of {output_path}"
+                )
+            with open(saved_path, "wb") as output_file:
                 output_file.write(part.inline_data.data)
-            return
+            return saved_path
     raise RuntimeError("Gemini did not return an image")
 
 
@@ -344,8 +609,10 @@ def generate_logo(
     aspect_ratio=None,
     provider="gemini",
     atlas_model=ATLAS_MODEL,
+    muapi_model=MUAPI_MODEL,
+    uberllm_model=UBERLLM_MODEL,
 ):
-    """Generate a logo using Gemini or Atlas Cloud image generation.
+    """Generate a logo using Gemini, Atlas Cloud, MuAPI, or UberLLM image generation.
 
     Args:
         aspect_ratio: Image aspect ratio. Options: "1:1", "16:9", "9:16", "4:3", "3:4"
@@ -365,11 +632,15 @@ def generate_logo(
 
     if provider == "atlas":
         model_label = f"Atlas Cloud ({atlas_model})"
+    elif provider == "muapi":
+        model_label = f"MuAPI ({muapi_model})"
+    elif provider == "uberllm":
+        model_label = f"UberLLM ({uberllm_model})"
     else:
         model_label = (
-            "Nano Banana Pro (gemini-3-pro-image-preview)"
+            f"Nano Banana Pro ({GEMINI_PRO})"
             if use_pro
-            else "Nano Banana (gemini-2.5-flash-image)"
+            else f"Nano Banana ({GEMINI_FLASH})"
         )
 
     print(f"Generating logo with {model_label}...")
@@ -386,8 +657,24 @@ def generate_logo(
                 ATLASCLOUD_API_KEY,
                 atlas_model,
             )
+        elif provider == "muapi":
+            _generate_with_muapi(
+                full_prompt,
+                output_path,
+                ratio,
+                MUAPI_API_KEY,
+                muapi_model,
+            )
+        elif provider == "uberllm":
+            output_path = _generate_with_uberllm(
+                full_prompt,
+                output_path,
+                ratio,
+                UBERLLM_API_KEY,
+                uberllm_model,
+            )
         else:
-            _generate_with_gemini(full_prompt, output_path, ratio, use_pro)
+            output_path = _generate_with_gemini(full_prompt, output_path, ratio, use_pro)
 
         print(f"Logo saved to: {output_path}")
         return output_path
@@ -407,6 +694,8 @@ def generate_batch(
     aspect_ratio=None,
     provider="gemini",
     atlas_model=ATLAS_MODEL,
+    muapi_model=MUAPI_MODEL,
+    uberllm_model=UBERLLM_MODEL,
 ):
     """Generate multiple logo variants with different styles"""
 
@@ -430,6 +719,10 @@ def generate_batch(
     model_label = (
         f"Atlas Cloud ({atlas_model})"
         if provider == "atlas"
+        else f"MuAPI ({muapi_model})"
+        if provider == "muapi"
+        else f"UberLLM ({uberllm_model})"
+        if provider == "uberllm"
         else f"Nano Banana {'Pro' if use_pro else 'Flash'}"
     )
     ratio = aspect_ratio if aspect_ratio in ASPECT_RATIOS else DEFAULT_ASPECT_RATIO
@@ -466,11 +759,13 @@ def generate_batch(
             aspect_ratio=aspect_ratio,
             provider=provider,
             atlas_model=atlas_model,
+            muapi_model=muapi_model,
+            uberllm_model=uberllm_model,
         )
 
         if result:
             results.append(result)
-            print(f"  ✓ Saved: {filename}\n")
+            print(f"  ✓ Saved: {os.path.basename(result)}\n")
         else:
             print(f"  ✗ Failed: {style_key}\n")
 
@@ -487,7 +782,7 @@ def generate_batch(
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Generate logos using Gemini or Atlas Cloud"
+        description="Generate logos using Gemini, Atlas Cloud, MuAPI, or UberLLM"
     )
     parser.add_argument("--prompt", "-p", type=str, help="Logo description prompt")
     parser.add_argument("--brand", "-b", type=str, help="Brand name")
@@ -510,11 +805,11 @@ def main():
     parser.add_argument(
         "--pro",
         action="store_true",
-        help="Use Nano Banana Pro (gemini-3-pro-image-preview) for professional quality",
+        help=f"Use Nano Banana Pro ({GEMINI_PRO}) for professional quality",
     )
     parser.add_argument(
         "--provider",
-        choices=["gemini", "atlas"],
+        choices=["gemini", "atlas", "muapi", "uberllm"],
         default="gemini",
         help="Image provider (default: gemini)",
     )
@@ -522,6 +817,17 @@ def main():
         "--atlas-model",
         default=ATLAS_MODEL,
         help=f"Atlas Cloud image model (default: {ATLAS_MODEL})",
+    )
+    parser.add_argument(
+        "--muapi-model",
+        choices=MUAPI_MODELS,
+        default=MUAPI_MODEL,
+        help=f"MuAPI image model (default: {MUAPI_MODEL})",
+    )
+    parser.add_argument(
+        "--uberllm-model",
+        default=UBERLLM_MODEL,
+        help=f"UberLLM image model (default: {UBERLLM_MODEL})",
     )
     parser.add_argument(
         "--aspect-ratio",
@@ -539,8 +845,11 @@ def main():
 
     args = parser.parse_args()
 
-    if args.provider == "atlas" and args.pro:
-        parser.error("--pro is only available with --provider gemini")
+    if args.provider != "gemini" and args.pro:
+        parser.error(
+            "--pro is only available with --provider gemini; "
+            "use --muapi-model nano-banana-pro for MuAPI"
+        )
 
     if args.list_styles:
         print("Available styles:")
@@ -564,7 +873,7 @@ def main():
         output_dir = (
             args.output_dir or f"./{args.brand.lower().replace(' ', '_')}_logos"
         )
-        generate_batch(
+        results = generate_batch(
             prompt=prompt,
             brand_name=args.brand or "Logo",
             count=args.batch,
@@ -574,9 +883,13 @@ def main():
             aspect_ratio=args.aspect_ratio,
             provider=args.provider,
             atlas_model=args.atlas_model,
+            muapi_model=args.muapi_model,
+            uberllm_model=args.uberllm_model,
         )
+        if not results:
+            sys.exit(1)
     else:
-        generate_logo(
+        saved_path = generate_logo(
             prompt=prompt,
             style=args.style,
             industry=args.industry,
@@ -586,7 +899,11 @@ def main():
             aspect_ratio=args.aspect_ratio,
             provider=args.provider,
             atlas_model=args.atlas_model,
+            muapi_model=args.muapi_model,
+            uberllm_model=args.uberllm_model,
         )
+        if saved_path is None:
+            sys.exit(1)
 
 
 if __name__ == "__main__":

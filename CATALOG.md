@@ -5,7 +5,7 @@
 Generado por `.catalog/build_catalog.py`. Regenerar al añadir repos. Las skills viven en `skills/`; las herramientas (solo enlaces) en `tools/tools.json`.
 
 
-**Total: 5613 entradas.**
+**Total: 5627 entradas.**
 
 
 ## open-design-skills / skills (162)
@@ -543,10 +543,10 @@ _Plantillas de entregable HTML autocontenido (SKILL.md + example.html). Artícul
 
 _Inteligencia de diseño consultable + branding + styling + slides._
 
-- **banner-design** — Design banners for social media, ads, website heroes, creative assets, and print. Multiple art direction options with AI-generated visuals. Actions: design, create, generate banner. Platforms: Facebook, Twitter/X, LinkedIn, YouTube, Instagram, Google Display,…  · `skills/ui-ux-pro-max/banner-design`
+- **banner-design** — Design banners for social media, ads, website heroes, creative assets, and print. Multiple art direction options with optional generated or supplied visuals. Actions: design, create, generate banner. Platforms: Facebook, Twitter/X, LinkedIn, YouTube, Instagra…  · `skills/ui-ux-pro-max/banner-design`
 - **brand** — Brand voice, visual identity, messaging frameworks, asset management, brand consistency. Activate for branded content, tone of voice, marketing assets, brand compliance, style guides.  · `skills/ui-ux-pro-max/brand`
 - **design-system** — Token architecture, component specifications, and slide generation. Three-layer tokens (primitive→semantic→component), CSS variables, spacing/typography scales, component specs, strategic slide creation. Use for design tokens, systematic design, brand-complia…  · `skills/ui-ux-pro-max/design-system`
-- **design** — Comprehensive design skill: brand identity, design tokens, UI styling, logo generation (55 styles, Gemini or Atlas Cloud AI), corporate identity program (50 deliverables, CIP mockups), HTML presentations (Chart.js), banner design (22 styles, social/ads/web/pr…  · `skills/ui-ux-pro-max/design`
+- **design** — Comprehensive design skill: brand identity, design tokens, UI styling, logo generation (55 styles, Gemini, Atlas Cloud, MuAPI, or UberLLM AI), corporate identity program (50 deliverables, CIP mockups), HTML presentations (Chart.js), banner design (22 styles,…  · `skills/ui-ux-pro-max/design`
 - **slides** — Create strategic HTML presentations with Chart.js, design tokens, responsive layouts, copywriting formulas, and contextual slide strategies.  · `skills/ui-ux-pro-max/slides`
 - **ui-styling** — Create beautiful, accessible user interfaces with shadcn/ui components (built on Radix UI + Tailwind), Tailwind CSS utility-first styling, and canvas-based visual designs. Use when building user interfaces, implementing design systems, creating responsive lay…  · `skills/ui-ux-pro-max/ui-styling`
 - **ui-ux-pro-max** — UI/UX design intelligence for web, mobile, and desktop. This skill should be used when designing, building, reviewing, or fixing interfaces, including pages, components, design systems, accessibility, interaction, responsive layout, typography, color, charts,…  · `skills/ui-ux-pro-max/ui-ux-pro-max`
@@ -5881,3 +5881,23 @@ _tts-voice-bank (autorada): presets de TTS rápidos (edge-tts/kokoro/piper). lyr
 
 - **lyric-swap-lipsync** — Change what a character says or sings in an existing clip, keeping the same voice, rhythm and mouth movement - the TikTok "the character now says/sings X" edit. Use when the user wants to replace words in a movie/series/anime scene, rewrite a song's lyrics in…  _[autorada]_  · `skills/lyric-swap-lipsync`
 - **tts-voice-bank** — Presets de TTS rápidos y guía de voces en español (edge-tts, kokoro, piper, espeak-ng): `voz.py` + benchmark. Las muestras de audio no se suben al repo.  _[autorada]_  · `skills/tts-voice-bank`
+
+
+## UI stack oficial: shadcn, Magic UI, Storybook, Playwright, Motion (batch 2026-11-26)
+
+_Skills oficiales que traen los repos del stack UI. El resto del stack (Penpot, Radix, Tailwind, Lucide, Floating UI, cmdk, Sonner, Embla, dnd kit, Recharts, axe-core) son librerías → links en tools/tools.json, categoría ui-stack._
+
+- **migrate-radix-to-base** — Migrates React projects and components from Radix UI to Base UI. Use when asked to migrate from radix, move to base-ui, convert radix primitives, or switch a shadcn project's base library. Handles single components ("migrate accordion") an…  _[shadcn-skills]_  · `skills/shadcn-skills/migrate-radix-to-base`
+- **shadcn** — Manages shadcn components and projects — adding, searching, fixing, debugging, styling, and composing UI, including chat interfaces. Provides project context, component docs, and usage examples. Applies when working with shadcn/ui, compone…  _[shadcn-skills]_  · `skills/shadcn-skills/shadcn`
+- **magic-ui** — Use this skill when users want to add, customize, or troubleshoot Magic UI components in React/Next.js projects. It covers component selection, shadcn registry installation (`@magicui/*`), integration patterns, and practical quality checks…  _[magic-ui]_  · `skills/magic-ui/magic-ui`
+- **component-docs** — Run this skill yourself when the user asks about a component's props, API, or usage. It looks up the components of a project with Storybook, with their props and usage examples as Storybook documents them, to answer such a question or to r…  _[storybook-skills]_  · `skills/storybook-skills/skills/component-docs`
+- **storybook-init** — Use when adding Storybook to a project that has no `storybook` dependency yet.  _[storybook-skills]_  · `skills/storybook-skills/skills/storybook-init`
+- **storybook-setup** — Use this skill when Storybook is already installed and the user wants it set up for the project, with a working `preview` file and stories for its real components. To write or update the stories of a component, use `/write-stories` instead.  _[storybook-skills]_  · `skills/storybook-skills/skills/storybook-setup`
+- **storybook-upgrade** — Use this skill when Storybook exists but needs an upgrade.  _[storybook-skills]_  · `skills/storybook-skills/skills/storybook-upgrade`
+- **test-stories** — Run the Storybook story tests of a project, with their accessibility checks.  _[storybook-skills]_  · `skills/storybook-skills/skills/test-stories`
+- **ui-review** — Run this skill yourself when the user asks for a review, or to see or be shown components, stories, or their states in Storybook. It creates a Storybook review, a page that shows them rendered, which a list in text does not, with the stori…  _[storybook-skills]_  · `skills/storybook-skills/skills/ui-review`
+- **write-stories** — The rules for writing Storybook stories in a project. They cover which states get a story, the imports, play functions, and mocks for network requests and modules.  _[storybook-skills]_  · `skills/storybook-skills/skills/write-stories`
+- **playwright-cli** — Automate browser interactions, test web pages and work with Playwright tests.  _[playwright-skills]_  · `skills/playwright-skills/playwright-cli`
+- **playwright-component-testing** — Set up component testing with Playwright using a story gallery — scaffold stories and a gallery dev page driven by the built-in mount fixture, no dedicated component-testing runtime. Use when asked to test React or Vue components in isolat…  _[playwright-skills]_  · `skills/playwright-skills/playwright-component-testing`
+- **playwright-trace** — Inspect Playwright trace files from the command line — list actions, view requests, console, errors, snapshots and screenshots.  _[playwright-skills]_  · `skills/playwright-skills/playwright-trace`
+- **improve** — Survey any codebase as a senior advisor and produce prioritized, self-contained implementation plans for OTHER models/agents to execute. Strictly read-only on source code — never implements, fixes, or refactors anything itself. Use when as…  _[motion-improve]_  · `skills/motion-improve/improve`

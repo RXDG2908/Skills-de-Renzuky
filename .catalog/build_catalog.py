@@ -568,6 +568,16 @@ for f in sorted(glob.glob(f"{BASE}/lyric-swap-lipsync/SKILL.md")) + sorted(glob.
 rows.append(entry("tts-voice-bank", "Presets de TTS rápidos y guía de voces en español (edge-tts, kokoro, piper, espeak-ng): `voz.py` + benchmark. Las muestras de audio no se suben al repo.", f"{BASE}/tts-voice-bank", "autorada"))
 total += len(rows); out.append("\n".join(rows) + "\n")
 
+# 47. UI stack "17 repos" [batch 2026-11-26]
+section("UI stack oficial: shadcn, Magic UI, Storybook, Playwright, Motion (batch 2026-11-26)",
+        "Skills oficiales que traen los repos del stack UI. El resto del stack (Penpot, Radix, Tailwind, Lucide, Floating UI, cmdk, Sonner, Embla, dnd kit, Recharts, axe-core) son librerías → links en tools/tools.json, categoría ui-stack.")
+rows = []
+for repo in ["shadcn-skills", "magic-ui", "storybook-skills", "playwright-skills", "motion-improve"]:
+    for f in sorted(glob.glob(f"{BASE}/{repo}/**/SKILL.md", recursive=True)):
+        fm = frontmatter(read(f))
+        rows.append(entry(fm.get("name", os.path.basename(os.path.dirname(f))), clean(fm.get("description",""), 240), os.path.dirname(f), repo))
+total += len(rows); out.append("\n".join(rows) + "\n")
+
 out.insert(3,f"\n**Total: {total} entradas.**\n")
 
 io.open(f"{ROOT}/CATALOG.md", "w", encoding="utf-8").write("\n".join(out))

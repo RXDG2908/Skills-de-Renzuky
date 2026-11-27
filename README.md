@@ -94,7 +94,12 @@ skill was extracted, and using it for real may require that tool installed/runni
 | [`designer-skills/`](skills/designer-skills/) | Skill | UX process: research, systems, ops, interaction, strategy, critique (Owl-Listener) — see `INDEX.md` | 107 | 1.1M |
 | [`motion-skills/`](skills/motion-skills/) | Skill | Motion graphics/video/animation, 15 packs (iart-ai): TikTok, explainers, data charts, web/GSAP, WebGL/3D, Manim, ecommerce, ads, kinetic type | 51 | 1.9M |
 | [`claude-ads/`](skills/claude-ads/) | Skill | Paid ads across 12 platforms: audit, budget, creative, attribution (AgriciDaniel) — `ads/` is the root conductor | 34 | 617K |
-| [`ui-ux-pro-max/`](skills/ui-ux-pro-max/) | Skill | UI/UX design-intelligence DB, branding, styling, slides (nextlevelbuilder) | 7 | 11M |
+| [`ui-ux-pro-max/`](skills/ui-ux-pro-max/) | Skill | UI/UX design-intelligence DB, branding, styling, slides (nextlevelbuilder) — refreshed from upstream 2026-11-26 | 7 | 11M |
+| [`shadcn-skills/`](skills/shadcn-skills/) | Skill | Official shadcn/ui skills: `shadcn` (add/fix/style/compose components, registries, presets, design-system page) + `migrate-radix-to-base` (MIT) | 2 | 411K |
+| [`magic-ui/`](skills/magic-ui/) | Skill | Official Magic UI skill: pick, install (`@magicui/*` via shadcn registry) and customize animated React components (MIT) | 1 | 20K |
+| [`storybook-skills/`](skills/storybook-skills/) | Skill | Official Storybook Claude plugin: init, setup, upgrade, write-stories, test-stories (with a11y), ui-review, component-docs (MIT) | 7 | 53K |
+| [`playwright-skills/`](skills/playwright-skills/) | Tool+Skill | Official Playwright skills: `playwright-cli` (browser automation/tests, needs `@playwright/cli`), `playwright-component-testing`, `playwright-trace` (Apache-2.0) | 3 | 177K |
+| [`motion-improve/`](skills/motion-improve/) | Skill | `improve` from the Motion repo: read-only senior-advisor codebase audit that writes prioritized plans for other agents to execute (MIT) | 1 | 52K |
 | [`pixel2motion/`](skills/pixel2motion/) | Skill | Image/pixel-art → motion/video (nolangz) | 1 | 228K |
 | [`video-production-skills/`](skills/video-production-skills/) | Skill | HyperFrames/Remotion video: motion direction, text openers, dark-SaaS style, reference-replica QC (Pluviobyte) | 4 | 196K |
 | [`content-skills/`](skills/content-skills/) | Skill | Viral short-form content: hooks, captions/CTAs, platform formats (vyralcontent) | 7 | 760K |

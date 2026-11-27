@@ -26,6 +26,7 @@ Revisión, testing, arquitectura, metodología de agentes de código.
 | [`agent-skills-addyosmani/`](skills/agent-skills-addyosmani/) | Skill | Ingeniería de extremo a extremo (Addy Osmani): TDD, spec-driven, debugging, seguridad, perf, CI/CD, git workflow, shipping | 25 |
 | [`caveman/`](skills/caveman/) | Skill | Metodología coding-agent: explorar, refactor seguro, migrar, revisar con evidencia, modo "caveman" | 20 |
 | [`ant-design/`](skills/ant-design/) | Skill | `usage-skills/` para construir con Ant Design (v4→v5, theme tokens); `maintainer-skills/` para mantener el repo | 9 |
+| [`motion-improve/`](skills/motion-improve/) | Skill | `improve`: auditoría read-only de un codebase que escribe planes priorizados para que otros agentes los ejecuten | 1 |
 | [`security-audit-skill/`](skills/security-audit-skill/) | Skill | Auditoría de seguridad multi-fase con hallazgos verificados (Cloudflare, oficial) | 1 |
 | [`archify/`](skills/archify/) | Tool+Skill | Diagramas de arquitectura/flujo/secuencia como HTML explorable (+ `archify-review`, solo mantenedor) | 2 |
 | [`fabricjs/`](skills/fabricjs/) | Tool+Skill | Solo skill de mantenedor para abrir PRs contra fabric.js (no es "construir con Fabric") | 1 |
@@ -45,6 +46,15 @@ Landing pages, portfolios, sitios, prototipos HTML, componentes.
 | [`html-anything-skills/`](skills/html-anything-skills/) | Skill | Plantillas de entregable HTML autocontenido: artículos, cards, prototipos, reportes, résumés | 81 |
 | [`huashu-design/`](skills/huashu-design/) | Skill | 花叔Design: prototipos HTML, slides, GSAP, export MP4/GIF, review | 1 |
 | [`ant-design/`](skills/ant-design/) | Skill | Construir UIs con Ant Design (ver Code) | 9 |
+| [`shadcn-skills/`](skills/shadcn-skills/) | Skill | shadcn/ui oficial: añadir/arreglar/estilizar componentes, registries, presets, migrar Radix→Base | 2 |
+| [`magic-ui/`](skills/magic-ui/) | Skill | Magic UI oficial: componentes React animados (bordes, marquees, efectos) vía registry de shadcn | 1 |
+| [`storybook-skills/`](skills/storybook-skills/) | Skill | Storybook oficial: instalar, escribir y testear stories (con a11y), ui-review visual, docs de componentes | 7 |
+| [`playwright-skills/`](skills/playwright-skills/) | Tool+Skill | Playwright oficial: automatizar navegador/tests (`playwright-cli`), component testing, leer traces | 3 |
+
+Stack UI del tweet "17 repos" (Penpot, Radix, Tailwind, Lucide, Motion, Floating UI, cmdk, Sonner, Embla, dnd kit, Recharts, axe-core…): son librerías, no skills → links en `tools/tools.json`, categoría `ui-stack`.
+
+| Carpeta | Tipo | Qué | Nº |
+|---|---|---|---|
 | [`open-design-skills/design-templates/`](skills/open-design-skills/design-templates/) | Skill | Plantillas HTML completas: dashboards, pitch books, artefactos | 113 |
 
 Para la **estética/estilo** del sitio, ve a 🎨 Diseño.
