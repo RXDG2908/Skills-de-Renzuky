@@ -48,13 +48,15 @@ Do not delete `/Library/Caches/*` as a category. Identify the owning subsystem, 
 
 **Safety**: 🟡 **Rebuildable**
 
-**Impact**: Will need to re-download packages on next install/upgrade
+**Impact**: Re-downloading packages on next install/upgrade; `brew cleanup` (including `-s` and `--prune=all`) also removes older installed `/opt/homebrew/Cellar` or `/usr/local/Cellar` formula versions, not only cached downloads, which can disrupt background services or scripts pinned to a specific Cellar path. Run `brew cleanup --prune=all -n` (`--dry-run`) first to verify whether Cellar versions or only cache files are listed.
 
 **Cleanup after the exact Homebrew impact is approved**:
 ```bash
 brew cleanup -s          # Safe cleanup (removes old versions)
-brew cleanup --prune=all # Aggressive cleanup (removes all cached downloads)
+brew cleanup --prune=all # Category-wide: removes all cache files AND old Cellar versions of installed formulae
 ```
+
+Note that `brew cleanup -s` scrubs cache downloads while keeping downloads for currently installed formulae/casks, whereas `brew cleanup --prune=all` removes all cache files; both also delete old Cellar formula versions. If active daemons or scripts depend on pinned Homebrew Cellar versions and Cellar paths must stay untouched, do not run `brew cleanup` wholesale; inspect exact files inside `$(brew --cache)/downloads` instead and move only approved download archives to Trash.
 
 #### npm Cache
 
@@ -86,6 +88,12 @@ pip cache purge
 pip3 cache purge
 ```
 
+**pnpm store.** Always run `pnpm store path` in the relevant project context
+before classifying any `store/v*` directory as obsolete. Directory version numbers
+alone cannot identify the active store. Check other pnpm configurations that may
+use the candidate. For hard-link/clone allocation and store-retirement
+classification, see [node_modules](#node_modules).
+
 ## Application Logs
 
 ### ~/Library/Logs
@@ -109,6 +117,16 @@ After confirming no active investigation needs the logs, move exact named files/
 **Impact**: Loss of system diagnostic history
 
 **Note**: macOS automatically rotates logs, manual deletion rarely needed
+
+### App-Private Transfer / Kernel Logs under ~/Library/Application Support
+
+**What it is**: Rotating diagnostic logs stored inside desktop sync or cloud-drive client data directories (for example `~/Library/Application Support/com.baidu.BaiduNetdisk-mac/BaiduYunKernel/Data/*_kernel.log`), which can accumulate gigabytes outside `~/Library/Logs`.
+
+**Safety**: 🟡 **Diagnostic history inside an application-support root; inspect exact log files only**
+
+**Impact**: Loss of historical transfer debug logs; removing the parent application-support directory would destroy client state and settings.
+
+**Cleanup and recurrence check**: Never target the parent `Application Support` directory. After confirming active transfers are idle and no investigation needs the historical logs, propose only exact rotated log files via the recoverable Finder Trash path. Separately verify the client's active download and cache destination across its real preferences/transfer state (GUI settings, `NSOSPLastRootDirectory` plist bookmark, and transfer DB) rather than trusting a single historical kernel cache DB alone, so future downloads target an external volume when intended.
 
 ## Application Data
 
@@ -136,6 +154,12 @@ After confirming no active investigation needs the logs, move exact named files/
 
 **Recommendation**: Use `find_app_remnants.py` to identify orphaned data
 
+**Derived search indexes and local VM images.** Distinguish rebuildable SQLite
+full-text search indexes and stopped local sandbox VM images (`rootfs.img`) from
+live application databases. Before proposing removal, verify the owning app and
+its processes have stopped, the file can be regenerated or is no longer needed,
+and it contains no unique user state. Honor the no-touch rules below.
+
 ### ~/Library/Containers
 
 **What it is**: Sandboxed application data (for App Store apps)
@@ -160,7 +184,7 @@ After confirming no active investigation needs the logs, move exact named files/
 
 ### High-value developer caches: preserve by default
 
-These were explicit decision points in the original skill and remain reachable for any named-cache request. A cache can be rebuildable and still be valuable. Measure the exact live path and ask whether its rebuild/redownload cost is acceptable before proposing removal — but an acceptable cost is not by itself sufficient: under the Phase 2 entry gate, these targets enter an action set only on verified never-used evidence or an explicit user direction naming the target.
+These were explicit decision points in the original skill and remain reachable for any named-cache request. A cache can be rebuildable and still be valuable. Measure the exact live path and establish acceptable rebuild or download cost before proposing removal. Apply the Phase 2 entry gate for never-used evidence or explicit user direction, including its Docker-specific instruction for previously used containers.
 
 | Target | Value retained | Real deletion impact | Default |
 |---|---|---|---|
@@ -191,7 +215,18 @@ Do not reopen a broad Mole scan for a named developer cache. Resolve one exact p
 | Hugging Face cache | Active service/project values for `HF_HOME`, `HF_HUB_CACHE`, or `XDG_CACHE_HOME` | `~/.cache/huggingface` only as a candidate | Prefer the installed Hugging Face cache-management command after verifying its current help. Without a verified supported control, keep internal cache subsets; whole inactive cache Trash is a separate user decision. |
 | ModelScope cache | Active service/project cache configuration | `~/.cache/modelscope` only as a candidate | Prefer the installed ModelScope cache-management command after verifying its current help. Without one, keep internal subsets; whole inactive cache Trash needs explicit redownload approval. |
 | JetBrains caches | **Help → Diagnostic Tools → Special Files and Folders** or `idea.system.path` | `~/Library/Caches/JetBrains/<product><version>` | Quit the IDE; prefer its cache invalidation UI. An exact cache for an uninstalled/retired product version may go to Trash. Never target config/plugins/local history by assuming every JetBrains directory is cache. |
-| Stopped Docker container | `docker inspect <exact-name-or-id>` plus `docker ps -a` | None | Use `references/docker_analysis.md`; stopped status alone never authorizes removal. |
+| Stopped Docker container | Projected identity, state and image from Step 2A of `references/docker_analysis.md` | None | Use Step 2C to account for the writable layer and mounted data, then bind the exact object to the applicable cleanup instruction. |
+
+**Xcode CoreSimulator.** If `~/Library/Developer/CoreSimulator` appears large,
+use `xcrun simctl list devices` to identify devices marked `Unavailable` because
+their runtimes are no longer installed. Record one exact device UDID per Phase 2
+candidate. The per-device form `xcrun simctl delete <EXACT_DEVICE_UDID>` must name
+an approved UDID and may enter the action set only if the checker verifies the
+command against that exact row. If coverage fails, report the candidate and keep
+it outside the action set. Bulk `xcrun simctl delete unavailable` selects devices
+at execution time. Reserve it for explicit user direction outside the checker's
+literal-object action set, and immediately before execution verify that the
+unavailable set still matches the approved UDIDs exactly.
 
 #### uv cache retirement
 
@@ -420,11 +455,23 @@ Prefer archiving or removing the whole obsolete project through a separate, expl
 
 ### Git LFS object caches (`.git/lfs/objects`)
 
-The local LFS object cache is a re-downloadable copy while the remote endpoint is intact — REBUILDABLE, not history. Pruning sequence (measured 2026-10-23, 39.6 GiB released from a 62.1 GiB cache):
+Use `git lfs env` to locate the effective object store and reference stores. Resolve symlinks and check the actual volume before measuring or acting. Cache objects with verified full copies at the configured endpoint are re-downloadable.
 
-1. Prove endpoint completeness from the push side: `git lfs push --all origin` transferring 0 B means every ref-reachable object is already on the endpoint. Under a standalone transfer agent, `git lfs prune --verify-remote` does not merely lose its check — it **fabricates success** (observed on git-lfs 3.7.1 by independent review probe: reports `N verified with remote`, exit 0, for objects absent from the remote). Never treat its output as evidence in this configuration; the push-side proof (or per-object HEAD checks through the repo's own transfer helper for a named candidate set) is the only verification.
-2. Objects absent from the endpoint AND unreferenced by any pushed ref are orphans of amended/abandoned history, not a backup hole — **remote-missing does not imply data loss; check referenced-ness before raising an alarm**. `git lfs prune`'s built-in retention (current checkout across all worktrees, recent commits, stash, unpushed branches) already covers what a cleanup must keep — but prune ignores the reflog: objects referenced only by abandoned commits are deleted even when the local copy is the only one, so accept that loss explicitly before pruning.
-3. Report expected release as unknown until the `df` readback; measure the cache with `du -x -k -s .git/lfs` and the HEAD-referenced share by summing `git lfs ls-files -s`.
+When a media repository is a top disk consumer, measure working-tree payloads separately from the LFS cache. A pathname can hold either a small pointer or the full file. Locate the custom transfer client's actual payload temporary directory as well as Git LFS `TempDir`, and check which setup or sync entry can write each location. Measure those paths on their physical volumes and avoid double-counting shared caches. Use growth evidence before naming the process that filled the disk.
+
+After moving media off the internal volume or changing its download default, exercise the ordinary setup or sync and a checkout with a known cached object. Read the resulting internal file to confirm it stays a pointer. Separately retrieve one authorized file from the intended external entry, verify its path, size and SHA-256, and confirm where the adapter staged the bytes. A cache-only restore proves recovery from that cache. To prove remote retrieval, use the repository owner's isolated empty-cache test. Tell the user what still works with the drive disconnected and where to open the media.
+
+**Ordinary cache pruning.**
+
+1. For a named set, verify the expected OID and size at the configured endpoint through the repository's own transfer helper. During an authorized upload, a successful `git lfs push --all origin` with no bytes transferred provides push-side evidence for its ref scope. Under a standalone transfer agent, `git lfs prune --verify-remote` can report success for objects absent from the endpoint (reproduced with Git LFS 3.7.1). Treat its result as unverified in that configuration.
+2. Remote absence alone leaves the object's origin and recovery status unknown. Check current and local-only Git history, including other worktrees, stashes and reflogs. `git lfs prune` retains current checkouts, recent commits, stashes and unpushed branches, and ignores reflog-only objects. Preserve any sole copy unless its loss is explicitly authorized.
+3. Measure the resolved cache with `du -x -k -s` and the HEAD-referenced payload with `git lfs ls-files --size HEAD`. Report the identified payload and the time-stamped `df` change on the affected volume separately.
+
+**Suspected truncated cache objects.** Git LFS 3.7.1 can persist the bytes received by its `clean` filter after an early end of input. The cache object's SHA-256 can match its name even when the source file is incomplete. A video box extending past end of file or a ZIP missing its central directory identifies a candidate for verification.
+
+1. Pin the exact paths, OIDs and sizes. Check for pointers to those OIDs in the repository's stored blobs, including locally available unreachable objects, and relevant worktrees or other repositories sharing the store. Use ref/blob reads and direct file inspection to avoid triggering worktree filters. Preserve any referenced, unverified or in-use object.
+2. Find the complete retained original. Verify its size and SHA-256 against its source record and require it to be longer than the candidate. Hash the candidate and the first candidate-sized bytes of the original. Require both candidate hashes to match the exact fragment OID before classifying it as a recoverable prefix. A matching header, missing upload receipt or malformed media container is insufficient.
+3. Before authorized removal, record each cache location, fragment OID and byte length, and the verified original location, OID and size. Restore a representative sample from its original into a scratch path and independently check the reconstructed byte count and SHA-256. Remove only the listed objects after rechecking their identities and that their recovery inputs and reference status are still valid. Verify their absence, the continued availability of the originals, and actual same-volume free space. Use the reconstruction record to restore a fragment to a new path if needed.
 
 ## Large Files
 
@@ -541,8 +588,16 @@ tmutil deletelocalsnapshots <snapshot_date>
 
 ### Active Databases
 
-- `*.db`, `*.sqlite` files for running applications
+- `*.db`, `*.sqlite`, `*.sqlite3` files for running applications
 - Docker volumes in active use
+
+For SQLite databases growing with historical revisions, never assume a row is
+disposable because one column no longer references it. Verify incoming and
+outgoing foreign references and substantiate any claims about shared-file safety
+or erasure. Prefer lossless compression or compaction that preserves revision
+history over destructive pruning. Use either method only on an authorized offline
+copy or through an application-supported maintenance workflow. Never rewrite a
+live database file in place.
 
 Apply the main skill's [safety and authorization contract](../SKILL.md#safety-and-authorization-contract) together with the target-specific semantics in this reference.
 

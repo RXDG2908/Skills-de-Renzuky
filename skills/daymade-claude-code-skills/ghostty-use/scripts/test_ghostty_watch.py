@@ -112,6 +112,45 @@ class ObserverTest(unittest.TestCase):
         self.assertNotIn('restore_command', result['other_terminals'][0])
         self.assertEqual(result['counters']['lsof_calls'], 1)
 
+    def test_lsof_race_drops_only_confirmed_exited_pids(self):
+        graph = '\n'.join([
+            '1 0 ?? /Applications/Ghostty.app/Contents/MacOS/ghostty',
+            '2 1 ttys001 /bin/zsh',
+            '10 2 ttys001 node /opt/bin/codex resume ' + S1,
+            '20 2 ttys002 claude --model demo -r ' + S2,
+        ])
+        def run(command, deadline, counters):
+            counters['commands'] += 1
+            if command[0] == '/bin/ps':
+                # Full graph for the first snapshot; the race re-check omits pid 20.
+                return graph if command[3].startswith('pid=,') else '1\n2\n10\n'
+            if '20' in command[3].split(','):
+                raise ValueError('lsof observation failed (exit 1)')
+            return ''.join('p' + pid + '\nn/tmp/demo\n' for pid in command[3].split(','))
+        with mock.patch.object(watch, 'run_bounded', side_effect=run):
+            observed = watch.observe(include_terminals=True)
+        self.assertEqual([r['sid'] for r in observed['sessions']], [S1])
+        self.assertEqual([r['pid'] for r in observed['unresolved']], [])
+        self.assertEqual([r['pid'] for r in observed['terminal_inventory']], [2])
+        self.assertEqual(observed['counters']['lsof_calls'], 2)
+
+    def test_lsof_exit1_with_all_pids_alive_stays_fatal(self):
+        graph = '\n'.join([
+            '1 0 ?? /Applications/Ghostty.app/Contents/MacOS/ghostty',
+            '2 1 ttys001 /bin/zsh',
+            '10 2 ttys001 node /opt/bin/codex resume ' + S1,
+        ])
+        def run(command, deadline, counters):
+            counters['commands'] += 1
+            if command[0] == '/bin/ps':
+                return graph
+            raise ValueError('lsof observation failed (exit 1)')
+        with mock.patch.object(watch, 'run_bounded', side_effect=run):
+            with self.assertRaises(ValueError) as ctx:
+                watch.observe(include_terminals=True)
+        self.assertIn('lsof observation failed', str(ctx.exception))
+        # No second lsof attempt: without a confirmed exit there is no retry.
+
     def test_manual_inventory_uses_login_child_cwd_and_handles_no_ghostty(self):
         def run(command, deadline, counters):
             if command[0] == '/bin/ps':
@@ -708,6 +747,22 @@ class SnapshotTest(unittest.TestCase):
         self.assertEqual(doc['window_tab_mapping'], 'unknown')
         record = json.loads((self.latest.parent.parent / 'watcher' / 'last-cycle.json').read_text())
         self.assertIn('deploy', record)
+
+    def test_partial_snapshot_does_not_bind_archived_tty_to_a_new_shell(self):
+        live = session(S1)
+        old = session(S2, tty='ttys002')
+        self.run_cycle([live, old], capture=self.layout([live, old]))
+        observation_now = observation([live], [unknown()])
+        observation_now['terminal_inventory'] = [{'tty': 'ttys002', 'kind': 'other', 'cwd': '/tmp'}]
+        with mock.patch('ghostty_windows.capture_window_structure', return_value=self.layout([live, old])):
+            result = watch.cycle(self.state, lambda deadline: observation_now)
+        self.assertEqual(result['retained_unverified'], 1)
+        saved = json.loads(self.latest.read_text())
+        self.assertEqual(next(r['membership'] for r in saved['sessions'] if r['sid'] == S2),
+                         'retained-unverified')
+        tabs = saved['windows']['windows'][0]['tabs']
+        self.assertEqual(tabs[0]['terminals'][0]['session']['sid'], S1)
+        self.assertIsNone(tabs[1]['terminals'][0]['session'])
 
     def test_title_set_edit_and_clear_each_publish_once(self):
         rows = [session(S1)]

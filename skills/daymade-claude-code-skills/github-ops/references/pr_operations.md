@@ -66,29 +66,30 @@ git checkout -b feature/new-feature
 gh repo view OWNER/REPO --json nameWithOwner,visibility,isPrivate,stargazerCount,forkCount,url
 ```
 
-Publish only after the repository's checks pass, including any required release
-evidence. When the user's existing Git publishing tools provide
-`push-and-verify.sh`, resolve its approved absolute path and check its header for
-the push interface. It is an optional separately maintained tool, not bundled in
-this Skill. The ordinary form resolves the source to a full commit before
-transport and requires independent remote equality:
+Before publishing, [check the candidate merge tree](#preflight-the-candidate-merge-tree)
+and complete the repository's required release evidence. Retain the exact
+`head_sha` that passed preflight and recheck the intended branch tip and live base
+against those preflight inputs before pushing. Repeat affected checks if either
+has moved. Send the pinned SHA even when the local branch still matches.
+When the user's existing Git publishing tools provide `push-and-verify.sh`,
+resolve its approved absolute path and check its header for the push interface.
+It is an optional separately maintained tool, not bundled in this Skill. Pass
+the preflight SHA as its source and require independent remote equality:
 
 ```bash
 <absolute-push-and-verify-helper> <absolute-repo> origin \
-  'feature/new-feature:refs/heads/feature/new-feature'
+  "${head_sha:?use the preflight commit}:refs/heads/feature/new-feature"
 ```
 
 If no approved helper is available, use native Git with the same pinned source
-and checked readback. Read the full SHA with `rev-parse`; do not compose it from
-displayed fragments. Brace shell variables in refspecs so Zsh cannot interpret
+and checked readback. Brace shell variables in refspecs so Zsh cannot interpret
 the colon as a variable modifier:
 
 ```bash
-publish_sha=$(git -C "<absolute-repo>" rev-parse --verify 'feature/new-feature^{commit}') || exit 1
-git -C "<absolute-repo>" push origin "${publish_sha}:refs/heads/feature/new-feature" || exit 1
+git -C "<absolute-repo>" push origin "${head_sha:?use the preflight commit}:refs/heads/feature/new-feature" || exit 1
 remote_line=$(git -C "<absolute-repo>" ls-remote --exit-code origin refs/heads/feature/new-feature) || exit 1
 read -r remote_sha remote_ref <<< "$remote_line"
-test "$remote_sha" = "$publish_sha" &&
+test "$remote_sha" = "$head_sha" &&
   test "$remote_ref" = refs/heads/feature/new-feature || exit 1
 ```
 
@@ -114,6 +115,45 @@ gh pr create -R OWNER/REPO \
   --head feature/new-feature \
   --draft
 ```
+
+### Preflight the candidate merge tree
+
+Before the first branch push or PR creation, pin the live target base as
+`base_sha` and resolve the intended branch to `head_sha` using
+`git rev-parse --verify 'feature/new-feature^{commit}'`. Use full commit IDs
+through preflight and publication. Read the repository's applicable push and PR
+workflows at the policy refs they use. Match their event, paths, checkout,
+comparison range and configuration. Run locally applicable checks on the input
+each job would consume. A check on the current working tree or branch tip alone
+can miss new findings in a synthetic PR merge.
+
+For a workflow that checks `git diff --check HEAD^ HEAD` on a synthetic PR
+merge, the local check for an ordinary clean two-parent merge is:
+
+```bash
+merge_tree=$(git merge-tree --write-tree "$base_sha" "$head_sha") || exit 1
+git diff --check "$base_sha" "$merge_tree"
+```
+
+Resolve any conflict before relying on a candidate tree. If a job needs the
+merged files or commit ancestry, use an isolated checkout with the equivalent
+tree and parents. Hosted-only checks still run on the published PR. Recheck
+affected inputs when head, base, workflow or merge method changes.
+
+If a byte-exact source artifact fails a check intended for authored content, read
+the repository's retention rules. When archival in immutable Git history is
+already authorized for those bytes and that audience, link the full commit and
+path and record the file's SHA-256 in the authored content. Verify the blob at
+that ref against the original. When reachability depends on branch ancestry,
+select a permitted merge method that retains the archive commit as an ancestor.
+If repository policy requires a tracked original or the permitted methods cannot
+retain it, use the repository's approved archive and publish only after verifying
+retrieval there. Follow the normal hosted checks and merge gates.
+
+After merging, read back the live base. Verify the archival commit's ancestry
+when required, and independently retrieve the original and verify its SHA-256
+after retiring the branch. A link or an object found only in the publishing
+checkout doesn't establish availability for readers.
 
 ### PR Title Convention
 
@@ -421,10 +461,21 @@ mode is mutually exclusive with `--publication-preflight`,
 number, URL, open/non-draft state, base and head; `git merge-tree --write-tree`
 without touching HEAD or the worktree; commit-scoped check-runs and statuses for
 the exact reviewed head; and a final PR mergeability read. Check rows are bound
-by their own `head_sha`/`sha`, so an A→B→A PR-head window cannot transfer B's
+by their own `head_sha` or commit-status URL, so an A→B→A PR-head window cannot transfer B's
 check evidence to A; any mismatched row is `unknown/checks_head_mismatch`.
 The receipt records `checks_provenance=commit_scoped`. `skipping` is never a
 pass.
+
+GitHub groups each page of check runs under `check_runs` and returns each page
+of commit statuses as an array. Inconsistent check-run counts or repeated
+check-run IDs report `unknown/checks_incomplete`. For commit statuses, the
+receipt counts all retrieved rows in `sources` and classifies the newest row
+for each case-insensitive context.
+
+If both sources return zero rows, the receipt
+reports `unknown/checks_missing`. Run the [publication preflight](#basic-pr-creation)
+to read active rules and legacy branch protection before deciding whether
+required checks are absent or still expected.
 
 Git child processes set `GIT_NO_REPLACE_OBJECTS=1`, so repository `refs/replace/*`
 cannot silently change the local merge-tree object graph. Local Git version,
@@ -460,8 +511,9 @@ head, check or mergeability change invalidates the receipt.
 
 For missing checks or a fork run awaiting approval, first follow
 [the run-state diagnosis](workflow_operations.md#resolve-missing-checks-and-fork-approval).
-When a required or path-matched check fails with zero steps due to a spending-limit/budget
-block and an authorized bypass merge applies, complete
+When a required or path-matched check fails with zero steps or zero jobs due to a
+spending-limit/budget block or repo-wide `startup_failure` and an authorized bypass or
+policy-permitted merge applies, complete
 [pre-merge local CI equivalence](workflow_operations.md#pre-merge-local-ci-equivalence-for-zero-step-budget-blocks)
 for every path-matched workflow at the exact head **before** merging rather than backfilling
 afterward.
@@ -471,9 +523,10 @@ Before a squash merge, follow the existing
 [reviewed-head and commit-message procedure](https://github.com/daymade/claude-code-skills/blob/main/github-review-pr/references/remediation_and_landing.md#merge-with-the-reviewed-head-guard).
 
 Before merging, observe the checks required by the task/repository at the exact
-candidate; use `gh pr checks NUMBER -R OWNER/REPO --watch` and inspect its exit
-status, then perform [fresh-base verification](#fresh-base-verification) and reread
-the exact PR head and mergeability. Read the repository's current merge-method
+candidate. Use `gh pr checks NUMBER -R OWNER/REPO --required --watch --interval 15`
+and inspect its exit status. See [real-time monitoring](workflow_operations.md#real-time-monitoring)
+to watch all checks. Perform [fresh-base verification](#fresh-base-verification)
+and reread the exact PR head and mergeability. Read the repository's current merge-method
 policy before choosing `--merge`, `--squash`, or `--rebase`; a locally clean
 three-way merge does not imply that GitHub permits merge commits. Repository-level
 `mergeCommitAllowed`, `squashMergeAllowed` and `rebaseMergeAllowed` values are not
@@ -528,9 +581,14 @@ the new head, and re-read `HEAD_SHA` before merging:
 
 ```bash
 gh pr update-branch NUMBER -R OWNER/REPO
-gh pr checks NUMBER -R OWNER/REPO --watch --interval 15
+gh pr checks NUMBER -R OWNER/REPO --required --watch --interval 15
 HEAD_SHA=$(gh pr view NUMBER -R OWNER/REPO --json headRefOid --jq .headRefOid)
 ```
+
+For `Base branch was modified. Review and try the merge again.`, use this same workflow as the
+error index: read back the PR and live base, update the branch server-side, then merge only the
+new precise head after its required checks. Do not retry the old head or treat the error as bypass
+authorization.
 
 Use the helper's fixed rejection code and safe next step. The
 [checked-invocation implementation](../scripts/checked_gh.py) owns the reason
@@ -589,6 +647,32 @@ without `--admin`. Missing, delayed or inaccessible evidence leaves compliance
 unverified; do not retry the mutation to obtain a cleaner receipt. If there is no
 matching suite in the first page, paginate the bounded query; do not interpret an
 empty page as a pass. This readback is an executor step, not an atomic server lock.
+
+#### Recovering missing PR checks after a GitHub incident
+
+During a GitHub Webhooks or Actions incident, a manual `workflow_dispatch` run
+can show `completed/success` in the Commit Checks API while the PR's
+`statusCheckRollup` is empty (zero checks), and self-hosted runner guards may
+reject non-default-branch `workflow_dispatch` runs outright. A repository ruleset enforcing
+`required_status_checks` can reject even `gh pr merge --admin` with
+`N of N required status checks are expected` unless the actor is on the ruleset's
+bypass list. See [GitHub's required-check event rules](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks#checks-from-some-workflow-jobs-are-not-evaluated).
+
+Keep the ruleset in force. Inspect a recent PR in the same repository. An open
+PR can serve as the probe. Use the [Actions run query](workflow_operations.md#resolve-missing-checks-and-fork-approval)
+to find runs created after the disruption and gauge webhook lag from `created_at`.
+Match the run's `head_sha` to the probe PR's head and its `event` to the required
+workflow's configured trigger (`pull_request` or an applicable `push`).
+
+Once that trigger is producing runs again, re-trigger `pull_request` checks on the
+affected PR without force-pushing:
+
+- **Same-SHA reopen (preferred when the branch is already current with `origin/main` or an exact-head review should stay valid):** close and reopen the PR (`gh pr close NUMBER -R OWNER/REPO` followed by `gh pr reopen NUMBER -R OWNER/REPO`) when the required workflow listens to default `pull_request` events (`opened`, `synchronize`, `reopened`). A close/reopen performed *before* the disruption clears can also be silently dropped and leave `statusCheckRollup: []`; treat an empty reopen during an active disruption as unresolved rather than a failure of same-SHA reopen, wait until a probe run confirms triggers have resumed, and then re-run same-SHA close/reopen instead of force-pushing or bypassing the ruleset. Under a webhook backlog, a delayed `opened` run may appear shortly before the `reopened` event cancels and supersedes it via `concurrency.cancel-in-progress`; wait for the latest active run on that exact SHA rather than treating the canceled earlier run as a test failure.
+- **Fresh commit (when `reopened` is not in the workflow's `types` filter or base integration is needed):** push a clean new commit to the affected PR branch without force (for example, integrate the latest `origin/main` if that creates a commit and the branch allows merge commits).
+
+Wait for the configured required checks on the affected PR's exact head, then run
+the guarded [landing preflight](#landing-preflight) on that exact SHA before
+merging through the normal protected path.
 
 ### PR Lifecycle Management
 

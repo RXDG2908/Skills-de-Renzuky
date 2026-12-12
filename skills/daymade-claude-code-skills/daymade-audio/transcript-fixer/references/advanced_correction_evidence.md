@@ -210,6 +210,25 @@ task, or require someone to enable exports before other items can be adjudicated
   (`source_clip.py frame`) showing the written spelling. Without a written or
   authoritative anchor, keep the raw text pending rather than guessing a spelling
   from sound alone.
+- **Direct multimodal clip listening when supported by the runtime.** When
+  authorized source audio has been downloaded (for example via
+  `fetch_minute_audio.py`) and the active runtime can read short audio files
+  directly, extracting a calibrated ~6–30 s clip with `ffmpeg` and listening
+  directly can adjudicate acoustic ambiguities, near-homophones, and speaker-vs-noise
+  disputes without waiting for an external second ASR engine. Acoustic listening
+  confirms what was spoken, not the canonical spelling of an out-of-vocabulary
+  proper noun; pair it with a roster, glossary, or screen-share frame before
+  changing spelling.
+- **Identify and preserve in-meeting media playback mis-clustered under a participant label.**
+  When a participant plays an external video, reference recording, or voice clip
+  aloud during a call, platform diarization frequently attributes that playback
+  to an active speaker's label, causing sudden shifts in topic, register, or
+  scripted phrasing. Confirm playback from explicit conversational cues ("let me
+  play this clip", immediate live commentary referencing the clip) or acoustic
+  shift in a calibrated clip. Preserve the verbatim spoken/played text without
+  rewriting it into the meeting's internal terminology or inventing a new speaker
+  label, and record the timestamp span in `asr_note` so downstream readers do not
+  misattribute the played clip to the live speaker.
 - **Record confirmed far-field / background-noise hallucinations explicitly.**
   When direct listening on both tight and medium clips proves the active speaker
   was silent and the disputed text was hallucinated from distant room chatter,
@@ -351,6 +370,17 @@ spelling. Do not replace it with a familiar phrase merely because the phrase
 fits the topic.
 
 ### Batch pending adjudication — queue-level clip cross-check
+
+Before declaring the batch unit's audio channel blocked, verify that the fetch used the profile
+recorded in the artifact's own acquisition channel (the `artifact_key` form
+`feishu:<profile>:<token>`): a cross-tenant profile returns the same Feishu 2091005 permission-
+denied as a genuine grant gap, so retrying under the acquiring profile is the first probe, not a
+permissions change (2026-12-11: both `user` and `bot` identities returned 2091005 under a wrong-
+tenant profile; the same minute downloaded cleanly under its acquiring profile with timeline pairing
+intact). Only when the correct profile still denies the download does the channel-blocked
+disposition apply: every pending row keeps its recorded text-evidence status, do not require the
+user to change download permissions, record the channel blockage in the run's `asr_note`, and replay
+the batch through this section when the channel restores.
 
 When the original stays on an already authorized remote machine, use the
 [source clip adapter](source_clips.md) with the same two-window command below.
@@ -549,17 +579,12 @@ from speech, and one both-sides-plausible disagreement correctly left open.
 
 ### Efficient Batch Fix Strategy
 
-When fixing multiple files (e.g., 5 transcripts from one day):
-
-0. **Diff raw for every file BEFORE touching anything** — if the batch came from a pipeline whose pre-classify stage ran an automated corrector, the filed copies are NOT raw ASR: upstream edits are baked in with no evidence trail, and every one of them is itself a suspect *until its provenance is checked* (an upstream AI "correction" can be a fluent wrong guess — grammar-perfect, wrong). Compare each filed transcript against its raw source (sync engines usually keep `transcript_raw.txt` alongside, or re-pull from the source API) and triage every upstream change FIRST: sound-distance test per change — after checking each swap's provenance (a dictionary rule behind it = a prior settled decision with a higher revert bar; see [native_ai_full_workflow.md](native_ai_full_workflow.md) step 2) — revert the rewrites, treat the confirmed ones as settled (never re-propose them). This is the batch-scale version of that single-file upstream-diff; for a batch it is step 0, because everything you read afterwards is colored by whether you are reading raw or corrected text.
-1. **Stage 1 in parallel**: run all files through dictionary at once
-2. **Read all files first**: build a mental model of speakers, topics, and recurring terms before fixing anything
-3. **Compile a global correction list**: many errors repeat across files from the same session (same speakers, same topics). **If an error recurs — especially a person name or project term — route it through [dictionary_identity_and_context.md](dictionary_identity_and_context.md) instead of replacing it inline; it then compounds into future files, not just this batch.**
-4. **Apply the remaining one-off corrections** (sed with multiple `-e` flags, for genuinely non-recurring fixes only), then per-file context-dependent fixes
-5. **Verify all diffs.** Keep reviewed working files and their correction sidecars for the independent pass and verdict reconciliation below. If archived now, label them as drafts; use the [Native finalization workflow](native_ai_full_workflow.md) after reconciliation before claiming final quality.
-6. **Run the trap-scan** ([native_ai_full_workflow.md](native_ai_full_workflow.md) step 6) across the whole batch once — the domain's documented homophone traps, mechanically, after your read-through, to catch what the read missed
-   For the Full-tier independent pass, use [Native review packets and recovery](native_review_packets.md) to account for all expected files and segments before claiming batch coverage; missing results are not Fast-tier exclusions.
-7. **Resolve uncertainties with available evidence; retain the rest in the background queue.** The agent checks existing source evidence first. If the user cannot or does not want to annotate, preserve the original wording and pending evidence, continue ordinary draft archival, and do not send a mandatory shortlist. Ask only when a consequential task decision requires information held by the user. Apply confirmed occurrences immediately, then use the destination matrix in `SKILL.md`: only recurring deterministic garbles go to `--add`; important people go to the roster; contextual traps go to the domain context; rare sentence-local errors stay file-only. A human verdict proves the occurrence, not the replacement's reusability. Only after every item represented by a retained `*_changes.md` / `*_needs_review.md` report has an explicit disposition may that report be removed. `--close-sidecars --input <file>` decides that mechanically and removes the reports on `closed` (script_parameters.md); moving reports outside the library does not close their items. A version claim that contradicts stale model knowledge is not itself an error; verify current evidence before proposing a correction. No automatic tool decides when a user-only business decision is necessary; the agent applies that boundary.
+0. **Inventory the canonical working copies and their distinct sources.** If upstream correction changed the filed version, compare it with the raw version where available. Check every upstream difference against sound distance and the prior decision or dictionary rule that produced it. Preserve confirmed decisions and revert unsupported rewrites. A copy of the same archived bytes gives no independent source evidence. When only the filed version is available, review it and record the limit.
+1. **Run safe Stage 1 on each ready file.** Keep its JSON result and diff with the frozen input. Give each file a single writer and keep evidence attached to the occurrence and version it describes.
+2. **Read the complete file and relevant same-meeting evidence before applying changes.** Reuse a verified roster or spelling within its scope. Build the correction list by file, line or time, literal old and new forms, and local context. Test recurring candidates against nearby real uses and route reusable rules through [dictionary identity and context](dictionary_identity_and_context.md).
+3. **Apply the supported occurrences and verify the complete diff.** Check exact occurrence counts, speakers, timestamps and intact turns. Keep the reviewed copy and its sidecars available for reconciliation. An unchanged file can be a complete review.
+4. **Run the trap scan on each file.** Inspect hits and unparsed declarations. Use [Native review packets and recovery](native_review_packets.md) to verify the expected independent coverage for every Full file and adjudicate returned candidates, including reversals. Missing coverage remains pending.
+5. **Resolve uncertainties with available evidence; retain the rest in the background queue.** The agent checks existing source evidence first. If the user cannot or does not want to annotate, preserve the original wording and pending evidence, continue ordinary draft archival, and do not send a mandatory shortlist. Ask only when a consequential task decision requires information held by the user. Apply confirmed occurrences immediately, then use the destination matrix in `SKILL.md`: only recurring deterministic garbles go to `--add`; important people go to the roster; contextual traps go to the domain context; rare sentence-local errors stay file-only. A human verdict proves the occurrence, not the replacement's reusability. Only after every item represented by a retained `*_changes.md` / `*_needs_review.md` report has an explicit disposition may that report be removed. `--close-sidecars --input <file>` decides that mechanically and removes the reports on `closed` (script_parameters.md); moving reports outside the library does not close their items. A version claim that contradicts stale model knowledge is not itself an error; verify current evidence before proposing a correction. No automatic tool decides when a user-only business decision is necessary; the agent applies that boundary.
 
 ### Parallel via Dynamic Workflow (large batches)
 

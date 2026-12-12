@@ -64,7 +64,22 @@ with zero external `<script src>`, zero local filesystem paths (`/Users/`, `file
 no reliance on `localStorage`, `sessionStorage`, `document.cookie`, or same-origin
 `fetch()` (which fail under an opaque `null` origin), readable body text (`≥13px`),
 `object-fit: contain` for portrait media, and any host-required provenance JSON block;
-run the host's share linter before publication.
+run the host's share linter before publication. Under strict HTTP security headers
+(such as Helmet defaults), enforce three additional hosting contracts: (1) host
+media endpoints serving opaque-origin `srcDoc` frames must emit
+`Cross-Origin-Resource-Policy: cross-origin` (with the wrapper resolving root-relative
+media paths against `window.location.origin`), or browsers fail image loads with
+`ERR_BLOCKED_BY_RESPONSE.NotSameOrigin`; (2) if the page opens scans or attachments in
+new tabs (`target="_blank"`) while the host emits `Cross-Origin-Opener-Policy: same-origin`,
+add `allow-popups allow-popups-to-escape-sandbox` to the iframe `sandbox` while
+continuing to omit `allow-same-origin` — otherwise Chromium aborts popups to
+`chrome-error://chromewebdata/`; (3) place per-request signed media URLs and page data
+inside `<script type="application/json" id="...">` while keeping executable `<script>`
+blocks free of inline `on*=` handlers and byte-immutable so static CSP `'sha256-...'`
+hashes stay valid without loosening to `'unsafe-inline'`. When one source pack serves
+both clean print/PDF delivery and internal review, keep the printable pages
+self-contained and isolate reviewer notes and full-page source scans inside non-print
+interactive drawers (`@media print` hidden).
 
 ## SSOT map
 
@@ -83,6 +98,9 @@ contract, interaction contracts, and browser verification.
   micro-spec, and form → component implementation:** `references/visualization-patterns.md`.
   **Not conditional on having already chosen a form** — most of it applies to every page
   regardless of what you draw.
+- Skill, agent-workflow, or rule-system audit workbenches (3-layer causal replay,
+  paper-vs-enforced rule ledger, and inline source drawer):
+  [Rule-Trace and Inline-Source Review Workbench](references/visualization-patterns.md#rule-trace-and-inline-source-review-workbench).
 - Approved corpus and register calibration:
   `references/approved-examples.md`
 - Reusable interactions and their keyboard contracts:
@@ -148,7 +166,10 @@ dependency, unverified result, or unknown must remain visible.
 
 For technical selection or purchase comparisons, use the concrete-plan reading order
 in `references/visualization-patterns.md` before arranging sections. Distinguish choosing
-what to investigate next from authorizing a purchase or deployment.
+what to investigate next from authorizing a purchase or deployment. For auditing a Skill,
+agent workflow, or rule system, follow
+[Rule-Trace and Inline-Source Review Workbench](references/visualization-patterns.md#rule-trace-and-inline-source-review-workbench)
+instead of an abstract box diagram with bare filenames.
 
 ### Geometry and real evidence
 
@@ -162,13 +183,34 @@ Use an installed mature charting capability or the current project's declared
 chart stack for statistical charts. If neither exists, research and select a
 maintained library before implementing; do not hand-build a chart engine.
 
+**Media walls and thumbnail grids encode data, not decoration.** When a page
+renders per-item thumbnails, covers, or visual cards inside category or ratio
+buckets, bind every tile to its own verified, entity-scoped asset. Never
+backfill missing assets by cycling a placeholder pool or borrowing visuals from
+another category or entity — readers visually count thumbnails as ground truth.
+When an original asset is unavailable, render an explicit neutral missing-asset
+text tile (or mark the exact provenance boundary) instead of substituting a
+lookalike image.
+
+**Concept mockups before coding novel visual structures.** When a requested
+layout has no established template (for example, a target-vs-actual proportional
+rail or custom multi-stage visual diagram), present 2–4 lightweight visual
+concept options for user selection before writing HTML/CSS. Once the user
+approves a layout option, lock its geometry and visual styling on subsequent
+data or accuracy fixes unless layout changes are explicitly requested.
+
 ### Interaction and accessibility
 
 For calculators or workbenches that continue from the reader's parameters or
 selection, load `references/interactive-analysis.md` before implementing controls,
 state recovery or the return to the conversation. Keep context preparation,
 state saving and an explicit message send distinct; use a manual handoff in a
-standalone browser.
+standalone browser. For interactive media-triage or sequence-reordering
+workbenches, keep every cited media item playable in place with full
+speaker-distinguished transcripts, prevent scroll-to-top jumps or button
+coordinate shifts when toggling play/selection state, and use compact single-line
+drag-sort strips (~36–42px rows) rather than tall cards when the reader must
+reorder items across a sequence (details in `references/interactive-analysis.md`).
 
 **Evidence comes to the reader; the reader does not travel to the evidence.** When the
 page cites a clause, a screenshot, or a source passage, embed it at the point of citation
@@ -285,6 +327,18 @@ the named result is decided; do not add a reviewer merely because a small fix la
    Use actual shelf components for new or changed interactions; retain the approved
    embedded implementation during a data-only update. If the page embeds mutable source documents, follow the long-lived-report
    reference and keep generated and authored regions separate.
+
+   **Multi-page or delegated suites:** when producing multiple sibling HTML pages
+   together (especially via parallel subagents or worker teams), freeze ONE shared
+   surface-token contract (background, typography, border/shadow discipline, accent
+   roles, header rhythm) and explicit per-page density budgets (visible word count,
+   pill/badge ceiling, zero cross-pane verbatim duplication, progressive disclosure
+   for secondary detail, and zero raw filesystem paths, audit row counts, or draft
+   `[TBD]` placeholders) *before* dispatching writers. When a deliverable in the
+   suite is a standalone interactive product demo rather than a narrative report,
+   keep it in a genuine app-workspace shell (compact chrome, primary canvas visible
+   above the fold at `1440×900`, clean `390×844` mobile reflow) instead of stacking
+   report summary cards and status-pill walls on top of the workspace.
 5. **Run the delivery gate — it produces the artifacts the judgment steps otherwise skip.**
 
    ```bash

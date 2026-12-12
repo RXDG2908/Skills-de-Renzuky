@@ -326,6 +326,11 @@ python3 "$PEER_SKILL_ROOT/scripts/peer.py" coord commit --message-id '<prepared-
 确定未发送用 `not_sent`，结果不明用 `unknown`。accepted 只证明 transport 层。
 中断留下的 reserved/unknown 不自动重试，即使窗口已过；先在原通道读回精确消息，
 再用 commit 将结果核定为 accepted 或 not_sent。不删除宿主队列，不恢复其他会话。
+同一未变化请求已经 prepare 后，若原生 transport 不可用或拒绝，且能证明 transport
+未被调用，先将该 prepared id 记为 `not_sent` 后停止本轮协调；不要换新 id 对同一
+正文和窗口反复 prepare，也不改走脚本 transport。只有正文、目标或实际窗口发生真实
+变化时才重新评估新请求。共享 checkout 的 clean status 只说明当时没有文件差异，不是
+写窗口 ACK；未取得受影响写者的明确回执，不覆盖、切换或清理其工作树。
 不能将 `coord prepare` 的 body 再喂给脚本 send；脚本 send 自己准备并拒绝手写协调元数据。
 
 ## 收件、回信和关闭
@@ -336,6 +341,12 @@ python3 "$PEER_SKILL_ROOT/scripts/peer.py" coord commit --message-id '<prepared-
 python3 "$PEER_SKILL_ROOT/scripts/peer.py" coord receive received.txt
 ```
 
+`coord receive` 默认输出 JSON，传入 `--json` 时退出 `2`。
+
+帧格式实测（2026-12-11）：保存的信封若含完整 cross-session-message 文本（`[peer-message-id]` 行 +
+coordination 行 + 正文）会报 `unknown coordination envelope framing`；`coord receive` 接受的帧是仅含
+`[peer-coordination: {...}]` 那一行的文件。`conflicts with prepared record` 表示该 id 已有接收记录，
+不阻断对实际问题的回答——reply 在 accepted 时自动结清协调行，原 request 过期则按 SKILL 的 notice 路径补发。
 也可从 stdin 读取（`coord receive -`）。`action_needed` 原子领取该记录一次，随后只
 处理它仍有效的问题；`already_processing` 不重复执行，也不声称上次动作已成功。
 `ignore_expired/ignore_superseded/ignore_closed` 安静收下，不回 ACK、不申请新窗口。
@@ -388,6 +399,8 @@ python3 "$PEER_SKILL_ROOT/scripts/peer.py" send '<original-sender>' reply.txt \
 python3 "$PEER_SKILL_ROOT/scripts/peer.py" coord finish --message-id '<original-id>'
 ```
 
+若收到来自 Antigravity 子代理的请求且 `peer.py reply` 报 `is a subagent/nested conversation`（exit 3），不要重跑 `reply`：按 `conversation_summaries.db` 的 `parent_conversation_id` 或 `peer.py list --provider antigravity` 定位其顶层父会话，以 `peer.py send antigravity:<top-level-parent> reply.txt --kind notice --topic <topic>` 回传协调结论，再显式执行 `peer.py coord finish --message-id '<original-id>'` 结清原入站行。
+
 原生工具覆盖原发送者时，回复仍走 `coord prepare` → 原生发送 → `coord commit`，不改走脚本 `send`：
 
 ```bash
@@ -406,7 +419,12 @@ prepare 后原 request 仍可能过期；reply 自身的 `expires` 为 `null` �
 先沿原通道读回，不重发、不把旧回复改成 notice 绕过原问题。真正的新事实仍按下方
 新 notice 分支评估，不恢复旧窗口。
 
-`suppressed_closed_reply` 是发送前抑制，不是已回复；对该原请求停止，不重试、不换脚本发送，也不把旧回复改写成新消息绕过抑制。若另有会改变对方下一步的新事实，按 [新 notice 分支](protocol-and-discovery.md) 独立评估，不把它当作原请求的回复。原生 `accepted` 仍只证明 transport 层；原问题处理完后才按上文 `finish`。
+原 request 已过期或关闭时，`peer.py reply <message-id>` 仍退出 `0`。用 `--json` 检查回执中的
+`status` 和 `transport_status`。`status=suppressed_closed_reply` 与 `transport_status=not_sent`
+表示发送前抑制。对该原请求停止，不重试、不换脚本发送，也不把旧回复改写成新消息绕过抑制。
+若另有会改变对方下一步的新事实（如状态变化或交接结果），按 [新 notice 分支](protocol-and-discovery.md) 独立评估，
+用 `peer.py send '<target>' notice.txt --kind notice --topic '<topic>' --event '<event>'` 另发通知，不把它当作原请求的回复。
+原生 `accepted` 仍只证明 transport 层；原问题处理完后才按上文 `finish`。
 
 正常收件处理完或问题已有后续证据解决时 finish；返回 `closed`，不证明业务完成。
 处理中的会话中断后先核对该消息的实际后续动作，再由参与者 finish；不凭
@@ -542,7 +560,7 @@ Claude 宿主显示的 `<cross-session-message from-name="…">` 不走 `inspect
 
 已知当前 Claude Session ID 与入站 coordination ID 时，从该会话的精确宿主事件取件。
 宿主既可能在 wrapper 第二行写入 `[peer-message-id: <id>]`，也可能直接让
-`[peer-coordination: {...}]` 成为第一正文行；两种形状都必须按原始 `content` 保存：
+`[peer-coordination: {...}]` 成为第一正文行；以下形状均须按原始 `content` 保存：
 
 ```bash
 (
@@ -604,6 +622,23 @@ ID 的 `[peer-coordination: {...}]`；若宿主额外写入 marker，marker 只�
 ### 从 Antigravity 入站原件接收
 
 Antigravity 经 `agy -p` 收到的信封在 `transcript.jsonl` 的 `USER_INPUT.content` 中会包一层 `<USER_REQUEST>\n...\n</USER_REQUEST>`，经可选收件箱 Hook 注入的信封在 `SYSTEM_MESSAGE.content`（或 `<state-dir>/antigravity-inbox/<uuid>.jsonl` 的 `envelope` 字段）中为原始 `<peer-message>` 字符串。保存原始字节后直接运行 `python3 "$PEER_SKILL_ROOT/scripts/peer.py" coord receive "$RECEIVED_FILE" --actor "antigravity:$ANTIGRAVITY_CONVERSATION_ID"`：`coord receive` 会自动剥离单层 `<USER_REQUEST>` 包装并核对 prepared digest，无需手工删标签。
+
+### 从 DSH 入站原件接收
+
+用 `whoami` 核验本机 `dsh:<id>`。`coord start`、`renew`、`release`、`receive` 与 `status`
+接受 `--actor dsh:<id>`，其 ID 必须等于当前 `DSH_SESSION_ID`（未设置时取 `GRU_DSH_SESSION_ID`）。
+`status --actor` 核验当前身份，按需要另传 `--participant dsh:<id>` 筛选消息。
+
+执行 `inbox dsh:worker-1 --json`，按精确 `message_id` 提取对应条目的 `envelope`，以 UTF-8
+原样写入 `$RECEIVED_FILE`。只取 JSON 字符串的值，保留其首尾空白与换行。然后执行：
+
+```bash
+python3 "$PEER_SKILL_ROOT/scripts/peer.py" coord receive "$RECEIVED_FILE" --actor dsh:worker-1
+```
+
+按返回的完整性与处理状态决定下一步。确需回信时用 `reply <message-id>`，它会使用原发送方或
+发送方声明的 DSH 回信端点。传输接受后，协调板结清原入站记录。用 `inbox --ack` 标记已读时，
+另按需要执行 `coord receive`、`reply` 或 `coord finish` 完成协调。
 
 ## 覆盖与验收
 

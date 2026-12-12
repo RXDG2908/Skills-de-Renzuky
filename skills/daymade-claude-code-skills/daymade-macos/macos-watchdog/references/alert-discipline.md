@@ -16,6 +16,12 @@ Choose the failure notification deadline separately from any disruptive repair d
 
 The failure message identifies the affected task, what could not be checked, the last successful observation and a known reason or an explicit unknown. Deduplicate the incident and reconcile uncertain sends through the delivery rules below. Test a failed check followed by recovery, as well as an ordinary successful check with no watched event; the latter must not send an outage alert. A separate scheduler or reader is required to detect a job that never starts; an alert inside the job's own exception handler does not establish that coverage.
 
+When the observer exports time-series gauges (Prometheus textfile / remote-write), enforce these anti-self-deception invariants:
+
+- **Suppress stale cached value gauges on probe failure and throttle retries.** When a periodic or expensive probe fails, never re-emit the previous cached healthy value alongside `probe_ok=0` (otherwise dashboards stay green indefinitely instead of showing unknown), and persist `last_attempt_at` on failure so retries respect the probe interval rather than hammering bandwidth or latency budgets every tick.
+- **Gate passive-observer counters on upstream freshness.** When an exporter derives windowed failure counts from an upstream observer's database or `last-run.json`, a stale or missing upstream file must mark `probe_ok=0` and omit the windowed counters rather than emitting `0` failures with `probe_ok=1` (a dead observer otherwise looks like zero incidents).
+- **Do not let an unconditional exporter heartbeat mask failing probes — and exclude roaming endpoints from always-on P1 rules.** If `exporter_last_success_timestamp` advances whenever the scrape wrapper completes even though individual probes emit `probe_ok=0`, alert rules must explicitly evaluate `probe_ok == 0` and upstream source age rather than watching only the exporter timestamp. Keep always-on P1 LAN-availability rules scoped to stationary infrastructure targets; pinging a sleeping or roaming laptop from sibling hosts manufactures predictable false pages.
+
 ## The two-tier rule
 
 | Tier | Meaning | Watchdog equivalent |
@@ -35,7 +41,7 @@ A ticket for a deferred actionable background failure is a **durable responsibil
 
 Distinguish delivery stages separately: **attempted** → **API or transport accepted** → **recipient consumed**. Recipient consumption needs its own receipt; an API acceptance does not establish that anyone saw or processed the message.
 
-- **Failed attempts do not consume the successful-delivery cooldown** — the cool-down protects the channel after a delivered message; suppressing the retry because delivery failed turns a working watchdog into a silent one.
+- **Failed attempts do not consume the successful-delivery cooldown** — the cool-down protects the channel after a delivered message; suppressing the retry because delivery failed turns a working watchdog into a silent one. Neither advance the incident fingerprint nor overwrite `last_notified_at` when delivery fails, and test stateful notifiers across multi-tick sequences (including reading back initial `null` timestamps after a healthy first run) so tick-2 deserialization bugs cannot hide behind a passing single-run test.
 - **Unknown sends retain their identity and must not auto-replay** — an unacknowledged send is reconciled explicitly, not blindly re-sent, or one transport hiccup multiplies into repeat pages.
 - **Recovery pairs to the prior accepted failure** — old or unknown successes do not clear a current incident; a recovery notice means nothing unless the failure notice it answers actually reached the channel.
 
@@ -66,13 +72,14 @@ Rate pattern for repeated identical failures (from the published dynamic rate-li
 
 ### Channel isolation and fingerprint stability
 
-Two common causes of alert fatigue happen even when a cooldown or renotify timer exists:
+Common causes of alert fatigue still occur even when a cooldown or renotify timer exists:
 
 - **Isolate ops alerts from shared business channels.** Infrastructure and scheduler health alerts do not belong in a shared collaboration or document-update group where periodic cards drown out team updates. Route single-operator alerts to a dedicated **bot 1:1 direct message** where the messaging transport supports bot DMs (or a dedicated ops-only channel/webhook or local surface otherwise), and route multi-operator or shared-on-call alerts to a dedicated ops channel rather than one person's DM. Prefer an app/bot identity over a personal user OAuth token for unattended senders (avoids periodic user-token refresh outages and separates alert threads from personal chat), and pin the resolved destination ID in config so misrouted sends fail closed. After switching destinations, confirm **recipient-side delivery** per `## Delivery stages, cooldown, and recovery` when a read-only recipient probe exists: verify the new target displays the delivered card, and after at least one post-reload alert-emitting cycle confirm the retired group has zero new ops alerts after cutover.
-- **Keep incident fingerprints stable across volatile counters and in-progress worker snapshots.** Incident fingerprints must capture the actionable failure class, never counters or totals that jitter across runs (such as round counts, elapsed hours, or fluctuating per-source completion tallies). When a watched periodic worker overwrites its health file at cycle start with a fresh in-progress status that omits terminal fields, prefer fixing the producer first so terminal fields remain sticky across heartbeats (`references/quiet-watchdog-patterns.md` Pattern 9). When you cannot modify the producer, guard the consumer state machine across **all three** transition paths while an in-progress snapshot is fresh (within its stuck-running timeout):
+- **Keep incident fingerprints stable across volatile counters and in-progress worker snapshots.** Incident fingerprints must capture the actionable failure class, never counters or totals that jitter across runs (such as round counts, elapsed hours, or fluctuating per-source completion tallies). When a watched periodic worker overwrites its health file at cycle start with a fresh in-progress status that omits terminal fields, prefer fixing the producer first so terminal fields remain sticky across heartbeats (`references/quiet-watchdog-patterns.md` Pattern 9). When you cannot modify the producer, guard the consumer state machine across **every** transition path while an in-progress snapshot is fresh (within its stuck-running timeout):
   1. **Change transitions:** suppress same-severity change alerts caused only by omitted terminal fields, while still alerting immediately when a brand-new orthogonal failure cause or severity escalation appears.
   2. **Recovery transitions:** suppress recovery notices until a completed non-in-progress cycle confirms the fault cleared.
   3. **Scheduled renotify and baseline persistence:** keep scheduled renotify and stuck-running alerts active, and preserve the last emitted terminal fingerprint and issue set when renotifying during an in-progress snapshot — overwriting the baseline with the transient in-progress shape causes a spurious change alert on the very next terminal poll.
+- **Preserve cooldown per independent incident.** Replay two active incidents, A and B. If an incomplete check omits A, keep it active and send no recovery. When a later check confirms A's recovery, pair it with A's accepted notice. B keeps its last successful-send time and next reminder remains due on its original schedule. A shared message can group eligible incidents while keeping their delivery states independent.
 
 ## Queue throughput and issue cardinality
 
@@ -92,7 +99,7 @@ When active issue cardinality exceeds drain capacity:
 - State is read live when composing the message, never frozen at watchdog-authoring time (see `quiet-watchdog-patterns.md` Pattern 1 — a fixed "still broken" template kept lying for 2h after the system healed).
 - Include the environment fingerprint that lets a human correlate later: for network watchdogs, gateway + local IP (SSIDs are unreadable on modern macOS); for thermal ones, the top process at that moment.
 - End with the one action the human can take, or say explicitly "no action needed — auto-retry at HH:MM."
-- For local `osascript` notifications, inspect a delivered card in Notification Center on the target Mac. Distinct watchdogs can appear under `Script Editor`; an `osascript` exit code does not establish the user-visible app name.
+- For local `osascript` notifications, pass dynamic title and body as `argv` (`osascript -e 'on run argv' -e 'display notification (item 2 of argv) with title (item 1 of argv)' -e 'end run' -- "$title" "$body"`) after collapsing newlines rather than interpolating into an AppleScript string literal (multi-line stderr or quotes break string interpolation with `-2741`), and inspect a delivered card in Notification Center on the target Mac. Distinct watchdogs can appear under `Script Editor`; an `osascript` exit code does not establish the user-visible app name.
 - When the displayed app name is generic, put the watcher or monitored service in the notification title so the reader can identify its log without opening the card.
 
 ## Local notifications are not visible
@@ -135,6 +142,14 @@ Stop when the requested surface is observed, or state the exact remaining displa
 or host-permission gap and its next action. Preserve the original job's state and
 notification deduplication; this diagnosis does not authorize re-running its
 business action or changing delivery channels.
+
+### Append-only log readers and non-zero degraded exits
+
+Recurring observer patterns generate false critical pages even when cooldown and deduplication are in place:
+
+- **Scope append-only log parsing to the latest run block.** Never test for historical failure tokens (e.g. a past timeout or broken-runtime abort) across the entire tail of an append-only `StandardErrorPath` or daily log; one earlier incident will permanently mask subsequent healthy or partially degraded runs. Split from the latest run header first, and still fail closed to `fault` if any crash or timeout signature appears *after* the expected degraded marker in that latest block.
+- **Extract timeout and host-pressure signals before truncating summaries.** When formatting failure snippets to a display length cap (e.g. 160 characters), detect timeout signatures and pressure-correlation flags on the full untruncated error text first — long command arguments otherwise push `timed out after Ns` past the cap and hide load-storm correlation.
+- **Model expected non-zero degraded exits explicitly.** When a periodic job exits non-zero (e.g. `rc=1`) during an intentional quiet/cooldown deferral because it also reports a known degraded sub-state (such as pending acknowledgements or quarantined backlog), returning `"healthy"` from the evidence reader causes an outer non-zero exit guard to reject the explanation and escalate it to a false critical fault. Classify that combination explicitly as `degraded`, subject to freshness bounds and a trailing-crash check.
 
 ## Anti-patterns
 

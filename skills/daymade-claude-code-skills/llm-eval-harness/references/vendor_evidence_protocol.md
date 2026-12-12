@@ -57,6 +57,11 @@ broken" — so close those doors first, and SAY you closed them in the report:
   your "duplicate" observations are self-inflicted.
 - **Ambient network excluded**: probes ran with `trust_env=False` and fresh
   connections (disciplines §4–5), so no proxy or sticky LB is the variable.
+- **First-party path verified**. When the provider's documented endpoint
+  reproduces the issue directly, base the external report on that route and its
+  request IDs. Remove internal relay hosts, topology, workflow details and
+  credentials from commands, screenshots and response excerpts. If only a
+  relayed path reproduces the issue, keep attribution open.
 - **The probe itself validated**: run the same probe against a known-good
   control (another model / another vendor). If the control also "fails", the
   probe is the bug — one real canary "outage" was the canary's own too-short
@@ -76,6 +81,11 @@ broken" — so close those doors first, and SAY you closed them in the report:
 - A minimal reproduction command (curl) that their engineer can paste and run.
   100%-reproducible entry points are gold: lead with the one model/config that
   fails every time, even if the interesting story is the intermittent one.
+- For a streaming tool-call report, keep the operative schema, leading
+  characters and observed length conditions in the shared payload. Replace
+  private text with a plausible message for that tool. If the issue appears
+  only beyond a particular length, record the tested lengths and include a
+  short control. Use the [paired wire evidence procedure](#paired-wire-evidence).
 - The contrast pair when the failure is intermittent: two adjacent requests,
   same body, one working and one failing, both IDs. Nothing shortens a
   routing investigation like "these two, 25 seconds apart".
@@ -94,6 +104,25 @@ broken" — so close those doors first, and SAY you closed them in the report:
   escalation and a week of "have you tried…" ping-pong. The strongest single
   row is the interleaved control (disciplines §15): target and control
   sampled round-robin in the same minutes, failing and passing respectively.
+
+### Paired wire evidence
+
+1. Use a shareable synthetic fixture with the operative schema. Send the same
+   fixture with streaming off and on to the same model and endpoint. Save the
+   sanitized request and the response from each call with its own timestamp
+   and provider request ID when available. Use the local run ID and case label
+   to distinguish captures without a recorded provider ID.
+2. For Anthropic-compatible SSE, keep the indexed tool block's
+   `content_block_start`, ordered `input_json_delta` fragments, and
+   `content_block_stop`, followed by `message_delta` with its `stop_reason`
+   and `message_stop`. Join the fragments for that block in arrival order and
+   decode them as JSON. Distinguish invalid JSON, valid JSON with different
+   arguments, and a missing terminal event. A stream-only finding requires
+   a matching nonstreaming control.
+3. The bundled probe's `--output` and machine receipt save classifications.
+   Capture the original response alongside the classification for a wire-level
+   report. If it takes another call to obtain the fragments, label that call
+   as a separate reproduction. Keep its identifiers with that capture.
 
 ## Pre-register the verdict thresholds
 

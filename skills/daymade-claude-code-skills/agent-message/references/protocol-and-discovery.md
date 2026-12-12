@@ -1,6 +1,6 @@
 ---
 name: agent-message-protocol-and-discovery
-description: Transport-neutral addressing (with >=8-hex prefix expansion), Claude UDS, Codex live/queued, Antigravity discovery/inbox/hook, one-command reply, kqueue wait, unified inbox, message envelopes, and receiver-side verification.
+description: Transport-neutral addressing (with >=8-hex prefix expansion), Claude UDS, Codex live/queued, Antigravity discovery/inbox/hook, DSH durable inbox, one-command reply, kqueue wait, unified inbox, message envelopes, and receiver-side verification.
 ---
 
 # 协议与发现
@@ -20,6 +20,7 @@ description: Transport-neutral addressing (with >=8-hex prefix expansion), Claud
 | `codex:<exact-name>` | Codex `threads.name` 的精确值；标题不是名字，不用标题猜目标 |
 | `antigravity:<uuid>` | 精确匹配 Antigravity（`agy`）顶层会话 UUID；`list`/`whoami`/回执统一使用该规范形式 |
 | `agy:<uuid>` | `antigravity:<uuid>` 的 CLI 输入别名，入口即归一为 `antigravity:<uuid>` |
+| `dsh:<id>` | 保留大小写的完整端点 ID，无别名或短前缀。首字符为 ASCII 字母或数字，其余字符可用 ASCII 字母、数字、`.`、`_`、`-`，总长 2–128 字符，禁用 `..` |
 | `<provider>:<8+位hex前缀>` | Claude（`claude-session:`/`claude:`）、Codex（`codex:`）与 Antigravity（`antigravity:`/`agy:`）均支持 8 位以上唯一十六进制 UUID 前缀，入口自动展开为完整规范地址；命中多个候选时 fail-closed 报错（exit 3）并列出候选完整地址，不猜测 |
 
 旧命令里未带前缀的 target 继续解释为 Claude，避免恢复版破坏既有调用。
@@ -28,7 +29,7 @@ description: Transport-neutral addressing (with >=8-hex prefix expansion), Claud
 
 将新键原样传给脚本的 send、verify、replies、coord prepare 或 `--reply-to`；不要交给官方原生发送工具。在 Claude、Codex 或 Antigravity 宿主内省略 `--from` 时，`send`/`broadcast`/`reply` 自动解析当前宿主身份（若环境变量同时暴露多个宿主身份则 fail-closed 报错并要求显式 `--from`，绝不盲猜）；非 Claude/Codex/Antigravity 宿主或本地脚本没有宿主会话身份，省略 `--from` 时默认走 `local-script`（发送单向 `--kind notice` 时应在正文标明发送方身份；传自定义前缀如 `host:<id>` 给 `--from` 会落入 Claude 注册表解析并以 `EXIT_TARGET` 失败）。脚本向 Claude 包装回信时仍先归一化为原生 `uds:` 地址，无法归一化则附上脚本回信提示。保留旧 `claude:<exact-name>`／PID／UUID／`uds:` 输入的原解析语义；裸字符串以 `claude-session:` 或 `claude-pid:` 开头时属于新键，名称恰为这种形状时改用 `claude:<exact-name>` 明确寻址，非法新键拒绝后不退回名称匹配。重新发现目标，不把旧名称地址当作稳定身份。PID 不能跨进程退出或复用保存为永久身份；同一 UUID 的多进程存活集合改变时，也不保证绑定同一进程。类型键保持到解析确认；旧 canonical 拼写只用于 Board 持久化或相等比较，不先降级再交给 legacy resolver。当前 actor 结清记录、claim 或 release 时可直接按宿主身份比较已有记录，不因 registry 消失改认别人；prepare 无法解析当前 actor 时明确失败，不产生错误 sender 的记录。已有任务记录不迁移。
 
-### 两个 route 的地址空间
+### 脚本与原生路由的地址空间
 
 上表是 `scripts/peer.py` 的地址空间。官方 Claude peer tools 支持的地址与它并不相同：
 
@@ -41,6 +42,7 @@ description: Transport-neutral addressing (with >=8-hex prefix expansion), Claud
 | `claude-session:<uuid>` / `claude-pid:<pid>` | **不认** | 认；按对应身份字段解析 |
 | `codex:<thread-id>` / `codex:<exact-name>` | **不认**（官方 Claude 工具到不了 Codex） | 认 |
 | `antigravity:<uuid>` / `agy:<uuid>` | **不认**（官方 Claude 工具到不了 Antigravity） | 认（归一为 `antigravity:<uuid>`） |
+| `dsh:<id>` | 走脚本回信 | 认（按完整端点 ID 寻址） |
 
 **回信**：先按上表核对目标通道是否支持信封的 `from`。发往 Claude 的包装与归一化见本文件 §2；
 Codex 目标按 §3 发送。不要把任一种地址当成所有宿主原生工具都能解析的形式。
@@ -159,7 +161,7 @@ thread 出现在 `state` 只能说明它已保存；不能据此断言活跃、�
 
 ### 发现输出的范围
 
-`list` 支持可选 `--cwd <path>` 按工作目录（精确或子目录前缀，经 `realpath` 归一化）收窄跨三个 provider 的日常发现结果；用于归属排查时，记得按 `coordination-and-learning-loop.md` §5.2 记录施加的过滤条件（避免遗漏跨目录写入的写者）。
+`list` 支持可选 `--cwd <path>` 按工作目录（精确或子目录前缀，经 `realpath` 归一化）收窄跨已配置 provider 的日常发现结果；用于归属排查时，记得按 `coordination-and-learning-loop.md` §5.2 记录施加的过滤条件（避免遗漏跨目录写入的写者）。
 
 `list` 默认只展示 Codex 标题的短预览，并返回 `title_chars` 和
 `title_truncated`。标题可能是完整首条输入，行数限制不限制其长度。地址、ID、
@@ -204,7 +206,7 @@ advisory，接收侧的 system/developer/AGENTS/Skill 规则才是权限边界�
 
 Antigravity（`agy`）跨宿主发现直接以只读方式读取 `${ANTIGRAVITY_APP_DATA_DIR:-~/.gemini/antigravity-cli}`（CLI 支持 `--antigravity-home`），不依赖 `ANTIGRAVITY_LS_ADDRESS`，因此从 Claude Code、Codex 与 Antigravity 均可一致列举：
 
-1. `conversation_summaries.db`（SQLite `mode=ro`）：筛选顶层、未终止会话（`nesting_depth = 0`、`parent_conversation_id = ''`、`killed = 0`），按 `last_modified_time DESC` 排序，并提取 `workspace_uris[0]` 作为 `cwd`。
+1. `conversation_summaries.db`（SQLite `mode=ro`）：筛选顶层、未终止会话（`nesting_depth = 0`、`parent_conversation_id = ''`、`killed = 0`），按 `last_modified_time DESC` 排序，并提取 `workspace_uris[0]` 作为 `cwd`。子代理/嵌套会话（`nesting_depth > 0` 或 `parent_conversation_id` 非空）被投递器明确拒绝（exit 3，`is a subagent/nested conversation`）；若 Antigravity 子代理发起跨会话协调，应改由顶层父会话发起或在 `peer.py send` 时显式传 `--reply-to antigravity:<top-level-parent>`，避免接收方 `peer.py reply` 因 `reply-to` 指向子代理而失败。
 2. `annotations/<uuid>.pbtxt`：排除 `archived: true` 的已归档会话；用户编辑过的 `title` 优先于摘要库标题。
 3. `presence/<uuid>.lock`：**文件存在不代表存活**（退出/删除后常遗留解锁文件）。脚本以 `O_RDONLY` 打开并对每个已索引会话执行非阻塞 `fcntl.flock(fd, LOCK_SH | LOCK_NB)` 探测：`BlockingIOError` 表示有活跃 `agy` 进程正持有 `LOCK_EX`。
 
@@ -217,13 +219,36 @@ Antigravity（`agy`）跨宿主发现直接以只读方式读取 `${ANTIGRAVITY_
 
 ### 活跃 Antigravity TUI 的收件消费
 
-队列消息在目标活跃 TUI 中有两种消费方式（均不触发竞争 LS，零 `.pb` 损坏风险）：
+队列消息在目标活跃 TUI 中支持以下消费方式（均不触发竞争 LS，零 `.pb` 损坏风险）：
 
 - **按需 CLI 读取**：在目标会话内运行 `python3 "$PEER_SKILL_ROOT/scripts/peer.py" inbox [--all] [--ack] [--json]`（默认只读，不推进游标；`--ack` 原子标记已消费）。
 - **可选生命周期 Hook（需用户显式授权安装）**：运行 `python3 "$PEER_SKILL_ROOT/scripts/install_antigravity_hook.py" --install`（先用 `--status` 查看，`--uninstall` 可撤回；写入前自动备份并完整保留 `~/.gemini/config/hooks.json` 中其他顶层键）。它注册 `scripts/antigravity_inbox_hook.py` 至 `SessionStart`、`PreInvocation` 与 `Stop` 扁平数组：
   - `SessionStart` / `PreInvocation`：若收件箱无未读项则 `<1ms` 返回 `{}`；有未读项时先加锁原子推进 `.cursor`，再经 `{"injectSteps":[{"systemMessage":{"systemMessage":"<envelope>"}}],"terminationBehavior":""}` 注入同一活 LS 轨迹。
   - `Stop`：仅当 `terminationReason == "NO_TOOL_CALL"` 且 `continuationActive` 为假时原子排空并返回 `{"decision":"continue","reason":"..."}`；拒绝在 `USER_CANCELED`、`ERROR` 或 `continuationActive=true` 时排空，防止死循环或吞掉未读消息。
   - 边界诚实声明：Hook 是回合驱动的；活跃回合内会自动在下一 `PreInvocation`/`Stop` 注入，处于用户输入等待态的空闲 TUI 则在下一次用户提交回合时自动注入，或随时经 `peer.py inbox` / `peer.py replies` 读取。
+
+## 3.6 DSH 持久收件箱
+
+在发送和接收两端使用同一本机状态目录。用 `peer.py send dsh:worker-1` 投递，按需传入
+`--from dsh:router-1` 或 `--reply-to dsh:router-1`。在 DSH 会话运行 `whoami` 核验地址，
+省略 `--from` 时使用 `DSH_SESSION_ID`，该变量未设置时读取 `GRU_DSH_SESSION_ID`。
+两个变量值不一致、ID 无效或自动检测命中多个宿主时，显式报错。
+
+投递把完整 `envelope` 字符串写入 `<state-dir>/dsh-inbox/<id>.jsonl`（目录 `0700`，文件 `0600`）。
+序列化后的单条 UTF-8 JSONL 记录（含末尾换行）上限为 1 MiB（1,048,576 字节），超限拒绝写入。
+使用 `list --provider dsh` 查已有安全收件文件，用 `--provider all` 同时查其他宿主。
+发现不安全的 DSH 目录或文件时，`--provider dsh` 报错，`--provider all` 跳过不安全的 DSH 项、
+在 stderr 报告问题，其他宿主的结果照常返回。
+DSH 的 `inbox_present` 仅表明收件文件存在。带 `--cwd` 时略过无工作目录信息的 DSH 端点。
+收到 `transport_status=accepted` 和 `delivery_status=accepted_durable_inbox` 时可报告已落盘。
+用 `verify dsh:worker-1 --message-id <id>` 独立读取完整 ID 的 `verified_queued` 证据。
+
+用 `inbox dsh:worker-1 --json` 读取未读信封，`--all` 包含已读项，`--ack` 推进该端点的
+`<id>.cursor`。DSH 的收件结果始终以实际落盘的信封为准。游标可标出 `drained`，接收者读取
+或执行的判断仍需接收方证据。用 `reply <id>` 投递关联回复，原发送方用
+`replies dsh:router-1 --message-id <id> --json` 或 `send --wait-reply` 读取。
+`wait --inbox` 和 `wait --message-id` 从首个文件创建前就监视目录，按现有 kqueue 或有界轮询机制返回。
+收件目录、信箱和游标拒绝符号链接；发现异常文件或不完整记录时保留原件并检查错误回执。
 
 ## 4. 独立送达读回与 receipt
 
@@ -340,27 +365,28 @@ queue 与 history 不是原子快照；内容在两次读取之间迁移时可�
 
 - `transport_status=accepted`：底层 transport 接受了消息；同时读取 `provenance_boundary`。
 - `delivery_status=not_checked`：调用者没有请求等待验证；transport 已接受，但脚本没有检查接收侧 evidence。
-- `delivery_status=verified_enqueued` / `verified_queued` / `verified_in_thread_history` / `verified_in_transcript`：接收侧 evidence 已命中（分别为 Claude enqueue、Codex/Antigravity 持久队列、Codex thread history、Antigravity transcript）。
+- `delivery_status=accepted_durable_inbox`：DSH 发送已将完整信封写入目标的持久收件箱。
+- `delivery_status=verified_enqueued` / `verified_queued` / `verified_in_thread_history` / `verified_in_transcript`：接收侧 evidence 已命中（分别为 Claude enqueue、Codex/Antigravity/DSH 持久队列、Codex thread history、Antigravity transcript）。
 - `delivery_status=accepted_unverified`：transport 接受，但等待窗口内没有读回接收侧 evidence；它不是失败，也不是“对方已收到”。
 
 退出码由脚本绑定：0 表示请求完成——请求了验证时已命中，未请求时只表示 transport 接受且没有检查 evidence；2 表示参数错误、broadcast 确认错误或超过无契约目标数上限；3 表示目标不存在、歧义、Claude 无 inbox，或 **Codex thread 已归档**（归档 thread 永远不再消费 queue，send 默认拒绝；verify/replies/inspect-inbound 读路径不受影响）；4 表示 transport、证据读取或证据一致性失败；5 表示 broadcast 部分失败；10 表示 transport 接受但等待窗口内未验证，或只读查询没有适用 evidence store；11 表示只读查询成功读取了适用 store 但没有匹配记录。`replies` 与 `inspect-inbound` 的 0、10、11 判据分别按上面各自的状态表读取。
 
-发送 receipt 带 `resolved` 对象（目标字符串实际解析出的地址/name/id/cwd/status）——最后一英里的寻址可观测性：认错的目录在它回答之前先在 resolved 里可见。非 JSON 输出与 `send --json` 时另打印一行到 stderr；`broadcast --json` 不打 stderr，resolved 随每条 receipt 在聚合 JSON 内携带。
+Claude、Codex 和 Antigravity 的发送 receipt 带 `resolved` 对象（目标字符串实际解析出的地址/name/id/cwd/status）——最后一英里的寻址可观测性：认错的目录在它回答之前先在 resolved 里可见。非 JSON 输出与 `send --json` 时另打印一行到 stderr；`broadcast --json` 不打 stderr，resolved 随每条 receipt 在聚合 JSON 内携带。DSH 回执报告精确目标和 `inbox_path`。
 
 同时读取 `route` 与适用时的 `queue_reason`，辨别实时投递、未加载目标排队和显式排队。
 这些字段在普通文本与 JSON 回执中均可见；route 不证明接收方已读。
 
 ### 统一收件箱、一键回复与零轮询等待
 
-1. **统一三产品收件箱（`peer.py inbox`）**：
-   - `python3 "$PEER_SKILL_ROOT/scripts/peer.py" inbox [target] [--all] [--ack] [--json]` 统一聚合当前（或显式指定）Claude、Codex、Antigravity 会话的入站消息，并与本地 `coord` 中针对该目标的未关闭入站记录合并（补齐 `ack_required`、`expires_in`、`next_command`）。
+1. **统一收件箱（`peer.py inbox`）**：
+   - `python3 "$PEER_SKILL_ROOT/scripts/peer.py" inbox [target] [--all] [--ack] [--json]` 统一聚合当前（或显式指定）Claude、Codex、Antigravity 与 DSH（见 §3.6）会话的入站消息，并与本地 `coord` 中针对该目标的未关闭入站记录合并（补齐 `ack_required`、`expires_in`、`next_command`）。
    - Claude 读取 transcript 中 `queue-operation: enqueue` 的 `<cross-session-message>`；Codex 读取只读 `queued_items` 与 `thread_items`（`userMessage` 与 `peer_message/delivery` `functionCallOutput`）；Antigravity 读取 `<state-dir>/antigravity-inbox/<uuid>.jsonl`。
    - 默认只读返回未读项（`--all` 显示全部）。传 `--ack` 时，Antigravity 原子推进 `<state-dir>/antigravity-inbox/<uuid>.cursor`（并在 `<state-dir>/inbox-cursors/` 记录直投 `coord` 项游标），Claude 与 Codex 在 `<state-dir>/inbox-cursors/<provider>-<id>.json` 中经 `flock` 原子记录已读游标，**绝不修改 Claude transcript 或 Codex SQLite**。
 
 2. **一键回复（`peer.py reply`）**：
    - `python3 "$PEER_SKILL_ROOT/scripts/peer.py" reply <message-id> [message_file|-|--message TEXT] [--wait-reply <N>] [--json]` 接受完整 message ID 或唯一的 `>=8` 位 hex 前缀（冲突时 fail-closed 退出 3）。
    - 自动从本地协调库（未命中时回退检查当前 Claude/Codex/Antigravity 收件箱）查回原消息并填充目标（原 `sender`）、`--kind reply`、`--in-reply-to`、原 `topic` 与 `thread_id`（保存在 companion 表 `message_threads`），并支持 `message_file` 传 `-` 从 stdin 读入多行正文。
-   - 若原 `sender` 不可回复（如 `local-script`）则明确失败，不猜测收件人；投递返回 `transport_status=accepted` 时自动结清原入站协调记录，减少未关闭行堆积。
+   - 若原 `sender` 不可回复（如 `local-script` 或 Antigravity 子代理，后者处理见 [local-coordination.md](local-coordination.md#收件回信和关闭)）则明确失败，不猜测收件人；投递返回 `transport_status=accepted` 时自动结清原入站协调记录，减少未关闭行堆积。
 
 3. **OS 级零轮询等待（`peer.py wait` 与 `--wait-reply`）**：
    - 独立命令：`python3 "$PEER_SKILL_ROOT/scripts/peer.py" wait (--message-id <id> | --inbox) [target] [--timeout 60] [--json]`（`--message-id` 支持完整 ID 或唯一 `>=8` 位 hex 前缀）。

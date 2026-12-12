@@ -40,6 +40,46 @@ skip-proxy = 192.168.0.0/16, 10.0.0.0/8, 172.16.0.0/12, 100.64.0.0/10, localhost
 
 With `skip-proxy`, the system bypasses the proxy entirely for these IPs. The browser connects through the normal OS network stack where Tailscale's routing works correctly.
 
+#### Check a macOS proxy exception without changing settings
+
+Use this when a parent wildcard might already cover a host and its subdomains. Replace the example arguments with the candidate suffix, followed by the real child hostnames to check. You can include a known proxied hostname as a control. The comparison evaluates HTTPS URLs against current system settings and a copy with the candidate's exact and wildcard entries removed when present or added when absent. It uses Apple's [system proxy settings](https://developer.apple.com/documentation/cfnetwork/cfnetworkcopysystemproxysettings%28%29) and [URL proxy selection API](https://developer.apple.com/documentation/cfnetwork/cfnetworkcopyproxiesforurl%28_%3A_%3A%29).
+
+```bash
+/usr/bin/swift - service.example.com files.service.example.com <<'SWIFT'
+import CFNetwork
+import Foundation
+
+let hosts = Array(CommandLine.arguments.dropFirst())
+let key = kCFNetworkProxiesExceptionsList as String
+guard let suffix = hosts.first?.lowercased(),
+      let current = CFNetworkCopySystemProxySettings()?.takeRetainedValue() as? [String: Any] else {
+    fputs("Provide a suffix and make sure the system proxy settings are readable.\n", stderr)
+    exit(2)
+}
+let exceptions = current[key] as? [String] ?? []
+let candidate = [suffix, "*." + suffix]
+let kept = exceptions.filter { !candidate.contains($0.lowercased()) }
+let hasException = kept.count < exceptions.count
+
+func proxyTypes(for url: URL, settings: [String: Any]) -> String {
+    let choices = CFNetworkCopyProxiesForURL(url as CFURL, settings as CFDictionary)
+        .takeRetainedValue() as? [[String: Any]] ?? []
+    let types = choices.compactMap { $0[kCFProxyTypeKey as String] as? String }
+    return types.isEmpty ? "unknown" : types.joined(separator: ", ")
+}
+
+var alternate = current
+alternate[key] = hasException ? kept : exceptions + candidate
+let column = hasException ? "without" : "with"
+for host in hosts {
+    guard let url = URL(string: "https://\(host)/") else { continue }
+    print("\(host)  current=\(proxyTypes(for: url, settings: current))  \(column)=\(proxyTypes(for: url, settings: alternate))")
+}
+SWIFT
+```
+
+`kCFProxyTypeNone` means CFNetwork chose to bypass the system proxy for that URL. If both columns show it, use a known proxied URL with the same settings to establish that the system proxy is active before treating the candidate as redundant. A shift between a proxy and `kCFProxyTypeNone` shows that the exception changes CFNetwork's choice. An auto-configuration result leaves the final proxy choice pending. This probe sends no HTTP request. Verify the actual application connection separately for clients with their own proxy settings, TUN forwarding, and transfer throughput.
+
 #### 3. `tun-excluded-routes` — Do NOT add `100.64.0.0/10`
 
 **Never** add `100.64.0.0/10` to `tun-excluded-routes`. This breaks Tailscale completely:
@@ -99,7 +139,7 @@ The live config on macOS is a SQLite FTS3 table, not the `.conf` text (the text 
   table config(section, name, value, option, ext, remarks, created)
 ```
 
-Rules match in **ascending rowid order**. A rule appended after a matching `FINAL` cannot take effect; `FINAL` need not be the highest rowid. Inspect the complete ordered rule list before choosing an insertion point, including earlier proxy matches and existing rows after `FINAL`. Preserve every existing rule's content and relative order; do not activate previously unreachable rows by deleting and reinserting only a guessed tail. The compiled product the tunnel consumes lives at `~/Library/Group Containers/group.com.liguangming.Shadowrocket/rule.db` (NSKeyedArchiver bplists per config section) — parse it to confirm what the app actually accepted.
+Read the saved rule list in ascending `rowid` order and keep new rules ahead of the relevant `FINAL`. `FINAL` need not be the highest `rowid`. Check earlier proxy rules and preserve the content and relative order of all existing rules, including the tail after `FINAL`. On macOS Catalyst, a fresh request has matched a more specific suffix even with a broader suffix earlier in the saved list. Use the native proxy log from the same request to establish which rule the tunnel actually chose. Inspect compiled settings in `~/Library/Group Containers/group.com.liguangming.Shadowrocket/rule.db` (NSKeyedArchiver bplists per config section). The domain decision table is a separate compiled product described below.
 
 Contract for safe writes:
 
@@ -116,6 +156,8 @@ Contract for safe writes:
 - The excluded routes come from `rule.db` → table `rule` → row `key='general'` → NSKeyedArchiver bplist → `tun-excluded-routes` string array. The selected policy's `ipcidr` rows mirrored that set in this experiment, but editing them alone injected **nothing** — the bplist array was the load-bearing copy.
 - **On this Catalyst build every GUI compile trigger failed**: double-clicking or keyboard-selecting **Compile Config** (click selects the row; Enter/Space bounce back to Home with no recompile), **Edit Plain Text**'s `api/save` (the editor is an embedded WKWebView CodeMirror page on `*:8080`; its web Save button *is* `POST /api/save`, which writes only the web session buffer — `default.db` mtime unchanged, no recompile), and subscription refresh (`shadowrocket://update-subs`) all left `default.db.rule`'s mtime untouched.
 - **Successful experiment on that build: patch `rule.db`'s `general` bplist, then quit+relaunch the app.** New segment strings were appended to the archiver's `$objects` tail, preserving existing UIDs; the array's `NS.objects` list was replaced and serialized with `plistlib.dumps(..., FMT_BINARY)`. Relaunch + reconnect installed the excluded routes; the app did **not** overwrite the patched `rule.db` on launch. This is dated evidence, not a universal compile/recovery recipe. Keep destination lists and configuration-replay scripts in the user's local configuration; this skill does not bundle them.
+- **`general` bplist types & NSKeyedArchiver UID-aliasing trap (verified on macOS Catalyst `2.2.93`)**: Shadowrocket's `generalKeySet` compiles these keys as `NSMutableArray<NSString>` (`dns-server`, `fallback-dns-server`, `direct-dns-server`, `proxy-dns-server`, `tun-excluded-routes`, `bypass-tun`, `tun-included-routes`, `skip-proxy`, `always-real-ip`, `hijack-dns`, `low-power-system-domains`), while boolean flags such as `dns-direct-system` and `dns-fallback` are stored as scalar `NSString` (`"true"`/`"false"`). `NSKeyedArchiver` aliases identical scalar strings and empty arrays to a single `$objects` UID (for example, multiple unrelated boolean flags sharing one `"true"` UID, or arrays sharing an empty array UID). Direct `rule.db` patches must rebind the dictionary slot's value UID (and clone any array whose UID has refcount > 1) rather than mutating `$objects[uid]` in place; validate generated blobs with Apple's `NSKeyedUnarchiver` before deploying.
+- **Re-verifying across app upgrades (dual Mach-O + backup readback)**: do not assume `2.2.93` key types, defaults, or archiver layout carry forward unchanged. Inspect **both** Mach-O binaries separately — the main app binary (compiler/writer side, e.g., `generalKeySet`) and `PlugIns/MacPacketTunnel.appex` (runtime consumer side, e.g., `parseGeneral` and `isDNSDirectSystem`) — using `strings` only to locate anchors, then `otool -oV` / `nm` / `objdump` to verify default branches and value types (`strings` alone proves key presence, never defaults or serialization shape). Cross-check findings against a read-only backup of live `rule.db`'s `general` bplist (`plistlib` + `NSKeyedUnarchiver`) before updating direct-write tooling on a newer build.
 - For a current change, compare the full intended, compiled and installed route sets and test the actual target connection. An aggregate route count cannot establish adoption.
 
 ### Local modules (.sgmodule) — the durable injection point
@@ -124,7 +166,7 @@ Local module files live at `~/Library/Containers/com.liguangming.Shadowrocket/Da
 
 ### Per-app traffic splitting on macOS — what can and cannot escape the TUN
 
-Goal shape: "app X's traffic should not touch the metered proxy (and ideally not even the TUN/status-bar counters)". Three mechanisms stack, and they operate at different layers:
+Goal shape: "app X's traffic should not touch the metered proxy (and ideally not even the TUN/status-bar counters)". These mechanisms stack at different layers:
 
 | Mechanism | Layer | Effect | Limit |
 |---|---|---|---|
@@ -152,6 +194,15 @@ plutil -p ~/Library/Group\ Containers/group.com.liguangming.Shadowrocket/Network
 # What the tunnel is forwarding where (DIRECT forwarding shows as real-IP sockets owned by the tunnel):
 lsof -nP -iTCP -a -p $(pgrep -f MacPacketTunnel) | grep ESTABLISHED
 ```
+
+**Post-fix stale TUN sockets on already-running apps**: Adding `tun-excluded-routes`
+or `DIRECT` rules changes routing only for *new* sockets (`route -n get` immediately
+shows the physical interface), while long-lived apps (such as video-conferencing or
+persistent UDP/TCP clients) retain pre-existing sockets bound to the TUN local
+address (`198.18.0.1` — both real public-IP UDP/TCP flows and Fake-IP `198.18.x.x`
+sockets). Audit **both TCP and UDP** via `lsof -nP -i -a -p <pid>`, separate real-IP
+from Fake-IP sockets, restart the client in an idle window, and re-audit; a Fake-IP
+socket that reappears *after* restart identifies an uncovered domain rule.
 
 ### Example tun-excluded-routes (correct)
 
@@ -185,6 +236,85 @@ IP-CIDR,100.64.0.0/10,DIRECT
 - `skip-proxy` — YES, include `100.64.0.0/10` (browser bypass)
 - `tun-excluded-routes` — NO, never include `100.64.0.0/10` (would hijack routing)
 - `[Rule]` — YES, include `IP-CIDR,100.64.0.0/10,DIRECT` (TUN passthrough)
+
+### Shadowrocket DIRECT Plane vs. Upstream UDP/53 DNS Failure
+
+When Shadowrocket uses system DNS (inheriting DHCP router DNS such as `192.168.0.1`) and the venue router or ISP drops UDP/53, the failure mimics Step 2J TUN DIRECT split-brain almost identically:
+
+- **Before tunnel restart**: cached DIRECT domains still answer while newly queried DIRECT domains (such as a custom API gateway) fail with `SSL_ERROR_SYSCALL`, `ECONNRESET`, or proxy-port `HTTP 503`.
+- **After tunnel restart**: restarting `MacPacketTunnel` clears its DNS cache and immediately breaks **every** DIRECT domain on a brand-new tunnel PID, while `--resolve <host>:443:<real-ip>` via TUN still returns `200` and proxied overseas domains continue working (resolved at the remote exit node).
+
+**Why `dig @<ns>` and `dig -b <lan-ip>` can mislead in BOTH directions under TUN**: default `dig` routes UDP/53 into `utun*`, and `dig -b <lan-ip>` only binds the source IP without setting macOS `IP_BOUND_IF`, so off-subnet packets still enter the TUN. That breaks diagnostics in both directions: a domestic resolver can **falsely time out** when pushed into a broken TUN even though physical `en0` UDP/53 works, while an overseas resolver such as `1.1.1.1` can **falsely succeed** (at high RTT, ~1 s) over the overseas proxy tunnel even when `en0` drops 100% of UDP/53 to that IP. In addition, a venue/ISP can drop UDP/53 selectively (for example, router DNS + `223.5.5.5` + `114.114.114.114` time out while `119.29.29.29` UDP/53 and DoH to `223.5.5.5` still answer) and physical-interface TCP/53 can diverge from UDP/53, so TCP/53 success does not establish UDP/53 health.
+
+> **Diagnostic hygiene during DNS outages**: avoid bare `arp -a`, which attempts reverse PTR DNS lookups for every neighbor and can stall for ~20 minutes when UDP/53 is dead; always pass `-n` (`arp -an`).
+
+**Interface-bound physical DNS bisection (macOS)**:
+
+```bash
+python3 - <<'PY'
+import socket, struct, time
+
+if_idx = socket.if_nametoindex("en0")  # replace with active physical interface
+IP_BOUND_IF = 25  # macOS IP_BOUND_IF
+query = (
+    b"\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00"
+    b"\x07example\x03com\x00\x00\x01\x00\x01"
+)
+
+for ns in ["192.168.0.1", "223.5.5.5", "119.29.29.29", "114.114.114.114", "1.1.1.1"]:
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.setsockopt(socket.IPPROTO_IP, IP_BOUND_IF, struct.pack("I", if_idx))
+    s.settimeout(2.0)
+    t0 = time.time()
+    try:
+        s.sendto(query, (ns, 53))
+        data, _ = s.recvfrom(512)
+        print(f"en0 UDP/53 -> {ns:15s}: OK ({(time.time()-t0)*1000:.1f}ms)")
+    except Exception as e:
+        print(f"en0 UDP/53 -> {ns:15s}: FAIL {e}")
+    finally:
+        s.close()
+PY
+
+# Cross-check DoH over the physical interface when UDP/53 is selectively dropped:
+curl -sS --noproxy '*' --interface en0 --max-time 4 \
+  "https://223.5.5.5/resolve?name=example.com&type=A"
+```
+
+**Targeted recovery**:
+
+1. Record the original DNS (`networksetup -getdnsservers Wi-Fi`) and confirm no sibling session or watchdog is actively mutating Shadowrocket or Wi-Fi DNS (`ps`, `nesessionmanager` logs).
+2. Set the physical network service DNS to two independent operators verified live on that interface (do not blindly include a resolver whose UDP/53 just timed out on that wire):
+
+```bash
+networksetup -setdnsservers Wi-Fi <verified-dns-1> <verified-dns-2>
+```
+
+3. Run **one** bounded Shadowrocket reconnect under [network_change_recovery.md](network_change_recovery.md) so `MacPacketTunnel` reloads system DNS (`MacPacketTunnel` pins its upstream UDP/53 sockets at tunnel startup; changing Wi-Fi DNS via `networksetup -setdnsservers` alone does not move an already-running tunnel off a dead resolver until reload).
+4. Verify DIRECT domains, proxied overseas endpoints, `dscacheutil -q host -a name <target-host>`, and the actual failing consumer runtime (for example Node `fetch` against the affected API endpoint, not only `curl` to `/`).
+5. After leaving a broken venue network, restore automatic DHCP DNS if desired: `networksetup -setdnsservers Wi-Fi Empty`.
+
+**Layer-0 hardening — Shadowrocket native bare-IP DoH (eliminates UDP/53 dependency, including 100%-UDP/53-blocked venues)**:
+
+When a hotel, airport, or corporate network blocks **all** outbound UDP/53 (so even switching system DNS to public resolvers cannot recover), configure RFC 8484 bare-IP DoH directly in Shadowrocket `[General]` (compiled into `rule.db` `general` bplist):
+
+```ini
+[General]
+# Bare-IP DoH requires zero bootstrap DNS and preserves in-region GeoDNS when using domestic resolvers
+dns-server = https://223.5.5.5/dns-query, https://1.12.12.12/dns-query
+# Automatic fallback if DoH is blocked (e.g., before captive-portal login); dns-fallback defaults to true when omitted
+fallback-dns-server = 119.29.29.29, 223.5.5.5, system
+# REQUIRED: default is true, which forces ALL DIRECT-ruled domains onto system UDP/53 and silently bypasses dns-server DoH!
+dns-direct-system = false
+```
+
+- **Why `dns-direct-system = false` is load-bearing**: `MacPacketTunnel` checks `isDNSDirectSystem` on every `DIRECT` domain lookup; when `true`, it hardcodes `"system"` and ignores `dns-server`, leaving every DIRECT domain broken during a UDP/53 outage even though DoH is configured. On macOS, split-DNS overlays such as Tailscale (`*.ts.net` → `100.100.100.100`) and mDNS (`*.local`) are handled by dedicated `scutil --dns` scoped resolvers outside Shadowrocket and remain unaffected.
+- **Runtime proof (do not stop at config write)**: after reloading the tunnel, confirm `lsof -nP -a -p $(pgrep -x MacPacketTunnel) -iTCP -iUDP` shows active `:443` DoH sockets (HTTP/2 TCP or HTTP/3 UDP to the configured DoH IPs). **Do not treat non-empty `:53` UDP sockets in `MacPacketTunnel` as proof of DoH regression**: any local process (including `dig @<ip>` or a health daemon's unbound real-IP probe) that sends UDP/53 through the TUN causes `MacPacketTunnel` to open persistent outbound UDP NAT sockets `-> <ip>:53` even while its own DNS resolver is 100% on DoH. For definitive proof, briefly pause any DNS watchdog, point Wi-Fi DNS at an RFC 5737 blackhole (`networksetup -setdnsservers Wi-Fi 192.0.2.53`), flush cache, verify an uncached DIRECT domain and a PROXY target still succeed, then immediately restore Wi-Fi DNS.
+
+**Watchdog resilience & captive-portal safety**:
+- Health daemons that hardcode a single UDP/53 real-IP resolver (such as only `223.5.5.5`) or a single bare-IP physical probe emit false `NO_REALIP` or false network-outage stand-downs during selective UDP/53 drops. Use multiple independent resolvers for real-IP lookup and at least two bare-IP targets for physical-path probing. Likewise, synthetic `doctor` commands must mirror the daemon's partial-vs-all DIRECT-plane contract: a single-target HTTPS timeout while sibling domestic targets return 2xx/3xx is partial degradation, not `TUN_DIRECT_SPLIT_BRAIN` or `TUN_FULL_STALL`.
+- **Strict TLS on bare-IP DoH probes**: never pass `-k` / `--insecure` when probing `https://<doh-ip>/dns-query` or `/resolve`; captive portals intercept TCP/443 with self-signed certificates and `-k` turns a captive portal into a false `HTTP 200`. Probe `http://captive.apple.com/hotspot-detect.html` over the physical interface (`--interface <if>`) first; any non-`Success` body or redirect means a captive portal is active — restore DHCP DNS (`Empty`) and defer DNS overrides until login completes.
+- **Auto-restore static DNS overrides on network change**: a manual `networksetup -setdnsservers` override persists across Wi-Fi switches and sleep/wake and can break captive portals or corporate split-DNS on the next network. Track the active network fingerprint (`interface|gateway|subnet`) and automatically restore original DHCP (`Empty`) when the network changes.
 
 ## Clash / ClashX Pro
 
@@ -235,6 +365,21 @@ tun:
 ```
 
 Test with `route -n get 100.x.x.x` after applying to confirm no `en0` hijack.
+
+### Mihomo Root TUN on macOS: LAN-Router DNS Bypass, GeoDNS Steering & `pf` Coexistence with Tailscale
+
+When running root `mihomo` in macOS TUN mode (`auto-route: true`, `strict-route: true`) alongside Tailscale or selective `DIRECT` allowlists, watch for these recurring root causes:
+
+1. **LAN-router DHCP DNS bypasses macOS TUN `dns-hijack`**:
+   - Even with `tun.dns-hijack: [any:53, tcp://any:53]`, macOS TUN cannot intercept DNS packets addressed to a local LAN router IP (e.g. `192.168.0.1` via DHCP), because LAN subnets are routed directly on `en0`.
+   - **Fix**: Bind `mihomo` DNS to `127.0.0.1:53` and explicitly lock the active macOS network service DNS to `127.0.0.1` (`sudo networksetup -setdnsservers <service> 127.0.0.1`), then confirm `scutil --dns` lists only `127.0.0.1`.
+2. **Authoritative GeoDNS steering breaks `DIRECT` latency under `#PROXY` DoH**:
+   - Adding `DOMAIN-SUFFIX,<domestic-service>,DIRECT` while all DNS resolves via an overseas `#PROXY` DoH server (`https://1.1.1.1/dns-query#PROXY`) causes GeoDNS-aware providers to hand back overseas CDN POPs (high RTT) instead of nearby local POPs.
+   - **Fix**: Add a narrow `dns.nameserver-policy` keyed *only* to those specific GeoDNS-sensitive domains using an IPv4-literal local DoH endpoint (`#DIRECT`), leaving `dns.nameserver` on `#PROXY` DoH for all other domains.
+3. **macOS `pf` kill-switch + selective `DIRECT` + Tailscale Network Extension (`SO_BOUND_IF`)**:
+   - Tailscale's standalone macOS system extension (`io.tailscale.ipn.macsys.network-extension`) binds sockets directly to the physical NIC via `SO_BOUND_IF` as `root`. Add `+.tailscale.com`, `+.tailscale.io`, and `+.ts.net` to `dns.fake-ip-filter` so it never receives `198.18.0.0/15` fake IPs.
+   - When combining a fail-closed `pf` egress kill-switch with selective `DIRECT` rules inside `mihomo`, run `mihomo` under a **dedicated non-`wheel`/non-`staff` macOS system group** (e.g. `sudo dseditgroup -o create -i 389 _mihomo`, `GroupName=_mihomo` in its LaunchDaemon) and allow `pass out quick on <iface> inet proto { tcp, udp } from any to any group _mihomo keep state`, plus narrow `user root` rules to Tailscale's controlplane block (`192.200.0.0/24`) + DERP map ports `{443, 3478}` and WireGuard UDP `41641`. If `mihomo` stops, zero processes hold that GID, keeping even `root:wheel` and login users fail-closed.
+   - When auditing live sockets on macOS, pass `+c 0` to `lsof` and cross-reference PIDs against `ps -axo pid=,uid=,stat=,gid=,comm=` because default `lsof` truncates `COMMAND` to 9 characters (`io.tailsc`, `IPNExtens`) and skips zombie (`Z`) children.
 
 ## Surge
 

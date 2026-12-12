@@ -99,6 +99,8 @@ Determine which scenario applies:
 - **Tailscale ping works, SSH/TCP times out** → Check route ownership (Step 2B); if the peer is online only via DERP and ordinary TCP 22 still times out, use Step 2B-1. A matching symptom alone does not prove a route conflict.
 - **Tailscale IPv4 SSH times out, or an alternate peer address triggers host-key verification** → Read [same-peer IPv4/IPv6 SSH recovery](references/tailscale_address_family_ssh.md) before declaring the host offline or changing trust/network state.
 - **Remote dev server auth redirects to `localhost` → browser can't follow** → SSH tunnel needed (Step 2D)
+- **A `launchd` `KeepAlive` SSH local-forward agent exits 0 immediately and respawns in a tight throttle loop while manual SSH works** → `ControlMaster` handoff conflict (Step 2D-1)
+- **Multiple `tailscale ssh` / `ssh` commands (even `echo ALIVE`) stall together for 4–5 min during Tailscale path flapping while `-o ControlMaster=no` succeeds immediately** → Shared `ControlMaster` head-of-line freeze & graceful `ssh -O stop` rotation ([references/controlmaster_path_flap_freeze.md](references/controlmaster_path_flap_freeze.md))
 - **`make status` / scripts curl to localhost fail with proxy** → localhost proxy interception (Step 2E)
 - **`git push/pull` fails with `FATAL: failed to begin relaying via HTTP`** → SSH double tunnel (Step 2F)
 - **`docker build` `RUN apk/apt` fails with `Connection refused` instantly** → OrbStack transparent proxy + TUN conflict (Step 2G-1, fix: `--network host`)
@@ -106,12 +108,14 @@ Determine which scenario applies:
 - **Container healthcheck `(unhealthy)` but app runs fine** → Lowercase proxy env var leak (Step 2G-4, fix: clear `http_proxy`+`HTTP_PROXY`)
 - **`docker build` can't fetch base images** → VM/container proxy propagation (Step 2G)
 - **`docker pull` works but `docker build` still dies fetching base-image tokens (TLS/i-o timeout) on a WSL2 + Docker Desktop host, or every runbook proxy port on a Windows+v2rayN host silently died after a v2rayN upgrade** → buildkit direct-dials past the DD proxy override / v2rayN ≥7.17 LAN-port split (references/windows_host_tun_wsl_cascade.md §2026-08-23)
+- **Every Windows proxy port times out at TLS ClientHello while direct WSL IPv4 and Tailscale SSH still work, OR container `HTTPS_PROXY` works while container `--noproxy "*"` / Node direct HTTPS hangs on Docker Desktop** → Windows IPv4 `Duplicate`/APIPA fallback (Event 4199) or stale/multi-IP `host.docker.internal` in Windows `hosts` under `VpnKitTransparentProxy` ([Windows IPv4 Duplicate/APIPA & hosts drift](references/windows_host_tun_wsl_cascade.md#windows-ipv4-duplicateapipa-fallback-and-docker-desktop-transparent-proxy-hosts-drift))
+- **Containers reach public IPs (`1.1.1.1`) while host `curl` reaches LAN/WSL targets (`192.168.0.x`, `172.28.x`), yet containers time out on those LAN/WSL targets and get `Connection refused` from the gateway IP (e.g. `192.168.0.1:80`)** → Docker bridge IPAM subnet collision hijacking LAN/WSL routes inside the Docker VM (Step 2G-5)
 - **`git clone` fails with `Connection closed by 198.18.x.x`** → two different mechanisms produce this; Step 2H separates them
 - **`gh api` / GitHub Actions reads fail with EOF or reset, or a proxy-generated 403 while ordinary HTTPS works** → first consult `~/.claude/references/site-access-matrix.md`; `gh` does not inherit the system proxy, so use its recorded explicit proxy and bounded retry. Treat remote Actions `pending/queued` as remote queue state, not proof of a local tunnel failure. A GitHub-origin `403`/`429` is separate: inspect rate-limit headers, error text, authentication and permissions before retrying or changing network path.
 - **Every domestic/DIRECT-rule site fails at once (TLS `unexpected EOF` mid-handshake, proxy-port CONNECT returns 503, Node CLIs report `UNKNOWN_CERTIFICATE_VERIFICATION_ERROR`) while proxied overseas sites keep working** → TUN DIRECT split-brain (Step 2J)
 - **One hostname fails after a DNS/delegation move while other sites work** → read [single-host DNS migration](references/single-host-dns-migration.md) before diagnosing a broken forwarding plane or restarting a shared tunnel.
 - **Everything on macOS fails at once — domestic AND overseas, and even Step 2J's real-IP probe fails** → do not declare an outage yet; run the physical-interface discriminator in "TUN full-stall vs genuine outage" (above Step 2A)
-- **Shadowrocket 一打开就高速开关，或 `neagent`/PlugInKit 反复报 `Failed to start extension` / `could not acquire startup assertion`** → 先按 [Network Extension state and stale-listener recovery](references/network_change_recovery.md#network-extension-state-and-stale-listener-recovery) 对齐实际 actor、扩展生命周期与精确 listener；不要先重启所有 watchdog 或相邻 daemon
+- **Shadowrocket 一打开就高速开关；`neagent`/PlugInKit 反复报 `Failed to start extension` / `could not acquire startup assertion`；或 VPN Connected、TUN 请求成功但原消费地址（如 `127.0.0.1:<port>`）没有精确 listener / 实际请求仍失败** → 先按 [Network Extension state and stale-listener recovery](references/network_change_recovery.md#network-extension-state-and-stale-listener-recovery) 对齐实际 actor、动态 per-PID launchd owner、扩展生命周期、FD 证据与精确 listener；不要先重启所有 watchdog 或相邻 daemon，也不要用替代地址或 TUN 成功替代原消费路径验收
 - **SSH connects but `operation not permitted`** → Tailscale SSH config issue (Step 4)
 - **SSH connects but `be-child ssh` exits code 1** → WSL snap sandbox issue (Step 5)
 - **TCP port 22 reachable (`nc -z` succeeds) but SSH fails with `kex_exchange_identification: Connection closed`** → Tailscale SSH proxy intercept on WSL (Step 5A)
@@ -126,10 +130,18 @@ Determine which scenario applies:
 
 ### GitHub API and Actions under TUN
 
+Start the [GitHub consumer-route runbook](references/github-consumer-route.md) when `gh` or Git reports a transport error during publication or verification. Its read-only probe identifies the affected consumer and checks the exact repository or ref before any write retry.
+
 - The site-access matrix is the authority for `api.github.com`; do not infer the route from a fake IP or from one successful browser request. When it specifies an explicit proxy, set it on the `gh` process itself and keep retries bounded.
 - A local EOF does not establish that a GitHub Actions run stopped. Query the exact run through the working API path, or from a clean observer, and separate `queued`, `in_progress`, `completed/failure` from transport failure.
 - A GitHub-origin `403` or `429` is not a transport symptom. Read `x-ratelimit-*`, `retry-after`, the error message and the authenticated identity first; back off or correct auth/permissions instead of reflexively switching tunnel route.
 - An unauthenticated request to a private repository API can return `404`; that is an identity/coverage result, not evidence that the run or repository object is absent.
+
+For a self-hosted Actions checkout stall, bind the exact run, failed step and
+assigned runner. Check management SSH, the job container's default proxy, and
+the authenticated repository fetch independently. A short API request or public
+ref read checks only that traffic. Use the runner owner's idle and queue checks
+before changing the guest, then retest the original failed step.
 
 **Key distinctions**:
 - SSH does NOT use `http_proxy`/`NO_PROXY` env vars. If SSH works but HTTP doesn't → Layer 2.
@@ -139,6 +151,7 @@ Determine which scenario applies:
 - If host `curl https://...` works but `docker pull` times out → Layer 5 (VM proxy propagation).
 - If `docker pull` works but `docker build` `RUN apk add` fails instantly with `Connection refused` → OrbStack transparent proxy broken by TUN (Step 2G-1).
 - If container healthcheck shows `(unhealthy)` but app works → lowercase `http_proxy` leaked into container (Step 2G-4).
+- If containers reach public IPs while host reaches LAN/WSL targets, yet containers get `Connection refused` on the LAN gateway IP (e.g. `192.168.0.1:80`) and time out on other LAN/WSL hosts → a Docker bridge subnet overlaps the LAN or WSL2 vSwitch (Step 2G-5); restarting Docker Desktop preserves the colliding bridge and does not fix it.
 - If DNS resolves to `198.18.x.x` virtual IPs → a TUN is active, which is **not** by itself a diagnosis: under TUN every hostname resolves this way, on success as well as failure. Go to Step 2H to find out which mechanism you have.
 - If fake-IP connections fail but a fresh-IP `curl --resolve` succeeds, hostname-dependent resolution/forwarding is a suspect, not a proven cause. Use Step 2J for the multi-domain DIRECT failure pattern; for one recently moved domain, use [single-host DNS migration](references/single-host-dns-migration.md).
 - If `nc -z` succeeds on port 22 but SSH gets no banner (`kex_exchange_identification`) → Tailscale SSH proxy intercept (Step 5A). Confirm with `tcpdump -i any port 22` on the remote — 0 packets means Tailscale intercepts above the kernel.
@@ -371,6 +384,27 @@ window; they do not prove host health. Verify the original authenticated command
 example, `hostname; id -un`) and then the original workload. `tailscale nc` carries a TCP
 stream only; it does not establish UDP or arbitrary application connectivity.
 
+If the management path still fails — including roaming behind a high-latency TUN/DERP
+(`tailscale netcheck` nearest DERP >800ms) where `tailscale ping` to some peers still
+works yet IPv4 SSH, IPv6 SSH, and `Tailscale nc` all time out at TCP/banner exchange —
+try an existing authorized public-IP jump host that is also a member of the same tailnet,
+using a per-command SSH route with strict host-key checks on both hops:
+
+```bash
+ssh -J <jump-user>@<public-jump-host> \
+  -o BatchMode=yes -o StrictHostKeyChecking=yes \
+  -o ControlMaster=no -o ControlPath=none -o ConnectTimeout=25 \
+  <target-user>@<target-tailnet-ip> 'hostname; id -un; uname -a'
+```
+
+This bypasses the local client's degraded Tailscale egress and uses the jump host's own
+DERP leg. Keep `-o ControlMaster=no` on the tailnet leg (avoiding head-of-line mux stalls
+during DERP flapping) while reusing any existing `ControlMaster` configured for the
+public jump host, and avoid launching concurrent parallel `ssh -J` connections over the
+same DERP leg (which can trigger transient banner-exchange timeouts). Confirm the
+original target's identity and read-only command. Verify the guest's proxy
+separately if the workload also failed.
+
 ### Step 2C: Fix System Proxy Bypass (Browser 503)
 
 **Symptom**: Browser shows HTTP 503 for `http://<tailscale-ip>:<port>`, but both `curl --noproxy '*'` and `curl` (with proxy env var) return 200. SSH also works.
@@ -476,6 +510,25 @@ Now access `http://localhost:3010` in the browser. Auth redirects to `localhost:
 **Install autossh**: `brew install autossh` (macOS) or `apt install autossh` (Linux)
 
 **Kill background tunnel**: `pkill -f 'autossh.*<tailscale-ip>'`
+
+### Step 2D-1: launchd KeepAlive SSH Tunnel Loops Because of ControlMaster
+
+**Symptom**: A `launchd` `KeepAlive` agent running `ssh -N -L 127.0.0.1:<local_port>:127.0.0.1:<remote_port> <host>` exits immediately (often with exit code `0`) and respawns in a tight loop, even though interactive `ssh <host>` works and the target service is healthy.
+
+**Root cause**: `~/.ssh/config` enables `ControlMaster auto` (and/or `ControlPersist`). When a shared master connection is already alive for `<host>`, the foreground `ssh` command delegates or collides with the existing master socket and exits instead of staying resident. `launchd` interprets every immediate exit as a crashed daemon and restarts it continuously.
+
+**Fix** — isolate dedicated supervised tunnels from SSH multiplexing so `launchd` supervises the actual tunnel process lifetime:
+
+```bash
+exec /usr/bin/ssh -n -N -T \
+    -L "127.0.0.1:<local_port>:127.0.0.1:<remote_port>" \
+    -o BatchMode=yes -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes \
+    -o ConnectTimeout=8 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
+    -o ControlPath=none -o ControlMaster=no -o ControlPersist=no \
+    "<host>"
+```
+
+If an existing shared `ControlMaster` already owns the `127.0.0.1:<local_port>` listener (so a new `-L` would fail with `Address already in use`), wrap the agent in a small foreground supervisor script: probe `ssh -o BatchMode=yes -o ConnectTimeout=8 -O check "<host>"` to read the master PID, confirm via `lsof -nP -a -p "<pid>" -iTCP@127.0.0.1:<local_port> -sTCP:LISTEN` that that exact master owns the listener, stay resident in a foreground loop while that holds, and `exec` the isolated `-o ControlMaster=no -o ControlPath=none -o ControlPersist=no` command once the master exits.
 
 ### Step 2E: Fix localhost Proxy Interception in Scripts
 
@@ -738,6 +791,45 @@ docker inspect --format '{{json .Config.Env}}' "$CONTAINER" | python3 -c 'import
 Pull/build tests above apply only when those operations are failing; they do not
 verify an internal RPC route and are not prerequisites for its repair.
 
+#### 2G-5: Docker bridge IPAM subnet collision hijacks LAN or WSL2 routes
+
+**Symptom**: Host (or WSL) `curl` reaches LAN or WSL2 targets (`HTTP 200`), and containers reach public IPs (`1.1.1.1`), yet containers — including `docker run --network host` on Docker Desktop — time out reaching those LAN/WSL targets and get `Connection refused` from the LAN gateway IP (e.g. `192.168.0.1:80`).
+
+**Why this looks like a proxy bug (and why restarting Docker Desktop wastes an outage)**: Because public egress works while RFC 1918 targets fail, it mimics a wedged VpnKit transparent proxy. Do **not** restart Docker Desktop before checking the Docker VM route table: a restart brings the same colliding bridge networks right back up while interrupting every running container.
+
+**Root cause**: Accumulated or orphaned bridge networks exhaust Docker's default `172.17–31.0.0/16` IPAM pools and spill into `192.168.0.0/20` (assigning `192.168.0.1` to an empty local bridge — which immediately answers TCP 80 with `Connection refused` while blackholing every other `192.168.0.x` host) or directly overlap the host's WSL2 Hyper-V vSwitch subnet (e.g. `172.28.0.0/16`).
+
+**Diagnose (read-only)**:
+
+```bash
+# Inspect routes inside the Docker VM network namespace
+docker run --rm --network host --entrypoint sh alpine -c "ip route"
+# Look for a local bridge (br-*) claiming your LAN subnet (e.g. 192.168.0.0/20)
+# or WSL2 vSwitch subnet (e.g. 172.28.0.0/16).
+
+docker network ls
+docker network inspect <bridge-id> \
+  --format 'Name={{.Name}} Subnet={{json .IPAM.Config}} Containers={{len .Containers}}'
+```
+
+**Zero-downtime fix**:
+
+1. **Empty orphan colliding bridge (`Containers=0`)**: re-verify `len .Containers == 0` and run `docker network rm <network>`. LAN routing from all running containers recovers immediately with zero restarts.
+2. **Active colliding bridge on an idle single container**: confirm the container's workload is idle, attach a temporary non-overlapping bridge (`docker network create --subnet 10.239.253.0/24 ...`), disconnect and remove the colliding bridge, recreate the original named network with an explicit non-overlapping `--subnet` (e.g. `10.239.254.0/24`) and its original labels, reconnect the container with its original aliases, then disconnect and remove the temporary bridge.
+3. **Prevent future collisions**: configure `default-address-pools` in Docker `daemon.json` outside your LAN and WSL2 subnets (effective for newly created networks after the next planned Docker daemon restart):
+
+```json
+{
+  "default-address-pools": [
+    { "base": "10.240.0.0/16", "size": 24 }
+  ]
+}
+```
+
+4. **Single-file bind-mount caveat**: if you also update a single-file bind-mounted scrape or proxy config (e.g. host file mounted to `/etc/vmagent/scrape.json`), back up the original first and write **in-place** to preserve the inode; `mv` / `os.replace` swaps the inode and leaves the running container reading the stale config across hot reloads (`/-/reload`).
+
+**Verify**: Probe the original LAN/WSL endpoints from the affected container's network namespace (`HTTP 200`), then read back the consuming service's own target/health endpoint (e.g. `/api/v1/targets`) to confirm every recovered target reports `up`.
+
 ### Step 2H: SSH/Git Failing Through a TUN (`Connection closed by 198.18.x.x`)
 
 **Symptom**: `git clone/fetch/push` fails with `Connection closed by 198.18.0.x port 443`. `ssh -T git@github.com` may also fail. DNS resolution returns `198.18.x.x` addresses instead of real IPs.
@@ -944,6 +1036,8 @@ curl -sS -o /dev/null -w '%{http_code}\n' --resolve <domain>:443:<real-ip> https
 ```
 
 If step 3 also fails, this is not split-brain — but it is not a proven outage either: step 3 still rides the TUN (UDP/53 is intercepted too). Run the interface-bound physical probe in "TUN full-stall vs genuine outage" (above Step 2A); only a double-000 there earns "real local-network outage".
+
+**Look-alike trap — upstream/router UDP/53 DNS failure (reconnecting makes it worse)**: a TUN client configured with system DNS fails with the exact same Step 2J signature when the Wi-Fi router or ISP drops UDP/53 (partially or selectively — for example, DHCP router DNS and one public resolver time out while another operator's UDP/53 or TCP/DoH still answers). Before a reconnect, already-cached DIRECT domains still succeed while uncached ones fail (`SSL_ERROR_SYSCALL` / `ECONNRESET` / proxy-port `503`), impersonating a single-host or gateway outage; **restarting the packet tunnel wipes its DNS cache and turns that partial failure into a total DIRECT outage** on a brand-new tunnel PID while literal-IP `--resolve` via TUN still returns `200`. Before repeating tunnel reconnects, inspect whether the tunnel just restarted cleanly and bisect physical-interface UDP/53 across the DHCP router and multiple independent public resolvers (using `IP_BOUND_IF`, not plain `dig` or `dig -b`), plus DoH over `--interface <phys-if>` — see [Shadowrocket DIRECT Plane vs. Upstream UDP/53 DNS Failure](references/proxy_conflict_reference.md#shadowrocket-direct-plane-vs-upstream-udp53-dns-failure). When upstream UDP/53 is selectively dropped, set the physical service DNS to verified working resolvers (`networksetup -setdnsservers <service> <dns1> <dns2>`), check for concurrent network/GUI actors before touching the tunnel, then perform one bounded reconnect and verify both planes plus the actual consumer runtime (e.g. Node `fetch` / target API endpoint, not only `curl` to `/`). When a venue blocks **all** outbound UDP/53 (or for Layer-0 hardening), configure Shadowrocket native bare-IP DoH with `dns-direct-system = false` and verify live `:443` DoH sockets plus blackhole-DNS resolution per the same reference section (do not treat `:53` UDP NAT sockets forwarded for local `dig`/app traffic as a DoH regression).
 
 **Fix** — when network maintenance and its interruption are authorized, restart the exact
 tunnel under the [recovery contract](references/network_change_recovery.md), then flush the OS
@@ -1471,3 +1565,4 @@ Before starting remote development, verify:
 - [references/node-liveness-verification.md](references/node-liveness-verification.md) — data-plane url-test as the only liveness verdict; verifying any node's recovery without touching the user's active channel (mihomo delay API, control-group calibration, measured pitfalls)
 - [references/proxy_conflict_reference.md](references/proxy_conflict_reference.md) — Per-tool configuration (Shadowrocket, Clash, Surge), NO_PROXY syntax, SSH ProxyCommand, and conflict architecture
 - [references/windows_host_tun_wsl_cascade.md](references/windows_host_tun_wsl_cascade.md) — Windows host TUN outage cascading into WSL and its Tailscale: event-log timeline forensics, WSL→Windows interop pitfalls, dual-tailscaled disambiguation, prevention
+- [references/controlmaster_path_flap_freeze.md](references/controlmaster_path_flap_freeze.md) — shared OpenSSH `ControlMaster` head-of-line freeze under Tailscale path flapping, resolved-IP `ssh -G` matching, bounded keepalives, and non-disruptive `ssh -O stop` master rotation

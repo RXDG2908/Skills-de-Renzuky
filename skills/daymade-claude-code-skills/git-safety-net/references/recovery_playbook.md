@@ -100,13 +100,21 @@ local object is already gone and the only copies left are whatever you pinned or
 — but it answers a different question; see [../SKILL.md](../SKILL.md) § Troubleshooting.) Nor are a
 successful probe plus a completed preserve deletion authority: worktree-removal authority does not
 authorize branch deletion ([merge_verification.md](merge_verification.md) § Worktree retirement) —
-`-D` still needs the verified backup and explicit authorization.
+`-D` still needs either (a) content/supersession proof (plus a targeted preservation export only when
+[Preservation before retirement](merge_verification.md#preservation-before-retirement) requires
+retaining an exact unlanded object) and explicit authorization, or (b) an audited `DISCARD`
+classification with the exact per-item content summary shown and explicit user approval to discard
+permanently. Never bundle unreviewed branches into a catch-all offline archive in order to run `-D`.
 
 ## The authoritative "is anything at risk" check
 
-Before anything else, answer the only question that matters — *is any committed or uncommitted
-state present only locally?* When every worktree/ref/tag/reflog/stash/dangler enumerated by the full audit
-is inside the declared evidence scope, check every place local work hides:
+For missing LFS media or unexpected LFS cache growth, start with the
+[read-only LFS audit](#a-missing-working-tree-file-may-be-an-unmaterialized-lfs-object)
+before running the general worktree audit.
+
+For a general worktree audit, check whether any committed or uncommitted state exists only
+locally. Run the full audit when its worktrees, refs, tags, reflogs, stashes and dangling
+objects are all inside the declared evidence scope:
 
 ```bash
 scripts/git_loss_audit.sh
@@ -115,6 +123,54 @@ scripts/git_loss_audit.sh
 If any enumerated surface is excluded, the script is out of scope because it has no exclusion flag.
 Use the authorized checkout/ref's own `status`, `HEAD`, `git log HEAD --not --remotes`, and exact
 remote-ref lookup instead, and state that other worktrees/refs/tags/reflogs/stashes/danglers were not audited.
+
+### A missing working-tree file may be an unmaterialized LFS object
+
+For missing LFS media or unexpected cache growth, use stored Git blobs and direct file
+reads before the general worktree audit. A worktree comparison such as `git diff --quiet`
+can invoke the LFS `clean` filter and write an object even if the index is unchanged.
+Skipping smudge skips materialization and still allows `clean`.
+
+Locate the checkout's effective object store and reference stores. If the investigation
+starts with a cache object, inspect it directly and look for its OID in stored pointer
+blobs. For a missing path, fix the commit SHA and check the stored representation:
+
+```bash
+git -C <repo> lfs env
+git -C <repo> cat-file -s '<commit-sha>:<exact path>'
+```
+
+For a small, nonempty candidate blob, use a fresh scratch directory outside the checkout:
+
+```bash
+git -C <repo> cat-file blob '<commit-sha>:<exact path>' > '<scratch>/pointer' &&
+  test -s '<scratch>/pointer' &&
+  git -C <repo> lfs pointer --check --strict --file '<scratch>/pointer'
+```
+
+Require the full command chain to pass. Read a 64-hex OID from `oid sha256:` and a
+decimal byte count from `size` in the same saved pointer. If either field is missing,
+continue ordinary file triage. Git LFS listing filters accept patterns, so a path containing pattern characters
+can select a different file. Enumerate `LocalMediaDir` and every `LocalReferenceDirs`
+entry, then compare each candidate object's byte count and SHA-256 with the pointer.
+The `downloaded` flag from an LFS listing can be false while a reference carrier still
+supplies the object. Record the observed state:
+
+| Observation | Permitted conclusion |
+|---|---|
+| No committed path, empty blob, missing pointer fields, or failed strict check | This probe does not establish an LFS payload; continue ordinary file/content triage |
+| Pointer and matching object in `LocalMediaDir` or any `LocalReferenceDirs` carrier | `unmaterialized_but_locally_recoverable` |
+| No match has been verified and a configured carrier is unreadable or unvalidated | Local state is unknown. Preserve available carriers and resolve the gap |
+| Pointer exists, all configured carriers were checked, and none matches | Local payload is unavailable or corrupt. Preserve remaining carriers and use the authorized recovery route |
+
+`git lfs fsck` can move corrupt cache objects. Keep it, the general audit
+script, fetch, status and worktree comparisons outside this read-only phase. Leave
+materialization, recovery and deletion for the authorized action. A matching local
+object supports local recoverability. For remote persistence, verify the exact OID
+at the configured endpoint or verify the bytes from an authorized fetch into temporary
+storage. The worktree-retirement proof in
+[worktree-retirement-helper.md](worktree-retirement-helper.md#materialized-files-in-the-shared-lfs-store)
+answers a different question and does not replace this general loss triage.
 
 - **The zero-risk verdict requires completed scans and no pending local state.** That means no
   local-only commits, dirty/unavailable worktrees, stashes, reflog-only/dangling commits, or non-commit refs
@@ -141,6 +197,31 @@ questions. To confirm a single commit is safe on a remote:
 git branch -r --contains <sha>       # lists remote branches that contain it (empty = local-only)
 ```
 
+## Retire a hydrated LFS copy to pointers
+
+Use this only for an authorized, exact set of regular media files with a
+verified external copy. Keep the [read-only audit](#a-missing-working-tree-file-may-be-an-unmaterialized-lfs-object)
+separate from the retirement.
+
+1. Pin the checkout, its HEAD, the stage-zero index entries and the destination
+   volume identity. For each exact path, use literal Git path handling and
+   `git check-attr -z filter -- <path>` to confirm it is LFS-managed. Inspect
+   the stored index blob directly and check its pointer strictly. Keep conflicted
+   entries, ambiguous attributes and paths changed by an active writer out of
+   the replacement.
+2. Compare the size and SHA-256 of the current working file with its verified
+   external counterpart. Derive the working file's pointer from those bytes.
+   If it differs from the index pointer, or there is no index entry, preserve
+   the working file with its own OID. Before changing that path, verify its
+   object at the correct OID in the external `LocalMediaDir` reported by
+   `git lfs env` for this checkout. This is the active upload store for pending
+   local content. If either copy cannot be verified, retain the working file.
+3. Recheck the file, index entry and store, then atomically replace only the
+   working file with its strict pointer. Leave the index unchanged. Read back
+   the pointer, the scoped index entries, any pending upload object and the
+   original via its external consumer. A local match proves local recoverability.
+   Remote persistence needs the endpoint evidence from the read-only audit.
+
 ## Linked worktrees and detached worktree HEADs
 
 Treat each authorized path from `git worktree list --porcelain` as a separate working tree. Run
@@ -149,13 +230,16 @@ can carry a unique commit even when every named branch is on a remote; the full 
 those HEADs explicitly, so do not run it when another linked path is excluded.
 
 Before removal, require empty tracked/untracked status **and a separate ignored-file inventory**,
-exact HEAD capture, content containment proof against a fresh base, a verified targeted bundle of
-the worktree's branch or collision-checked recovery ref, and deletion authority per the authority
+exact HEAD capture, content containment proof against a fresh base, the
+[Preservation before retirement](merge_verification.md#preservation-before-retirement) decision
+(creating a targeted bundle or collision-checked recovery ref only when exact unlanded identity is
+actually threatened and required — never packing unreviewed dirty worktrees into an offline backup
+graveyard to bypass per-item audit), and deletion authority per the authority
 definition in the SKILL Outcome contract.
 Only then try normal `git worktree remove`, followed by path/registration/ref postcondition
 checks. Its clean-submodule exception in the complete gate below permits one force flag only after
 a specific submodule refusal and independent module preservation; it does not permit removal of
-dirty, unknown, locked, occupied or incompletely preserved state. The bundle preserves the
+dirty, unknown, locked, occupied or incompletely preserved state. A targeted Git bundle preserves the
 superproject's objects, not module-private objects or ignored files; copy any ignored item that is not
 proven reproducible and verify it against a recorded pre-removal
 content hash. Freeze the complete ignored path/type/hash-or-link-target manifest, including
@@ -201,15 +285,21 @@ fsck output.
 
 **The third parent — untracked files a stash silently carries.** A stash made with
 `git stash -u` (or `-a`) stores untracked files in a **third parent commit** (`stash@{N}^3`),
-and `git stash show -p` **does not display them** — it only shows the tracked diff. Two
-consequences that bite in real recoveries:
+and `git stash show -p` **does not display them** — it only shows the tracked diff. Judging a
+stash by `stash show -p` alone under-reports what it holds; check for the third parent explicitly
+and list what is inside:
 
-- **Inspecting**: judging a stash by `stash show -p` alone under-reports what it holds. Check for
-  the third parent explicitly, and list what's inside:
+```bash
+git rev-parse -q --verify 'stash@{0}^3' && git ls-tree -r --name-only 'stash@{0}^3'
+```
 
-  ```bash
-  git rev-parse -q --verify 'stash@{0}^3' && git ls-tree -r --name-only 'stash@{0}^3'
-  ```
+**Per-path stash diffs.** `git stash show -p 'stash@{N}' -- <path>` can silently emit empty output
+when filtering a stash by pathspec, making a modified tracked file look unchanged. Inspect
+individual tracked paths with an explicit parent diff instead:
+
+```bash
+git diff 'stash@{N}^1' 'stash@{N}' -- <path>
+```
 
 ### Export and recover selected stashes
 
@@ -379,6 +469,42 @@ git format-patch -1 <sha> --stdout > <name>.patch                # 3) patch file
 ```
 
 Now the commit survives losing any one of: the working tree, the remote, or the whole repo.
+
+## Offsite backup acceptance
+
+Applies only to an already-authorized backup or rollback export — never use an offsite copy to dump
+unreviewed branches or dirty worktrees as "cleanup" (complete Mode E per-item disposition first).
+
+A second folder, bind mount, or partition on the same physical volume is **not offsite**. Record the
+canonicalized absolute source and destination roots, their device numbers and mount/volume
+identities, and the verification time. Dereference symlinked roots when reading device numbers —
+on macOS use `stat -L -f '%d'`, on Linux use `stat -L -c '%d'`. Require different device numbers
+and different physical volumes. Separate partitions on the same physical disk do not pass even when
+their device numbers differ; use mount/disk provenance to establish that. If physical independence
+cannot be read, label the copy local and keep the offsite requirement unmet.
+
+After the authorized copy, require all of the following:
+
+1. **Checksum dry run:** run `rsync -a --delete --dry-run --checksum --itemize-changes
+   --out-format='%i %n%L' "$SOURCE/" "$TARGET/"`. Require exit 0 **and zero content-bearing
+   transfer, creation, or deletion lines** (including `>f...`, `<f...`, `cL...`, `cd+++`,
+   `*deleting`, or any missing/extra payload). Any such line blocks acceptance; repair the copy and
+   rerun. Metadata-only differences may be recorded, but they do not prove content equality.
+2. **Counts:** record regular-file and symlink counts on both sides with a NUL-safe counter and
+   explain every exclusion. Equal counts alone are not integrity proof; they make the comparison
+   non-vacuous and catch an empty or partial target.
+3. **Key artifact double read:** independently reopen each critical bundle and manifest at both
+   source and destination and compare SHA-256 values; also hash the manifest itself. Do not reuse a
+   copy log or an earlier in-memory hash as the destination readback.
+4. **Format/restore checks:** verify every copied bundle inside a Git repository context
+   (`git -C <repo> bundle verify <bundle>`, or an empty bare repo for self-contained bundles —
+   `git bundle verify` exits 1 outside a repository, and incremental bundles require verifying their
+   prerequisite commits against a matching repo) and parse each manifest, checking its entry count
+   and recorded paths. Keep the source until the target's recoverability or actual consumer has been
+   verified.
+
+Report the device identities, dry-run result, counts and hashes. Same-device evidence can support a
+local backup claim only; it cannot pass an offsite claim.
 
 ## Widen the safety window (config)
 

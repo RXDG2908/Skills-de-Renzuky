@@ -169,11 +169,26 @@ Check:
 - whether the primary work surface appears before explanation and decoration;
 - whether persistent rails have a named role;
 - whether same-row fields share label, control, helper/error, and action axes;
-- whether repeated specimens share widths, baselines, and edge alignment;
+- whether repeated specimens share widths, baselines, and edge alignment — when
+  sibling cards sit in one horizontal row, give variable-length inline elements
+  (such as status pills alongside titles) dedicated row tracks instead of
+  relying on inline `flex-wrap`, which causes some cards to wrap to two lines
+  and stair-step every row baseline beneath them across viewports;
+- whether visual legends use verified real product/asset sprites when those
+  assets already exist in the repository instead of hand-drawn cartoon SVGs,
+  and whether corner micro-badges overlap sprite edges;
 - whether fixed heights clip content after localization or data changes;
 - whether dense calendars, timelines, event blocks, labels, tags, or annotation
   lanes overlap one another, obscure adjacent targets, or become inoperable with
   representative worst-case data;
+- whether dense workbench, calendar, or table headers that claim a compact top
+  bar actually stay within their declared row count and vertical chrome budget
+  at desktop viewports (`1440×900`): measure both the distinct rendered
+  `getBoundingClientRect().top` line count across direct toolbar controls and
+  the total header-to-primary-canvas height, because `scrollWidth <=
+  clientWidth` stays green while `flex-wrap` silently expands a claimed compact
+  toolbar into multiple wrapped lines consuming a large fraction of the
+  viewport;
 - whether whitespace is intentional and symmetric rather than a broken grid.
 
 Measure local alignment after the screenshot shows a real mismatch. Compare
@@ -214,10 +229,24 @@ same failure class have been examined; do not expand into unrelated workflows.
    boundaries. Inspect brand versus product identity, repeated axes and units,
    section titles that restate visible objects, status words echoing navigation,
    explanatory subtitles, provenance/process descriptions and permanent footer
-   bands. Include producer notes, audit claims, implementation identifiers and
-   self-defense about what the page is or is not doing. Inspect all groups,
-   including ones the script did not flag. These are review candidates, not a
-   forbidden-word list: assess their function in the actor's task.
+   bands. Watch specifically for incremental-patch duplication — appending a
+   second comparison strip or legend band below an existing switcher to answer a
+   new requirement instead of fusing the useful visual cue into the primary
+   switcher, which repeats the same comparisons and pushes the core work surface
+   below the fold. Include producer notes, audit claims, implementation
+   identifiers and self-defense about what the page is or is not doing. Inspect
+   all groups, including ones the script did not flag. These are review
+   candidates, not a forbidden-word list: assess their function in the actor's
+   task. Also inspect two high-frequency failure classes that mechanical layout
+   checks (`0 console errors`, `0 broken images`, `scrollWidth <= clientWidth`)
+   silently pass: (a) **badge/pill confetti and cross-pane verbatim echo** —
+   dozens of non-actionable status pills crowding the canvas or the same quote/
+   paragraph duplicated verbatim across list, main canvas, and inspector panes;
+   and (b) **multi-page deliverable suite drift** — sibling HTML pages shipped
+   as one pack diverging in background surface, typography scale, border/card
+   weight, header rhythm, or `390×844` mobile overflow when audited only in
+   isolation. Treat both as information-hierarchy and visual-consistency defects,
+   not taste.
 4. For each ancillary group, ask the falsifiable counterfactual: **what specific
    mistake would this actor make if it were absent here?** Check whether another
    visible encoding already supplies that information. “It explains the section”,
@@ -412,6 +441,40 @@ Treat these as conditional taste findings, not universal errors:
 
 They become defects when they conflict with the named reference, brand system,
 product domain, actor's job, or established project rules.
+
+### Double-blind visual critique and convergence stop gate
+
+When a rendered page passes mechanical checks but still looks templated or generic,
+pair a blind Track A visual critique with Track B deterministic browser geometry
+assertions. Give the fresh-context Track A critic only the design contract and
+rendered PNGs. Keep source code and Track B reports out of that context. Run both
+tracks independently and open the PNGs directly as the orchestrator before
+reconciling findings.
+
+**Anti-oscillation stop gate.** Once P0/P1 defects, applicable domain anti-pattern
+checklist items, and user-visible flaws are cleared, stop iterating and ship.
+Disagreement between fresh critics over subjective shades or design tokens does
+not justify another round.
+
+### Visual and responsive craft checks
+
+- **Floating or percent-translated active indicators.** Compare each active tab
+  plate or step accent bar with its trigger's `getBoundingClientRect()`. Assert
+  `delta <= 1px` on the intended edges across locales and dynamically expanded
+  row heights. Prefer styling the active trigger directly.
+- **Mid-glyph clipping in fixed-`max-height` code or export specimens.** When
+  `scrollHeight > clientHeight`, check whether the clip edge cuts through the
+  bottom visible line. Let short specimens expand to the closing token, or show
+  a complete focused slice with an explicit expand control.
+- **Synthetic CJK italics and split display words.** Assert
+  `getComputedStyle(el).fontStyle === "normal"` for upright `:lang(zh)` and other
+  CJK prose. Reserve italic for fonts with a true italic face. Use
+  `Range.getClientRects()` to verify that both characters of a two-character CJK
+  display compound share one rendered line. Chromium treats `word-break: auto-phrase`
+  as `normal` for Chinese.
+- **Duplicated interactive evidence across breakpoints.** Flag CSS-hidden
+  desktop/mobile copies that disrupt single-match DOM or accessibility queries
+  and can let state drift. Reposition one DOM node with CSS Grid or `order`.
 
 ## Mechanical Finding Triage
 

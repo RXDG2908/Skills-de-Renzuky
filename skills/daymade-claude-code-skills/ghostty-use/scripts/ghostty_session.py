@@ -41,7 +41,7 @@ import math
 import shlex
 import stat
 from collections import Counter, defaultdict
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 import os
@@ -51,6 +51,7 @@ import subprocess
 import sys
 import time
 from datetime import datetime, timedelta, timezone
+from urllib.parse import unquote, urlparse
 
 HOME = os.path.expanduser("~")
 STATE_DIR = os.path.join(HOME, ".ghostty-session")
@@ -89,21 +90,21 @@ class SessionList(list):
         self.observation = observation or {}
 
 
-def list_sessions(resolve_uuidless=True, *, deadline=None, scope='ghostty', preserve_duplicates=False):
+def list_sessions(resolve_uuidless=True, *, deadline=None, scope='ghostty',
+                  preserve_duplicates=False, terminal_ttys=None):
     """One entry per live claude/codex/agy session.
 
     Anchor is a parsed resume/conversation UUID. A fork's argv UUID belongs to its parent.
     A fresh Claude/Codex TUI has no UUID
     on its command line, so with resolve_uuidless its sid is recovered from
-    transcript storage (session file born after process start, same cwd); a
-    UUID-less agy TUI is anchored fail-closed via open brain/<UUID> handles
-    filtered to top-level conversations in read-only conversation_summaries.db
-    (anchor='lsof-brain'). When
+    transcript storage (session file born after process start, same cwd).
+    _assign_agy_sessions defines the separate process-handle and index checks
+    for UUID-less Antigravity TUIs. When
     several UUID-less TUIs share one cwd bucket, candidates are assigned
     disjointly — one transcript per TUI, closest verified birth first — and
     anything ambiguous or left over lands in .unresolved rather than being
-    attributed to the wrong session or dropped silently (theft/collision probe
-    reproduced 2026-10-07). Manual and automatic callers share this resolution:
+    attributed to the wrong session or dropped silently. Manual and automatic
+    callers share this resolution:
     it reads a bounded set of per-cwd/day buckets or index metadata, never a history scan.
     """
     from ghostty_watch import observe, cli_identity, OPAQUE_REASON
@@ -116,6 +117,12 @@ def list_sessions(resolve_uuidless=True, *, deadline=None, scope='ghostty', pres
         raise RecoveryError('observation deadline expired during live inventory: ' + str(error)) from error
     except (ValueError, OSError) as error:
         raise RecoveryError("live CLI inventory failed: " + str(error)) from error
+    if terminal_ttys is not None:
+        # Restrict candidates before resolving UUID-less TUIs. A resumed copy
+        # outside the requested terminals must not claim the source transcript.
+        for key in ('sessions', 'unresolved', 'terminal_inventory', 'other_terminals'):
+            observed[key] = [row for row in observed[key]
+                             if os.path.basename(str(row.get('tty') or '')) in terminal_ttys]
     seen, duplicates = {}, []
     for row in observed['sessions']:
         entry = dict(row, anchor='argv', transcript=None)
@@ -130,12 +137,15 @@ def list_sessions(resolve_uuidless=True, *, deadline=None, scope='ghostty', pres
         # An unparseable command is evidence only, never a transcript selector.
         if row.get('reason') == OPAQUE_REASON or identity is None or identity[2] is None:
             unresolved.append(proc)
+        elif resolve_uuidless and row["tool"] == "agy" and scope == 'ghostty' and not preserve_duplicates:
+            # Antigravity is resolved by process-owned handles, independent of start time.
+            fresh.append(proc)
         elif resolve_uuidless:
             counters = observed.setdefault('counters', {})
             counters['process_start_calls'] = counters.get('process_start_calls', 0) + 1
             counters['commands'] = counters.get('commands', 0) + 1
             started = _proc_start(row['pid'], **({'deadline': deadline} if deadline is not None else {}))
-            if started is None:
+            if started is None and row["tool"] != "agy":
                 unresolved.append(dict(proc, reason='process start time unavailable'))
             else:
                 fresh.append(dict(proc, started=started))
@@ -157,10 +167,10 @@ def list_sessions(resolve_uuidless=True, *, deadline=None, scope='ghostty', pres
                 "anchor": proc.get("anchor", "transcript"), "transcript": proc["transcript"],
             }
             if preserve_duplicates:
-                seen[proc['sid']].update(pid=proc['pid'], process_started_epoch=proc['started'])
+                seen[proc['sid']].update(pid=proc['pid'], process_started_epoch=proc.get('started'))
             if scope == 'all-cli':
                 seen[proc['sid']].update(pid=proc['pid'], ppid=proc.get('ppid'),
-                                        process_started_epoch=proc['started'],
+                    process_started_epoch=proc.get('started'),
                                         ancestor_pids=proc.get('ancestor_pids', []),
                                         terminal_owner=proc.get('terminal_owner', 'unknown'))
         else:
@@ -462,20 +472,21 @@ def _agy_app_data_dir():
                 or Path(HOME) / ".gemini" / "antigravity-cli").expanduser()
 
 
+def _open_agy_summary_index(app_data_dir):
+    db_path = Path(app_data_dir) / "conversation_summaries.db"
+    if not db_path.is_file():
+        raise FileNotFoundError(f"missing summary database: {db_path}")
+    resolved = db_path.resolve()
+    return sqlite3.connect(f"{resolved.as_uri()}?mode=ro", uri=True)
+
+
 def _agy_index_sets(app_data_dir):
     """Read-only (top_level_ids, known_subagent_ids) from conversation_summaries.db, or None."""
-    db_path = Path(app_data_dir) / "conversation_summaries.db"
     try:
-        if not db_path.is_file():
-            return None
-        resolved = db_path.resolve()
-        conn = sqlite3.connect(f"{resolved.as_uri()}?mode=ro", uri=True)
-        try:
+        with closing(_open_agy_summary_index(app_data_dir)) as conn:
             rows = conn.execute(
                 "SELECT conversation_id, nesting_depth, parent_conversation_id FROM conversation_summaries"
             ).fetchall()
-        finally:
-            conn.close()
         top_level, subagents = set(), set()
         for cid, depth, parent in rows:
             if not isinstance(cid, str) or not UUID_RE.fullmatch(cid):
@@ -487,11 +498,12 @@ def _agy_index_sets(app_data_dir):
         return None
 
 
-def _parse_agy_brain_handles(lsof_text, pids, app_data_dir):
-    """Map each PID to the set of brain/<UUID> directories it holds open."""
+def _parse_agy_handles(lsof_text, pids, app_data_dir, *, presence=False):
+    """Map each PID to its brain directory UUIDs or exact presence-lock UUIDs."""
+    directory = "presence" if presence else "brain"
     prefixes = {
-        str(Path(app_data_dir) / "brain") + os.sep,
-        str(Path(app_data_dir).resolve(strict=False) / "brain") + os.sep,
+        str(Path(app_data_dir) / directory) + os.sep,
+        str(Path(app_data_dir).resolve(strict=False) / directory) + os.sep,
     }
     handles = {pid: set() for pid in pids}
     current = None
@@ -506,7 +518,9 @@ def _parse_agy_brain_handles(lsof_text, pids, app_data_dir):
             for prefix in prefixes:
                 if path.startswith(prefix):
                     rest = path[len(prefix):]
-                    candidate = rest.split(os.sep, 1)[0]
+                    if presence and not rest.endswith(".lock"):
+                        break
+                    candidate = rest.removesuffix(".lock") if presence else rest.split(os.sep, 1)[0]
                     if UUID_RE.fullmatch(candidate):
                         handles[current].add(candidate)
                     break
@@ -514,7 +528,7 @@ def _parse_agy_brain_handles(lsof_text, pids, app_data_dir):
 
 
 def _assign_agy_sessions(procs, seen, *, deadline=None, counters=None):
-    """Anchor UUID-less Antigravity TUIs via open brain/<UUID> FDs filtered to top-level parents."""
+    """Anchor UUID-less Antigravity TUIs using process-owned, indexed top-level handles."""
     from ghostty_watch import run_bounded
 
     app_data_dir = _agy_app_data_dir()
@@ -541,16 +555,24 @@ def _assign_agy_sessions(procs, seen, *, deadline=None, counters=None):
             raise RecoveryError("observation deadline expired during Antigravity handle lookup: " + str(error)) from error
         return [dict(proc, reason="Antigravity open-handle inspection unavailable") for proc in procs]
 
-    handles = _parse_agy_brain_handles(output, pids, app_data_dir)
+    handles = _parse_agy_handles(output, pids, app_data_dir)
+    presence = _parse_agy_handles(output, pids, app_data_dir, presence=True)
     claims = defaultdict(list)
     per_pid_parents = {}
     per_pid_unindexed = {}
+    per_pid_presence = {}
     for proc in procs:
         open_uuids = handles.get(proc["pid"], set())
-        unindexed = sorted(u for u in open_uuids if u not in top_level and u not in known_subagents)
-        parents = sorted(u for u in open_uuids if u in top_level)
+        presence_ids = presence.get(proc["pid"], set())
+        unindexed = sorted((open_uuids | presence_ids) - top_level - known_subagents)
+        brain_parents = open_uuids & top_level
+        presence_parents = presence_ids & top_level
+        preferred = (len(presence_parents) == 1
+                     and (not brain_parents or presence_parents <= brain_parents))
+        parents = sorted(presence_parents if preferred else brain_parents | presence_parents)
         per_pid_unindexed[proc["pid"]] = unindexed
         per_pid_parents[proc["pid"]] = parents
+        per_pid_presence[proc["pid"]] = preferred
         for sid in parents:
             claims[sid].append(proc["pid"])
 
@@ -571,7 +593,7 @@ def _assign_agy_sessions(procs, seen, *, deadline=None, counters=None):
             else:
                 tpath = app_data_dir / "brain" / sid / ".system_generated" / "logs" / "transcript.jsonl"
                 out.append(dict(
-                    proc, sid=sid, anchor="lsof-brain",
+                    proc, sid=sid, anchor="lsof-presence" if per_pid_presence[proc["pid"]] else "lsof-brain",
                     transcript=str(tpath) if tpath.is_file() else None,
                 ))
     return out
@@ -880,7 +902,8 @@ def cmd_snapshot(args):
     windows = capture_window_structure()
     path = write_snapshot(sessions, args.out, expected_tabs=getattr(args, 'expected_tabs', None), windows=windows)
     unresolved = live.unresolved if isinstance(live, SessionList) else []
-    anchored = len([s for s in sessions if s.get("anchor") in ("transcript", "lsof-brain")])
+    metadata_anchors = ('transcript', 'lsof-brain', 'lsof-presence')
+    anchored = sum(s.get("anchor") in metadata_anchors for s in sessions)
     act = [s for s in sessions if s["status"].startswith("active")]
     print(f"captured {len(sessions)} sessions -> {path}")
     if isinstance(live, SessionList):
@@ -891,7 +914,7 @@ def cmd_snapshot(args):
                   f"tabs: {cov['tabs']}; tab↔session matched: {cov['sessions_matched']}; "
                   f"window/tab mapping: known")
             if cov['unmapped_tab_ttys']:
-                print(f"  unmapped tab ttys (tab without an AI session, kept with session:null): {cov['unmapped_tab_ttys']}")
+                print(f"  unmapped tab ttys (no AI session matched to this surface): {cov['unmapped_tab_ttys']}")
         else:
             print(f"  scope: {scope}; terminal surfaces: {len(live.terminal_inventory)}; "
                   f"other terminals: {len(live.other_terminals)}; "
@@ -899,9 +922,9 @@ def cmd_snapshot(args):
     if getattr(args, 'expected_tabs', None) is not None:
         print(f"  user-reported tabs: {args.expected_tabs}; not comparable to TTY/session counts")
     print(f"  active(<{ACTIVE_HOURS}h): {len(act)}   other: {len(sessions) - len(act)}   "
-          f"transcript-anchored: {anchored}")
+          f"metadata-anchored: {anchored}")
     for s in sessions:
-        mark = "~" if s.get("anchor") in ("transcript", "lsof-brain") else " "
+        mark = "~" if s.get("anchor") in metadata_anchors else " "
         print(f"  {s['tty']:<8} {s['tool']:<6} {s['profile']:<8} {s['status']:<20}{mark} "
               f"{s['sid'][:13]}  last={s['last_interaction'] or '???'}")
     if unresolved:
@@ -972,31 +995,30 @@ def select_sessions(sessions, prefixes, *, option="--only"):
     return [s for s in sessions if s["sid"] in selected]
 
 
-def requested_sessions(doc, args):
+def requested_sessions(doc, args, *, report_exclusions=True):
     """Apply explicit current intent without modifying the preserved snapshot."""
     sessions = select_sessions(doc['sessions'], getattr(args, 'only', None))
     excluded = getattr(args, 'exclude', None)
     if excluded:
         ids = {s['sid'] for s in select_sessions(doc['sessions'], excluded, option='--exclude')}
         sessions = [s for s in sessions if s['sid'] not in ids]
-        print(f"excluded by explicit selection: {len(ids)}")
+        if report_exclusions:
+            print(f"excluded by explicit selection: {len(ids)}")
     return sessions
 
 
-def report_scope(doc):
+def report_scope(doc, *, include_shells=False):
     if doc.get('window_tab_mapping') == 'unknown':
         print(f"scope: {doc.get('scope', 'unspecified')}; "
               "window/tab membership and order are unverified")
     other, unknown = len(doc.get('other_terminals', [])), len(doc.get('unresolved', []))
     if other or unknown:
-        print(f"additional captured records: {other} other terminals, {unknown} unresolved TUIs; "
-              "AI session restore does not reopen these records")
+        message = ("eligible ordinary terminals reopen as empty shells"
+                   if include_shells else "AI session restore does not reopen these records")
+        print(f"additional captured records: {other} other terminals, {unknown} unresolved TUIs; {message}")
 
 
-def cmd_reconstruct(args):
-    """Combine past snapshot membership with bounded indexed terminal candidates."""
-    doc = load_snapshot(args.snapshot, optional=args.snapshot is None)
-    sessions = [dict(s, membership="past-snapshot") for s in (doc or {}).get("sessions", [])]
+def _discover_codex_sessions(args, known):
     reader, inventory = history_reader()
     since = args.since or (datetime.now(timezone.utc) - timedelta(hours=args.recent_hours)).isoformat()
     command = [sys.executable, str(inventory), "--source", "codex", "--index-only",
@@ -1009,8 +1031,7 @@ def cmd_reconstruct(args):
     provider = json.loads(result.stdout)["providers"]["codex"]
     # Writer-lock rows appended by inventory are still bounded by this explicit cap.
     candidates = provider["conversations"][:args.limit]
-    known = {s["sid"] for s in sessions}
-    rejected = []
+    sessions, rejected = [], []
     sources = args.terminal_source or ["cli"]
     originators = args.terminal_originator or ["codex-tui"]
     for row in candidates:
@@ -1031,13 +1052,126 @@ def cmd_reconstruct(args):
             known.add(sid)
         except (ValueError, OSError, RuntimeError, KeyError, StopIteration) as error:
             rejected.append({"sid": sid, "reason": str(error)})
-    sessions = select_sessions(sessions, args.only)
+    return sessions, {"since": since, "limit": args.limit, "terminal_sources": sources,
+                      "terminal_originators": originators, "indexed_rows": len(candidates),
+                      "rejected": rejected}
+
+
+def _agy_workspace(workspace_uris):
+    try:
+        uris = json.loads(workspace_uris or "[]")
+    except (ValueError, TypeError, RecursionError):
+        return None
+    if not isinstance(uris, list):
+        return None
+    for uri in uris:
+        if not isinstance(uri, str):
+            continue
+        try:
+            local = urlparse(uri)
+        except ValueError:
+            continue
+        if local.scheme == "file" and local.netloc.lower() in ("", "localhost"):
+            path = unquote(local.path)
+            if os.path.isabs(path) and os.path.isdir(path):
+                return path
+    return None
+
+
+def _resolve_agy_sessions(ids, command):
+    sessions, rejected = [], []
+    try:
+        with closing(_open_agy_summary_index(_agy_app_data_dir())) as conn:
+            for sid in ids:
+                row = conn.execute(
+                    "SELECT conversation_id, title, workspace_uris, last_modified_time, "
+                    "nesting_depth, parent_conversation_id FROM conversation_summaries "
+                    "WHERE conversation_id = ?", (sid,),
+                ).fetchone()
+                if row is None or row[0] != sid:
+                    rejected.append({"sid": sid, "reason": "Antigravity conversation ID not found in summary index"})
+                    continue
+                _, title, uris, ts, depth, parent = row
+                if depth != 0 or parent:
+                    rejected.append({"sid": sid, "reason": "Antigravity conversation is not top-level"})
+                    continue
+                workspace = _agy_workspace(uris)
+                cwd = workspace or HOME
+                ts = ts if math.isfinite(_age_hours(ts)) else None
+                session = {"tool": "agy", "sid": sid, "cwd": cwd, "tty": "unknown", "profile": "direct",
+                           "cmdline": f"agy --conversation={sid}", "membership": "explicit-agy-id",
+                           "title": title or "", "last_interaction": ts,
+                           "status": classify(ts, "ok") if ts else "unknown", "error": "ok"}
+                if workspace is None:
+                    session["workspace_fallback"] = True
+                if command != "agy":
+                    session["restore_command"] = f"cd -- {shlex.quote(cwd)} && {shlex.quote(command)} --conversation={sid}"
+                sessions.append(session)
+    except (OSError, sqlite3.Error, ValueError, RuntimeError) as error:
+        raise RecoveryError(f"Antigravity conversation_summaries.db unavailable: {error}") from error
+    return sessions, rejected
+
+
+def _report_rejected_candidates(rejected):
+    for row in rejected:
+        print(f"unverified candidate {row['sid']}: {row['reason']}", file=sys.stderr)
+
+
+def cmd_reconstruct(args):
+    """Combine past membership, bounded Codex candidates and explicit Antigravity IDs."""
+    agy_ids = dict.fromkeys(args.agy_id)
+    if not agy_ids and getattr(args, "agy_cmd_explicit", False):
+        raise RecoveryError("--agy-cmd requires --agy-id")
+    for sid in agy_ids:
+        if not UUID_RE.fullmatch(sid):
+            raise RecoveryError(f"--agy-id requires a full UUID: {sid!r}")
+
+    needs_codex_for_only = bool(args.only) and any(
+        not any(sid.startswith(prefix) for sid in agy_ids) for prefix in args.only
+    )
+    discover_codex = not agy_ids or any((args.snapshot, args.since, needs_codex_for_only, args.terminal_source,
+                                        args.terminal_originator, args.history_reader, args.codex_home))
+    doc, sessions = None, []
+    discovery = {"indexed_rows": 0, "rejected": []}
+    coverage = ["Codex discovery skipped"]
+    if discover_codex:
+        doc = load_snapshot(args.snapshot, optional=args.snapshot is None)
+        sessions = [dict(s, membership="past-snapshot") for s in (doc or {}).get("sessions", [])]
+        known = {s["sid"] for s in sessions} | agy_ids.keys()
+        candidates, discovery = _discover_codex_sessions(args, known)
+        sessions.extend(candidates)
+        coverage = ["bounded indexed Codex terminal discovery ran"]
+        if doc is not None:
+            coverage.insert(0, "past snapshot membership")
+
+    rejected = discovery["rejected"]
+    if agy_ids:
+        # Explicit IDs use the current summary and requested command, even if already saved.
+        sessions = [s for s in sessions if s["sid"] not in agy_ids]
+        try:
+            agy_sessions, agy_rejected = _resolve_agy_sessions(agy_ids, args.agy_cmd)
+        except RecoveryError as error:
+            if not sessions:
+                raise
+            rejected.extend({"sid": sid, "reason": str(error)} for sid in agy_ids)
+            coverage.append("explicit agy resolution unavailable")
+        else:
+            sessions.extend(agy_sessions)
+            rejected.extend(agy_rejected)
+            coverage.append(f"resolved {len(agy_sessions)}/{len(agy_ids)} explicit agy IDs")
+    else:
+        coverage.append("explicit agy IDs not requested")
+
+    try:
+        sessions = select_sessions(sessions, args.only)
+    except RecoveryError:
+        _report_rejected_candidates(rejected)
+        raise
     rebuilt = {"captured_at": datetime.now().isoformat(timespec="seconds"),
                "kind": "reconstructed-manifest", "active_hours_threshold": ACTIVE_HOURS,
-               "coverage": "past snapshot membership plus bounded indexed Codex terminal candidates; Claude discovery unknown",
+               "coverage": ", ".join([*coverage, "Claude discovery unknown"]),
                "source_snapshot": args.snapshot or (os.path.join(SNAP_DIR, "latest.json") if doc else None),
-               "discovery": {"since": since, "limit": args.limit, "terminal_sources": sources, "terminal_originators": originators,
-                             "indexed_rows": len(candidates), "rejected": rejected}, "sessions": sessions}
+               "discovery": discovery, "sessions": sessions}
     # Preserve capture evidence; indexed reconstruction does not establish new
     # window membership or recover the unresolved/non-AI records by itself.
     for field in ('unresolved', 'terminal_inventory', 'scope',
@@ -1046,11 +1180,10 @@ def cmd_reconstruct(args):
             rebuilt[field] = doc[field]
     if doc and 'terminal_inventory' not in doc and 'other_terminals' in doc:
         rebuilt['other_terminals'] = doc['other_terminals']  # unique legacy evidence
-    if not sessions:
-        raise RecoveryError("no verified recovery sessions selected; latest snapshot untouched")
-    if args.dry_run:
+    preview_rejections = args.dry_run and bool(agy_ids and rejected)
+    if args.dry_run and (sessions or preview_rejections):
         print(json.dumps(rebuilt, ensure_ascii=False, indent=2))
-    else:
+    elif sessions:
         target = Path(args.out).expanduser()
         if target.resolve() == Path(SNAP_DIR, "latest.json").resolve():
             raise RecoveryError("reconstruction cannot overwrite latest.json")
@@ -1058,8 +1191,9 @@ def cmd_reconstruct(args):
         with target.open("x") as fh:
             json.dump(rebuilt, fh, ensure_ascii=False, indent=2)
         print(f"reconstructed {len(sessions)} sessions -> {target}; latest snapshot untouched")
-    for row in rejected:
-        print(f"unverified candidate {row['sid']}: {row['reason']}", file=sys.stderr)
+    _report_rejected_candidates(rejected)
+    if not sessions and not preview_rejections:
+        raise RecoveryError("no verified recovery sessions selected; latest snapshot untouched")
     return 1 if rejected else 0
 
 
@@ -1086,9 +1220,14 @@ def cmd_check(args):
 
 # ---------- restore ----------
 
-def restore_cmd(s, *, env_mapping=None):
+def restore_cmd(s, *, env_mapping=None, ordinary_tab=False):
     """Quote captured argv and paths; preserve flags and user-local profile prefix."""
+    cwd = s.get("cwd")
+    if cwd is not None and not isinstance(cwd, str):
+        raise RecoveryError("saved cwd must be a string")
     if "restore_command" in s:
+        if ordinary_tab:
+            raise RecoveryError("targeted migration requires captured argv")
         command = s["restore_command"]
         if not isinstance(command, str) or not command.strip():
             raise RecoveryError("stored restore command must be a nonempty string")
@@ -1108,10 +1247,32 @@ def restore_cmd(s, *, env_mapping=None):
         required, variadic, optional = AGY_REQUIRED, AGY_VARIADIC, AGY_OPTIONAL
     else:
         required, variadic, optional = CLAUDE_REQUIRED, CLAUDE_VARIADIC, CLAUDE_OPTIONAL
+    skip_options = set()
+    if ordinary_tab:
+        skip_options = {
+            'claude': {'--permission-mode', '--dangerously-skip-permissions',
+                       '--allow-dangerously-skip-permissions', '--tmux', '-w', '--worktree'},
+            'codex': {'-C', '--cd', '--worktree', '--remote', '--remote-auth-token-env'},
+            'agy': {'--project'},
+        }[s['tool']]
+    short_skips = tuple(option for option in skip_options if len(option) == 2)
+    short_with_value = required | optional | variadic
     cursor = 0
     while cursor < len(tail):
         token = tail[cursor]
         cursor += 1
+        if ordinary_tab and token == '--':
+            break
+        if token in skip_options:
+            if token in required or (token in optional and cursor < len(tail)
+                                     and not tail[cursor].startswith('-')):
+                cursor += 1
+            continue
+        if token.partition('=')[0] in skip_options or token.startswith(short_skips):
+            continue
+        if (ordinary_tab and len(token) > 2 and token.startswith('-')
+                and not token.startswith('--') and token[:2] not in short_with_value):
+            raise RecoveryError('captured short-option cluster requires manual exact-ID resume: ' + token)
         if token in ("-r", "--resume", "--session-id", "--conversation"):
             value = tail[cursor] if cursor < len(tail) else None
             if not value or value.startswith("-"):
@@ -1156,8 +1317,7 @@ def restore_cmd(s, *, env_mapping=None):
         command = [executable] + flags + [f"--conversation={s['sid']}"]
     else:
         command = [executable] + flags + ["-r", s["sid"]]
-    cwd = s.get("cwd") or HOME
-    return f"cd -- {shlex.quote(cwd)} && {_profile_env_prefix(s, env_mapping)}{shlex.join(command)}"
+    return f"cd -- {shlex.quote(cwd or HOME)} && {_profile_env_prefix(s, env_mapping)}{shlex.join(command)}"
 
 
 def _profile_env_prefix(s, mapping=None):
@@ -1175,11 +1335,13 @@ def _profile_env_prefix(s, mapping=None):
     return prefix + " " if prefix else ""
 
 
-def reconcile(sessions, timeout=10):
+def reconcile(sessions, timeout=10, *, expected_ttys=None):
     deadline = time.monotonic() + timeout
+    expected_ttys = expected_ttys or {}
     while True:
-        now = {s["sid"] for s in list_sessions(scope='all-cli')}
-        missing = [s for s in sessions if s["sid"] not in now]
+        now = {s["sid"]: os.path.basename(s.get("tty") or "") for s in list_sessions(scope='all-cli')}
+        missing = [s for s in sessions if s["sid"] not in now
+                   or now[s["sid"]] != expected_ttys.get(s["sid"], now[s["sid"]])]
         if not missing or time.monotonic() >= deadline:
             return missing
         time.sleep(min(0.5, max(0, deadline - time.monotonic())))
@@ -1190,46 +1352,157 @@ def _restore_layout_plan(doc, sessions):
     if doc.get('window_tab_mapping') != 'known':
         return sessions, None
     from ghostty_windows import recorded_single_window_layout
-    recorded = recorded_single_window_layout(doc.get('windows'))
+    selected = {s['sid'] for s in sessions}
+    recorded = recorded_single_window_layout(doc.get('windows'), selected)
     if recorded is None:
         return sessions, None
     positions = {sid: index for index, sid in enumerate(recorded['order'])}
     original = {sid: index for index, sid in enumerate(s['sid'] for s in sessions)}
     ordered = sorted(sessions, key=lambda s: (positions.get(s['sid'], len(positions)),
                                               original[s['sid']]))
-    selected = {s['sid'] for s in ordered}
-    return ordered, {'order': [s['sid'] for s in ordered],
-                     'titles': {sid: title for sid, title in recorded['titles'].items()
-                                if sid in selected}}
+    return ordered, {'order': [s['sid'] for s in ordered], 'titles': recorded['titles']}
 
 
-def _selected_tab_id():
-    from ghostty_windows import capture_window_structure
-    tree = capture_window_structure(timeout=10)
-    if not tree.get('captured'):
-        return None
-    selected = [tab['tab_id'] for window in tree.get('windows', [])
-                for tab in window.get('tabs', []) if tab.get('selected')]
-    return selected[0] if len(selected) == 1 else None
+def _new_window_tabs(doc, sessions, commands, include_shells):
+    from ghostty_windows import ordinary_terminal_cwds, recorded_single_window_layout
+
+    selected = {row['sid']: row for row in sessions}
+    windows = doc.get('windows') or {}
+    layout = (recorded_single_window_layout(windows, set(selected))
+              if doc.get('window_tab_mapping') == 'known' and not windows.get('carried_forward')
+              else None)
+    if not layout or set(layout['order']) != set(selected):
+        if include_shells:
+            raise RecoveryError('shell restore requires one captured window with every selected session mapped')
+        return [dict(sid=sid, command=commands[sid], cwd=row.get('cwd'),
+                     tab_title='', terminal_title='', selected=False)
+                for sid, row in selected.items()]
+
+    shells = ordinary_terminal_cwds(doc.get('terminal_inventory', [])) if include_shells else {}
+    tabs = []
+    for tab in sorted(layout['window']['tabs'], key=lambda row: row['index']):
+        if len(tab['terminals']) != 1:
+            continue
+        term = tab['terminals'][0]
+        sid = (term.get('session') or {}).get('sid')
+        if sid in selected:
+            command, cwd = commands[sid], selected[sid].get('cwd')
+        elif not sid and (tty := os.path.basename(term.get('tty') or '')) in shells:
+            command, cwd = '', shells[tty]
+        else:
+            continue
+        tabs.append(dict(sid=sid, command=command, cwd=cwd, selected=tab.get('selected', False),
+                         tab_title=tab.get('title_override') or '',
+                         terminal_title=term.get('title_override') or ''))
+    return tabs
+
+
+def _restore_new_window(doc, sessions, commands, live, args):
+    from ghostty_windows import (capture_window_ids, capture_window_structure, open_restore_tab,
+                                 select_tab, supports_native_restore)
+
+    tabs = _new_window_tabs(doc, sessions, commands, args.include_shells)
+    live_ids = {row['sid'] for row in live}
+    conflicts = [row['sid'] for row in sessions if row['sid'] in live_ids]
+    if conflicts:
+        raise RecoveryError('already-open sessions in new-window selection; confirm before using --exclude: '
+                            + ' '.join(sid[:13] for sid in conflicts))
+    selected_tools = {row['tool'] for row in sessions}
+    ambiguous = [row for row in getattr(live, 'unresolved', []) if row['tool'] in selected_tools]
+    if ambiguous:
+        raise RecoveryError('resolve live session identities before creating a new window: '
+                            + ' '.join(f"{r['tool']} on {r['tty']}" for r in ambiguous))
+    for tab in tabs:
+        if not tab['command'] and (not tab['cwd'] or not os.path.isdir(tab['cwd'])):
+            raise RecoveryError('recorded shell directory unavailable: ' + str(tab['cwd']))
+    print(f"new window: {len(tabs)} tabs ({len(sessions)} sessions, {len(tabs) - len(sessions)} empty shells)",
+          flush=True)
+    if args.dry_run:
+        for tab in tabs:
+            print(tab['command'] or f"EMPTY SHELL {tab['cwd']}")
+        return 0
+    try:
+        before = capture_window_ids()
+        if not supports_native_restore():
+            raise RecoveryError('new-window restore requires Ghostty 1.4+ with AppleScript enabled')
+    except (OSError, subprocess.SubprocessError, ValueError) as error:
+        raise RecoveryError(f"new-window preflight could not bind Ghostty: {error}") from error
+
+    print("Keep keyboard and mouse untouched until tab creation and reconciliation finish.", flush=True)
+    window_id, tab_id, preferred = '', '', ''
+    created = []
+    bindings = {}
+    for tab in tabs:
+        try:
+            window_id, tab_id, tty = open_restore_tab(
+                tab['command'], cwd=tab['cwd'] if tab['cwd'] and os.path.isdir(tab['cwd']) else '',
+                window_id=window_id, selected_tab_id=tab_id, new_window=not window_id,
+                tab_title=tab['tab_title'], terminal_title=tab['terminal_title'],
+            )
+        except (OSError, subprocess.SubprocessError, ValueError) as error:
+            print(f"Stopped after {len(created)}/{len(tabs)} confirmed tab creations: {error}", file=sys.stderr)
+            print("Creation may have taken effect. Reconcile candidate windows and sessions before retrying.",
+                  file=sys.stderr)
+            break
+        created.append((tab_id, tty))
+        if tab['sid']:
+            bindings[tab['sid']] = os.path.basename(tty)
+        if tab['selected']:
+            preferred = tab_id
+        print(f"  [{len(created)}/{len(tabs)}] {tab['sid'][:13] if tab['sid'] else 'empty shell'}"
+              f" {tty} window={window_id} tab={tab_id}", flush=True)
+    if len(created) == len(tabs) and preferred and preferred != tab_id:
+        selection = select_tab(preferred, expected_window_id=window_id, expected_selected_tab_id=tab_id)
+        if not selection['selected']:
+            print("Original tab selection was not reapplied: " + selection['reason'], file=sys.stderr)
+    launched = [row for row in sessions if row['sid'] in bindings]
+    missing = reconcile(launched, args.reconcile_seconds, expected_ttys=bindings) if launched else []
+    current = capture_window_structure(running_only=True)
+    if len(created) != len(tabs) and current.get('captured'):
+        added = sorted(w['id'] for w in current['windows'] if w['id'] not in before)
+        print("New window IDs observed: " + (', '.join(added) if added else 'none'), file=sys.stderr)
+    window = next((w for w in current.get('windows', []) if w['id'] == window_id), None)
+    observed = window.get('tabs', []) if window else []
+    layout_ok = len(observed) == len(created) == len(tabs) and all(
+        entry['tab_id'] == tab_ref and len(entry['terminals']) == 1
+        and entry['terminals'][0]['tty'] == tty
+        and (entry['title_override'] or '') == target['tab_title']
+        and (entry['terminals'][0]['title_override'] or '') == target['terminal_title']
+        and (target['command'] or entry['terminals'][0].get('cwd') == target['cwd'])
+        for entry, target, (tab_ref, tty) in zip(observed, tabs, created)
+    )
+    if preferred and not any(tab['tab_id'] == preferred and tab['selected'] for tab in observed):
+        layout_ok = False
+    print(f"layout check: {len(observed)}/{len(tabs)} tabs, verified={layout_ok}")
+    print(f"auto-check: {len(launched) - len(missing)}/{len(sessions)} sessions observed on their assigned TTYs")
+    for row in missing:
+        print(f"  NOT OBSERVED {row['sid']} on {bindings[row['sid']]}")
+    print("Readable conversation history requires a separate Kimi observation.")
+    return 0 if layout_ok and not missing else 1
 
 
 def _restore_recorded_layout(plan, live_sessions, initiating_tab_id=None, last_pending_sid=None):
     """Reapply and independently verify tab layout after process reconciliation."""
     from ghostty_windows import (apply_recorded_tab_order, apply_tab_title_overrides,
-                                 capture_window_structure, join_windows_to_sessions,
+                                 capture_window_structure, front_tab_id, join_windows_to_sessions,
                                  recorded_single_window_layout, select_tab)
     result = {'order_match': False, 'titles_matched': 0,
               'titles_total': len(plan['titles']), 'extra_sessions': 0,
               'selection': 'not-requested', 'errors': []}
-    tree = capture_window_structure(timeout=15)
+    selected = set(plan['order'])
+    counts = Counter(row['sid'] for row in live_sessions if row['sid'] in selected)
+    if any(count > 1 for count in counts.values()):
+        result['errors'].append('a selected session has more than one live process')
+        return result
+    tree = capture_window_structure(timeout=30)
     if not tree.get('captured'):
         result['errors'].append('current window capture: ' + tree.get('reason', 'unknown'))
         return result
     tree = join_windows_to_sessions(tree, live_sessions)
-    if recorded_single_window_layout(tree) is None:
-        result['errors'].append('current layout is not one window with one terminal per mapped session')
+    current = recorded_single_window_layout(tree, selected)
+    if current is None or set(current['order']) != selected:
+        result['errors'].append('current selected sessions are missing or not in one window with one terminal per tab')
         return result
-    selected = {sid for sid in plan['order']}
     ordered = apply_recorded_tab_order(tree, plan['order'])
     if ordered['error']:
         result['errors'].append(ordered['error'])
@@ -1241,13 +1514,13 @@ def _restore_recorded_layout(plan, live_sessions, initiating_tab_id=None, last_p
     if applied['missing']:
         result['errors'].append('title targets missing: ' + ','.join(sid[:13] for sid in applied['missing']))
     if last_pending_sid and initiating_tab_id:
-        selected_tabs = [tab for window in tree['windows'] for tab in window['tabs']
-                         if tab.get('selected')]
+        front = tree['windows'][0]
+        selected_tabs = [tab for tab in front['tabs'] if tab.get('selected')]
         selected_sids = [(term.get('session') or {}).get('sid')
                          for tab in selected_tabs for term in tab['terminals']]
         if selected_sids == [last_pending_sid]:
             expected_tab_id = selected_tabs[0]['tab_id']
-            current_tab_id = _selected_tab_id()
+            current_tab_id = front_tab_id()
             if current_tab_id is None:
                 result['selection'] = 'failed: current selection capture unavailable'
                 result['errors'].append(result['selection'])
@@ -1260,27 +1533,27 @@ def _restore_recorded_layout(plan, live_sessions, initiating_tab_id=None, last_p
                 result['selection'] = 'left-unchanged-after-external-selection'
         else:
             result['selection'] = 'left-unchanged-after-external-selection'
-    readback = capture_window_structure(timeout=15)
+    readback = capture_window_structure(timeout=30)
     if not readback.get('captured'):
         result['errors'].append('layout readback: ' + readback.get('reason', 'unknown'))
         return result
     readback = join_windows_to_sessions(readback, live_sessions)
-    actual = recorded_single_window_layout(readback)
+    actual = recorded_single_window_layout(readback, selected)
     if actual is None:
         result['errors'].append('readback layout is unsupported')
         return result
-    actual_selected_order = [sid for sid in actual['order'] if sid in selected]
-    result['order_match'] = actual_selected_order == plan['order']
+    result['order_match'] = actual['order'] == plan['order']
     if not result['order_match']:
         result['errors'].append('recorded relative tab order does not match readback')
     result['titles_matched'] = sum(actual['titles'].get(sid) == title
                                    for sid, title in plan['titles'].items())
     if result['titles_matched'] != result['titles_total']:
         result['errors'].append('tab title overrides differ from readback')
-    result['extra_sessions'] = sum(sid not in selected for sid in actual['order'])
+    extra = {(term.get('session') or {}).get('sid') for window in readback['windows']
+             for tab in window['tabs'] for term in tab['terminals']}
+    result['extra_sessions'] = len(extra - selected - {None})
     if result['selection'] == 'returned':
-        selected_ids = [tab['tab_id'] for window in readback['windows'] for tab in window['tabs']
-                        if tab.get('selected')]
+        selected_ids = [tab['tab_id'] for tab in readback['windows'][0]['tabs'] if tab.get('selected')]
         if selected_ids != [initiating_tab_id]:
             result['selection'] = 'failed: selection readback differs'
             result['errors'].append('initiating tab selection readback differs')
@@ -1288,9 +1561,11 @@ def _restore_recorded_layout(plan, live_sessions, initiating_tab_id=None, last_p
 
 
 def cmd_restore(args):
+    from ghostty_windows import front_tab_id, open_restore_tab, select_tab, supports_native_restore
+
     doc = load_snapshot(args.snapshot)
     sel = requested_sessions(doc, args)
-    report_scope(doc)
+    report_scope(doc, include_shells=getattr(args, 'include_shells', False))
     if not sel and getattr(args, 'exclude', None):
         print("no requested sessions remain after explicit exclusions")
         return 0
@@ -1306,6 +1581,10 @@ def cmd_restore(args):
     commands = {s["sid"]: restore_cmd(s) for s in sel}
     live_rows = list_sessions(scope='all-cli')
     live = {s["sid"] for s in live_rows}
+    if getattr(args, 'new_window', False):
+        return _restore_new_window(doc, sel, commands, live_rows, args)
+    if getattr(args, 'include_shells', False):
+        raise RecoveryError('--include-shells requires --new-window')
     pending = [s for s in sel if s["sid"] not in live]
     print(f"selected {len(sel)} sessions; {len(sel) - len(pending)} already present; opening {len(pending)} missing")
     if layout_plan:
@@ -1314,25 +1593,66 @@ def cmd_restore(args):
         for s in pending:
             print(f"WOULD SEND {s['sid']} -> {commands[s['sid']]}")
         return 0
+    native = False
     if pending:
+        try:
+            native = supports_native_restore()
+        except (OSError, subprocess.SubprocessError, ValueError) as error:
+            raise RecoveryError(f"cannot choose a Ghostty restore transport: {error}") from error
         print("History readiness: unverified by this script. Use the authorized Kimi observation "
               "channel after process reconciliation; unavailable observation remains unverified.")
-        print("Keep keyboard and mouse untouched until paste and reconciliation finish.", flush=True)
-    initiating_tab_id = _selected_tab_id() if pending and layout_plan else None
+        print("Keep keyboard and mouse untouched until tab creation and reconciliation finish.", flush=True)
+    initiating_tab_id = front_tab_id() if pending and (layout_plan or native) else None
     if pending and layout_plan and not initiating_tab_id:
         raise RecoveryError("cannot capture one initiating tab before restore; no sessions were opened")
+    window_id, tab_id = "", ""
+    bindings, batch = {}, []
+    halted = False
+    batch_wait_exhausted = False
+    last_started_sid = None
+    batch_size = 4
     for i, s in enumerate(pending, 1):
-        ok = _paste_tab(commands[s["sid"]])
-        print(f"  [{i}/{len(pending)}] {'SENT (unverified)' if ok else 'SEND FAILED'}: {s['sid'][:13]}")
-    still_missing = reconcile(sel, args.reconcile_seconds)
+        sid = s["sid"]
+        if native:
+            cwd = s.get("cwd")
+            try:
+                window_id, tab_id, tty = open_restore_tab(
+                    commands[sid], cwd=cwd if isinstance(cwd, str) and os.path.isdir(cwd) else "",
+                    window_id=window_id,
+                    selected_tab_id=tab_id or initiating_tab_id or "",
+                )
+            except (OSError, subprocess.SubprocessError, ValueError) as error:
+                print(f"  [{i}/{len(pending)}] NATIVE OPEN UNCONFIRMED: {sid[:13]}: {error}")
+                halted = True
+                break
+            bindings[sid] = os.path.basename(tty)
+            print(f"  [{i}/{len(pending)}] TAB OPENED (session unverified): {sid[:13]} {tty} tab={tab_id}")
+        else:
+            ok = _paste_tab(commands[sid])
+            print(f"  [{i}/{len(pending)}] {'SENT (unverified)' if ok else 'SEND FAILED'}: {sid[:13]}")
+            if not ok:
+                halted = True
+                break
+        last_started_sid = sid
+        batch.append(s)
+        if len(batch) == batch_size and i < len(pending):
+            unconfirmed = reconcile(batch, args.reconcile_seconds, expected_ttys=bindings)
+            print(f"  batch check: {len(batch) - len(unconfirmed)}/{len(batch)} present")
+            if unconfirmed:
+                print("  Paused before opening more tabs. Inspect the pending IDs and tab bindings before retrying.")
+                batch_wait_exhausted = True
+                break
+            batch.clear()
+    wait = 0 if batch_wait_exhausted else args.reconcile_seconds
+    still_missing = reconcile(sel, wait, expected_ttys=bindings)
     print(f"\nauto-check: {len(sel) - len(still_missing)}/{len(sel)} present")
     print("Process presence only; readable conversation history and task continuation are not verified.")
     layout_failed = False
-    if layout_plan:
-        current_live = list_sessions(scope='all-cli')
+    if layout_plan and not still_missing and not halted:
+        current_live = list_sessions(scope='all-cli', preserve_duplicates=True)
         layout = _restore_recorded_layout(
             layout_plan, current_live, initiating_tab_id,
-            pending[-1]['sid'] if pending else None)
+            last_started_sid)
         print(f"layout check: relative order match={layout['order_match']}; "
               f"titles={layout['titles_matched']}/{layout['titles_total']}; "
               f"other live sessions preserved={layout['extra_sessions']}; selection={layout['selection']}")
@@ -1341,6 +1661,17 @@ def cmd_restore(args):
         layout_failed = bool(layout['errors']) or not layout['order_match'] or layout['titles_matched'] != layout['titles_total']
         if layout_failed and not still_missing:
             print("Layout remains incomplete; rerun this same restore invocation to retry without reopening present IDs.")
+    elif native and initiating_tab_id and not still_missing and not halted and not batch_wait_exhausted:
+        selected = select_tab(initiating_tab_id, expected_window_id=window_id, expected_selected_tab_id=tab_id)
+        if selected.get("unchanged"):
+            selection = "left-unchanged-after-external-selection"
+        elif not selected["selected"]:
+            selection = "failed: " + selected["reason"]
+        elif front_tab_id() != initiating_tab_id:
+            selection = "failed: selection readback differs"
+        else:
+            selection = "returned"
+        print(f"selection: {selection}")
     for s in still_missing:
         print(f"  NOT OBSERVED {s['sid']} -> if still wanted: {commands[s['sid']]}")
     if still_missing:
@@ -1349,9 +1680,12 @@ def cmd_restore(args):
         retry = [sys.executable, str(Path(__file__).resolve()), "restore"]
         if args.snapshot:
             retry += ["--snapshot", args.snapshot]
-        retry += ["--only"] + [s["sid"] for s in still_missing]
-        print("retry only missing: " + shlex.join(retry))
-    return 0 if not still_missing and not layout_failed else 1
+        retry += ["--only"] + [s["sid"] for s in (sel if layout_plan else still_missing)]
+        if layout_plan:
+            print("retry original layout selection (already-live IDs are skipped): " + shlex.join(retry))
+        else:
+            print("retry only missing: " + shlex.join(retry))
+    return 0 if not still_missing and not layout_failed and not halted else 1
 
 
 def _paste_tab(cmd, *, layout="tabs"):
@@ -1747,6 +2081,14 @@ def nonempty(value):
     return value
 
 
+class AgyCommandAction(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        if not re.fullmatch(r"[A-Za-z0-9._/@+-]+", values):
+            raise argparse.ArgumentError(self, "must be a safe single command token or shell alias")
+        setattr(namespace, self.dest, values)
+        namespace.agy_cmd_explicit = True
+
+
 def bounded_seconds(value):
     number = float(value)
     if not 0 <= number <= 60:
@@ -1778,6 +2120,16 @@ def main(argv=None):
     p1.add_argument("--out", type=nonempty)
     p1.add_argument("--expected-tabs", type=positive,
                     help="user-reported tab count; recorded separately from terminal surfaces")
+    uu_snapshot = sub.add_parser("snapshot-uu", help="save the UU panes in a separate local recovery bundle")
+    uu_snapshot.add_argument("--out-dir", type=nonempty, help="new directory for the manifest and pane text")
+    uu_snapshot.add_argument("--socket", type=nonempty, help="verified path to a non-default UU mux socket")
+    uu_plan = sub.add_parser("plan-uu-move", help="reconcile UU sessions against a chosen Ghostty window")
+    uu_plan.add_argument("--snapshot", required=True, type=nonempty)
+    uu_plan.add_argument("--window-tab", required=True, type=nonempty,
+                         help="exact title of an existing tab that identifies the destination window")
+    uu_plan.add_argument("--socket", type=nonempty, help="verified path to a non-default UU mux socket")
+    uu_plan.add_argument("--only", nargs="+", type=nonempty, metavar="ID")
+    uu_plan.add_argument("--exclude", nargs="+", type=nonempty, metavar="ID")
     p2 = sub.add_parser("check")
     p2.add_argument("--snapshot", type=nonempty)
     p2.add_argument("--strict", action="store_true", help="exit 1 when anything is missing")
@@ -1791,9 +2143,12 @@ def main(argv=None):
     p3.add_argument("--exclude", nargs="+", type=nonempty, metavar="ID",
                     help="do not reopen these intentionally closed session IDs or unique prefixes")
     p3.add_argument("--dry-run", action="store_true")
+    p3.add_argument("--new-window", action="store_true", help="open the selected sessions in one fresh window")
+    p3.add_argument("--include-shells", action="store_true",
+                    help="with --new-window, also open empty shells for recorded ordinary terminals")
     p3.add_argument("--reconcile-seconds", type=bounded_seconds, default=10)
     p4 = sub.add_parser("reconstruct")
-    p4.add_argument("--snapshot", type=nonempty, help="optional past snapshot; defaults to latest if present")
+    p4.add_argument("--snapshot", type=nonempty, help="optional past snapshot; Codex discovery defaults to latest if present")
     p4.add_argument("--out", type=nonempty)
     p4.add_argument("--dry-run", action="store_true")
     p4.add_argument("--only", nargs="+", type=nonempty, metavar="ID")
@@ -1802,6 +2157,10 @@ def main(argv=None):
     p4.add_argument("--limit", type=positive, default=100)
     p4.add_argument("--terminal-source", type=nonempty, action="append", help="verified session_meta.source (default cli)")
     p4.add_argument("--terminal-originator", type=nonempty, action="append", help="verified originator (default codex-tui)")
+    p4.add_argument("--agy-id", nargs="+", action="extend", type=nonempty, default=[], metavar="UUID",
+                    help="resolve explicit top-level Antigravity conversations")
+    p4.add_argument("--agy-cmd", type=nonempty, action=AgyCommandAction, default="agy", metavar="CMD",
+                    help="interactive command or alias for --agy-id (default: agy)")
     p5 = sub.add_parser("switch-prepare", help="freeze all or selected unmanaged/legacy Ghostty Codex sessions before a manual account switch")
     p5.add_argument("--out", type=nonempty, help="new exclusive manifest path; never replaces an existing file")
     p5.add_argument("--only", nargs="+", type=nonempty, metavar="ID",
@@ -1840,7 +2199,7 @@ def main(argv=None):
     compact.add_argument("--verify-timeout", type=nonnegative_seconds, default=0,
                          help="seconds to poll transcripts after dispatches (default: 0, no polling)")
     compact.add_argument("--json", action="store_true", help="emit a single JSON result")
-    for parser in (p1, p4, p5):
+    for parser in (p1, p4, p5, uu_snapshot, uu_plan):
         parser.add_argument("--history-reader", type=nonempty, help="installed read-codex-history Skill directory")
         parser.add_argument("--codex-home", type=nonempty)
     args = ap.parse_args(argv)
@@ -1852,6 +2211,10 @@ def main(argv=None):
         if args.cmd.startswith("switch-"):
             import ghostty_switch
             return ghostty_switch.run(args, sys.modules[__name__])
+        if args.cmd in ('snapshot-uu', 'plan-uu-move'):
+            import ghostty_uu
+            task = ghostty_uu.snapshot if args.cmd == 'snapshot-uu' else ghostty_uu.plan_move
+            return task(args, sys.modules[__name__])
         return {"snapshot": cmd_snapshot, "check": cmd_check, "restore": cmd_restore,
                 "reconstruct": cmd_reconstruct, "compact": cmd_compact}[args.cmd](args)
     except (RecoveryError, ValueError, OSError, RuntimeError) as error:

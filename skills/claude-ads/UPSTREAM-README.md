@@ -1,284 +1,148 @@
-<p align="center">
-  <img src="assets/banner.svg" alt="Claude Ads, Claude-first paid-media operations across twelve advertising platforms" width="100%">
-</p>
+# Claude Ads Cockpit 0.2.0
 
-# Claude Ads
+An optional local workbench for Paid Ads (Claude Ads) runs. The five screens are Overview,
+Checks, Inputs, Compare and Reports. They use plain language and theme colors,
+and show recorded step state, the checks a run made, operator insights (top wasted
+spend and Platform vs Blended MER when present), dated source support,
+indexed inputs, run differences and local report or Editor CSV draft receipts. On screen, a "check"
+is one canonical finding, a "step" is one worker of the run and the "engine" is
+the local Claude Ads core. The guided demo uses synthetic fixtures in an isolated
+run root and policy copy.
 
-Claude-first, portable paid-media operations for agencies, consultants, and
-in-house performance teams.
+The Claude Ads skill and matching Python core are prerequisites. This companion
+does not bundle Python or the core, install dependencies, grant advertising
+account permissions, call models, retrieve sources, or change campaigns. The
+ordinary skill installer does not install or enable it.
 
-Claude Ads turns authorized exports or account reads into source-grounded
-audits, plans, creative workflows, experiments, monitoring, and reports. It is
-read-only by default. Live changes stay disabled until the exact platform and
-operation pass approval, idempotency, verification, audit, and rollback gates.
+## Explicit setup
 
-> [!NOTE]
-> Claude Ads ships from two homes: the **public release** at
-> [`AgriciDaniel/claude-ads`](https://github.com/AgriciDaniel/claude-ads)
-> (MIT, no membership required) and the **community mirror** at
-> `AI-Marketing-Hub/claude-ads`, where
-> [AI Marketing Hub Pro](https://www.skool.com/ai-marketing-hub-pro) members
-> get early access and direct collaboration.
+The runtime plugin ID is `ads-cockpit`; the display title is Claude Ads Cockpit.
+Select it separately after reviewing the package and verifying its checksum
+against a trusted channel. Install it in one step from the Claude Ads marketplace:
 
-<p align="center">
-  <img src="assets/diagrams/how-it-works.svg" alt="Validated inputs flow through bounded workers into schema-valid findings and deterministic reports" width="100%">
-</p>
+```text
+/plugin install ads-cockpit --marketplace agricidaniel/claude-ads
+```
 
-## What it does
+Use `--marketplace agricidaniel/claude-ads` to select the Claude Ads marketplace explicitly.
+Selecting or installing the main skill does not select this companion. Exact host API and native rendering
+acceptance are still pending.
+No real profile needs to be changed to inspect the source or run kit tests.
 
-- Audits paid-media accounts with dated evidence and explicit confidence.
-- Plans campaigns, channels, budgets, measurement, and experiments.
-- Creates copy, image, video, and product-photo briefs and assets.
-- Monitors pacing, delivery, tracking, fatigue, policy, and performance.
-- Produces versioned JSON, then renders Markdown, HTML, and optional PDF.
-- Drafts safe account changes without applying them by default.
-- Reports missing data, stale sources, contradictions, and partial failures.
+Set the host's companion configuration fields:
 
-## Platforms
-
-<p align="center">
-  <img src="assets/diagrams/platform-coverage.svg" alt="Twelve first-class paid-advertising platform surfaces" width="100%">
-</p>
-
-| Segment | Platforms |
+| Field | Value |
 | --- | --- |
-| Search, video, and social | Google Ads, Meta Ads, YouTube Ads, LinkedIn Ads, TikTok Ads, Microsoft Advertising, Reddit Ads, Snapchat Ads, X Ads |
-| Commerce and retail media | Apple Ads, Amazon Ads, Pinterest Ads |
+| `coreRoot` | Explicit trusted absolute source checkout or verified standalone skill root containing the matching core and public policy resources. |
+| `pythonExecutable` | Explicit trusted absolute Python executable. Never a command found through PATH. |
+| `runsRoot` | Optional explicit absolute root containing compatible local runs. Required for client data commands; isolated demo supplies its own root. |
 
-Each platform has a focused skill, audit worker, control reference, capability
-declaration, and testable routing surface. The
-[capability manifest](control-plane/manifests/capability-manifest.json) is the
-authoritative record for live reads and writes.
+Both required fields default to blank. Set them with
+`claude plugin configure ads-cockpit` (or the plugin's options in `/plugin`).
+Until `coreRoot` and `pythonExecutable` are valid absolute paths for the host
+platform, every entry point (chooser, demo, band and `doctor`) says "Not set up
+yet" and names the two options; it never prints a configured path. A drive letter
+or UNC path is not accepted on macOS or Linux. The manifest declares all three
+fields as plain strings. `claude plugin validate --strict` also accepts the
+`directory` and `file` types on 2.1.296, but how the options dialog treats a
+blank default or an optional path was not exercised here, so they stay strings
+and the launcher is the check on every path.
 
-## Commands
+Run `/ads-cockpit doctor` and inspect its compatibility status before opening
+client runs. It does not install or
+repair anything. A compatible run needs canonical `manifest.json` and strict
+`cockpit-index` v1 `cockpit.json`; missing indexes are reported as incompatible.
 
-Standalone installs use `/ads`. Claude Code plugins are namespaced and use
-`/claude-ads:ads`. Both load the same `ads/SKILL.md` contract.
+## Commands and local actions
 
-| Command | Outcome |
+| Command | Result |
 | --- | --- |
-| `/ads setup` | Create the client, account, KPI, privacy, and guardrail profile |
-| `/ads audit [all\|platform\|scope]` | Run a complete or scoped evidence-backed audit |
-| `/ads plan` | Build channel, campaign, budget, competitor, and measurement plans |
-| `/ads create` | Produce copy, image, video, or product-photo assets |
-| `/ads launch --draft` | Draft a campaign mutation plan without changing the account |
-| `/ads monitor` | Review pacing, delivery, tracking, fatigue, policy, and performance |
-| `/ads optimize --draft` | Draft evidence-backed optimization changes |
-| `/ads experiment` | Design or read out a controlled test |
-| `/ads report` | Render a validated JSON run bundle |
-| `/ads research refresh` | Refresh platform, policy, API, benchmark, and ecosystem evidence |
-| `/ads validate` | Validate contracts, runs, capabilities, maturity, or release readiness |
-| `/ads status`, `/ads next` | Show current status and the highest-priority blocker |
+| `/ads-cockpit` | Open the local run chooser. |
+| `/ads-cockpit open <id>` | Select a registered run by its safe run ID. |
+| `/ads-cockpit demo` | Explicitly create and enter the isolated synthetic demo. |
+| `/ads-cockpit hide` | Hide the pane, cancel refresh and clear displayed client state. |
+| `/ads-cockpit doctor` | Check the explicit binding and compatibility. |
 
-Platform shortcuts such as `/ads google`, `/ads meta`, `/ads amazon`, and
-`/ads reddit` route to the matching platform audit.
+The permitted run actions are `validate-input`, `validate-run`, `render-report`,
+and `export-editor` (when exportable Google Ads candidates are present).
+They require the selected run's current authorization fingerprint and operate
+on local files. Report formats are Markdown, HTML and conditional PDF. PDF needs the optional
+renderer and system libraries in the configured trusted environment; an absent
+dependency or render failure must produce a clear unavailable/error receipt.
+`export-editor` writes a formula-safe draft Google Ads Editor CSV under
+`cockpit/exports/` marked `draft_for_human_review` without mutating any live
+account. A receipt records success, failure or blocking without proving
+advertising truth.
 
-## Demo
+Keys: the tabs answer to 1 to 5, and the footer keys are r refresh, c runs,
+d details, h hide (demo: b back, n next, z reset, q exit). Screens fit the
+rows the pane has and never scroll: j shows the next page of a long list, u the
+previous one, and f filters Checks by result. A framed button names
+its key in its label, for example `Next (n)`, `Markdown (m)`, `HTML (l)`,
+`PDF (p)`, `Editor CSV (e)` and `Check whole run (k)`, because the terminal draws a key only on a
+plain button. Keys act while the pane or band holds focus (ctrl+x tab).
 
-<p align="center">
-  <img src="assets/demo.gif" alt="Claude Ads command discovery inside Claude Code" width="800">
-</p>
+Views use cached state. A visible pending/running run refreshes at five-second
+intervals without overlapping requests, and only while the pane is placed and
+shown; a closed, undrawn or background pane starts no process. When a turn ends,
+a pending run is refreshed in the background without delaying the turn, and a
+finished run spawns nothing. Hiding or reloading cancels refresh.
+No pane opens automatically. Demo entry/exit clears client state, and leaving
+the demo returns to the chooser. The demo is an example, not client evidence.
 
-The GIF shows the original command-discovery experience. The v2 command table
-above and the platform table are current and authoritative.
+## Optional package and rollback
 
-## Installation
+From a reviewed source checkout, build a separate development archive:
 
-Claude Code is the canonical runtime. Codex, Gemini, Cursor, Windsurf, Goose,
-and compatible Agent Skills hosts can consume the same skill files where their
-runtime supports them.
-
-Prefer the host's native plugin flow or a tagged release archive with a verified
-SHA-256 checksum. Never pipe a remote installer directly to a shell.
-
-For Claude Code, the native plugin flow is:
-
-```text
-/plugin marketplace add agricidaniel/claude-ads
-/plugin install claude-ads@ai-marketing-hub-claude-ads
+```sh
+python tools/package_cockpit.py --root . --output-dir dist/cockpit-review package
+python tools/package_cockpit.py --root . --output-dir dist/cockpit-review verify
 ```
 
-If you added this marketplace before v2.0.0, Claude Code still holds it under
-the stale local alias `agricidaniel-claude-ads`. Remove that alias, then re-add
-and install:
+Choose a fresh output directory; existing output files are never overwritten.
+The ZIP has one `ads-cockpit/` root and contains a fixed allowlist of companion
+runtime files, this README,
+its original state declaration and MIT license. It excludes Python/core files,
+generated host typings, tests, transcripts, raw captured evidence, client runs,
+private vault material and repository-only release evidence. A packaging test
+checks that every relative import in those files resolves inside the allowlist.
 
-```text
-/plugin marketplace remove agricidaniel-claude-ads
-/plugin marketplace add agricidaniel/claude-ads
-/plugin install claude-ads@ai-marketing-hub-claude-ads
-```
+The two install routes differ. The ZIP above is the reviewed, allowlisted
+package. The marketplace entry `ads-cockpit` has the source
+`./mods/claude-ads-cockpit`, which installs the whole directory as committed,
+including `tests/`, `tsconfig.json` and `types/` beside the runtime files; only
+the generated host typings under `.claude-plugin/types/` are git-ignored. The
+extra files are never loaded as hooks, but they are on disk. The accompanying
+manifest and SHA-256 file contain relative paths and hashes. Building does not
+install, load, enable or publish the companion. Reproducible bytes do not make a
+development archive an approved release.
 
-Or install from a local clone of the public repository:
+The demo writes synthetic runs to a new `claude-ads-demo-<random>` folder under
+the system temp directory (`/tmp` on macOS and Linux). The cockpit cleans up its
+isolated demo folder when you hide the cockpit, leave the demo, or end the
+session; if a session ends abruptly, you can safely remove leftover folders with
+that prefix. They hold made-up data only.
 
-```bash
-git clone https://github.com/AgriciDaniel/claude-ads.git
-cd claude-ads
-bash install.sh --source=local
-```
+Rollback starts with `/ads-cockpit hide`, then disable the companion through the
+host's plugin controls. To uninstall, remove only this companion's separately
+selected package using that host's ownership-aware removal flow. If the host
+cannot show exact owned files, stop for manual review. Retain the core, skill,
+client run directories and generated reports/receipts. No broad skill-name glob
+or profile cleanup is needed.
 
-Select another standalone host explicitly:
+For source-checkout documentation, see the [user guide](../../docs/cockpit/user-guide.md),
+[compatibility limits](../../docs/cockpit/compatibility.md) and
+[proposed roadmap](../../docs/cockpit/roadmap.md). These guides are repository
+resources and are not copied into the small optional archive. Local kit checks
+cannot establish terminal/Desktop painting, Windows/macOS native behavior,
+market readiness or product release readiness.
 
-```bash
-bash install.sh --target=codex --source=local
-bash install.sh --target=gemini --source=local --no-deps
-```
+## What is and is not verified
 
-PowerShell uses the same managed ownership model:
-
-```powershell
-git clone https://github.com/AgriciDaniel/claude-ads.git
-Set-Location claude-ads
-.\install.ps1 -Source local
-```
-
-Managed dependencies support CPython 3.11 and 3.12 on the declared Linux,
-macOS, and Windows wheel matrix. Unsupported interpreters fail before the
-destination changes. Use `--no-deps` or `-NoDeps` for a skill-only install.
-
-Browser capture requires an operator-installed Playwright browser payload. PDF
-rendering requires the host's WeasyPrint and Pango system libraries. These are
-documented in the
-[external runtime dependency manifest](control-plane/manifests/external-runtime-dependencies.json).
-
-Uninstall only manifest-owned files:
-
-```bash
-bash uninstall.sh --target=claude
-```
-
-The PowerShell equivalent is `uninstall.ps1`.
-
-## Architecture
-
-<p align="center">
-  <img src="assets/diagrams/architecture.svg" alt="One conductor dispatches platform and cross-platform workers, then validates and renders a canonical JSON bundle" width="100%">
-</p>
-
-One conductor owns scope, policy, aggregation, and final artifacts. Workers
-analyze bounded slices and return schema-valid findings. Required-worker failure
-makes the run partial. It is never silently presented as a complete audit.
-
-The canonical result is versioned JSON. Markdown, HTML, and PDF are renderings
-of the same validated run bundle.
-
-## Scoring and evidence
-
-<p align="center">
-  <img src="assets/diagrams/ads-health-score.svg" alt="Health and evidence coverage remain separate; scoring requires an approved platform profile" width="100%">
-</p>
-
-Controls use `pass`, `fail`, `unknown`, or `not_applicable`.
-
-- Health, evidence coverage, regulatory exposure, and opportunities stay separate.
-- Unknown controls reduce evidence coverage without changing known health.
-- Coverage of 80% or more is graded, 60 to 79% is provisional, and below 60%
-  is insufficient evidence.
-- Optional, beta, premium, unavailable, and ineligible features stay unscored.
-- A disabled or unapproved platform profile produces no health score.
-- A failed platform is excluded from portfolio scoring and makes the run partial.
-
-See the [scoring reference](ads/references/scoring-system.md) and production
-implementation in `claude_ads_core/scoring.py`.
-
-## Account safety
-
-All adapters are read-only by default. Applying a change requires:
-
-1. A tested and enabled capability for the exact operation.
-2. Explicit account and object IDs.
-3. A human-readable before and after diff with blast radius.
-4. Owner approval within account-defined ceilings.
-5. An idempotency key, audit destination, rollback, and verification window.
-6. Verification that remote state still matches the mutation precondition.
-
-Missing ceilings mean no write. Permanent deletion is not supported in v2.
-Credentials belong in environment variables, an OS keychain, or an approved
-secret manager. They never belong in the repository, profiles, reports, or logs.
-
-## Evidence and release controls
-
-The public-safe `control-plane/` records product boundaries, dated sources,
-claims, capabilities, safety rules, privacy rules, ecosystem decisions, and
-release requirements.
-
-- No source means no current platform claim.
-- No implementation, fixture, and test means no capability claim.
-- No approval and rollback means no account mutation.
-- No independent verification means no release.
-
-See the [release requirements](control-plane/RELEASE_REQUIREMENTS.md) and
-[publishing policy](control-plane/PUBLISHING_POLICY.md).
-
-## Development
-
-Create a virtual environment and run the complete suite:
-
-```bash
-python3.12 -m venv .venv
-.venv/bin/python -m pip install --no-deps -e .
-.venv/bin/python -m pip install --require-hashes --only-binary=:all: -r requirements.lock
-.venv/bin/python -m pip install --require-hashes --only-binary=:all: -r requirements-dev.lock
-.venv/bin/python -m pip install --require-hashes --only-binary=:all: -r .github/requirements-schema-tests.lock
-.venv/bin/python -m pip check
-.venv/bin/python -m pytest -q
-```
-
-Useful focused checks:
-
-```bash
-python -m claude_ads_core --version
-python -m claude_ads_core validate finding path/to/finding.json
-bash -n install.sh uninstall.sh
-```
-
-## Repository map
-
-```text
-ads/                  main skill, interface metadata, and shared references
-skills/               platform and lifecycle skills
-agents/               platform, cross-platform, research, and verifier workers
-claude_ads_core/      typed contracts, adapters, validation, and scoring
-control-plane/        evidence, capability, safety, maturity, and release state
-scripts/              browser, creative, reporting, and release helpers
-evals/                routing and behavioral evaluation cases
-tests/                deterministic, security, installer, and adapter tests
-```
-
-## Contributors and acknowledgments
-
-Claude Ads benefits from community bug reports, feature requests, and proposed
-fixes. Thank you to the following contributors whose work informed v2.0.2.
-Some proposals were independently implemented or superseded; these credits
-recognize the contribution without implying that every submitted patch was merged.
-
-| Contributor | Contribution | Discussion |
-| --- | --- | --- |
-| [@principisimone-sys](https://github.com/principisimone-sys) | Search and DSA overlap request | [#65](https://github.com/AgriciDaniel/claude-ads/issues/65) |
-| [@HarKro753](https://github.com/HarKro753) | Meta account, Pixel, and conversion cold-start request | [#53](https://github.com/AgriciDaniel/claude-ads/issues/53) |
-| [@plcosta](https://github.com/plcosta) | Marketplace case-normalization report and proposed documentation fix | [#17](https://github.com/AgriciDaniel/claude-ads/issues/17), [#18](https://github.com/AgriciDaniel/claude-ads/pull/18) |
-| [@ulises2k](https://github.com/ulises2k) | Stale marketplace-alias installation report | [#56](https://github.com/AgriciDaniel/claude-ads/issues/56) |
-| [@kutzki](https://github.com/kutzki) | Windows dependency-lock and older-install update report | [#57](https://github.com/AgriciDaniel/claude-ads/issues/57) |
-| [@SamaEducationalCo](https://github.com/SamaEducationalCo) | Misleading grades after failed landing-page analysis | [#61](https://github.com/AgriciDaniel/claude-ads/issues/61) |
-| [@Bortlesboat](https://github.com/Bortlesboat) | Proposed landing-page analysis failure fix | [#66](https://github.com/AgriciDaniel/claude-ads/pull/66) |
-| [@gabbyran2026-gif](https://github.com/gabbyran2026-gif) | Proposed target-lock test subprocess fix | [#58](https://github.com/AgriciDaniel/claude-ads/pull/58) |
-| [@AbundantASG](https://github.com/AbundantASG) | Proposed scoped target-lock test subprocess fix | [#59](https://github.com/AgriciDaniel/claude-ads/pull/59) |
-| [@hendrixfreire](https://github.com/hendrixfreire) | Sensitive-file ignore-pattern report | [#32](https://github.com/AgriciDaniel/claude-ads/issues/32) |
-| [@josefresco](https://github.com/josefresco) | Non-actionable Smart Conversions removal advice report | [#50](https://github.com/AgriciDaniel/claude-ads/issues/50) |
-| [@dead-simba](https://github.com/dead-simba) | Request to revisit Meta architecture guidance | [#15](https://github.com/AgriciDaniel/claude-ads/issues/15) |
-| [@c6zks4gssn-droid](https://github.com/c6zks4gssn-droid) | Repository-tooling proposal, including CodeQL | [#29](https://github.com/AgriciDaniel/claude-ads/pull/29) |
-
-See [CONTRIBUTING.md](CONTRIBUTING.md) to report a problem or propose a change.
-
-## Privacy
-
-Client data, raw private research, captured prompts, credentials, account
-exports, and agent transcripts must never enter Git history, reports, or release
-archives. Keep credentials in environment variables, an OS keychain, or an
-approved secret manager.
-
-## License
-
-Original Claude Ads code and documentation are available under the MIT License.
-Third-party APIs, trademarks, documentation, and cited artifacts remain subject
-to their own terms. Review the [source ledger](control-plane/manifests/source-ledger.json)
-and [third-party notices](THIRD_PARTY_NOTICES.md) before importing external work.
+Verified here by `claude plugin validate --strict` and `claude plugin test`
+(Claude Code 2.1.296): the manifest, the static hook inventory, drawing-tree
+validity on terminal and Desktop surfaces, hook behavior with stubbed host
+calls, and launcher isolation tests on Linux. Not verified: real terminal or
+Desktop painting, Windows and macOS behavior, the options dialog, and how a live
+`--plugin-dir` session behaves. Test stubs stand in for the host, so none of
+these checks loaded the mod in a real session.

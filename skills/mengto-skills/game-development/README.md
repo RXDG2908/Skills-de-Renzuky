@@ -8,6 +8,24 @@ Start with the narrowest matching skill. Combine skills only when the task cross
 
 | Need | Start with |
 | --- | --- |
+| [Design an Environmental Mystery](design-an-environmental-mystery/SKILL.md) | Place physical clues, track discoveries and reward a deduction with an optional Easter egg. |
+| Lay out a Japanese port town, tram-side market and hillside temple around a driving route | [Japanese driving towns](build-japanese-driving-towns/SKILL.md) |
+| Fit wheels and paint in the garage and carry each car’s saved build onto the road | [Custom car garages](build-custom-car-garages/SKILL.md) |
+| Build first-person sword and casting hands, or fix wrist stretch and contact timing | [First-person spellblade](build-first-person-spellblade/SKILL.md) |
+| Fit the compass, portrait, skill slots and logo around a moving first-person view | [Wayfinder HUD](build-wayfinder-hud/SKILL.md) |
+| Make fish respond to casts, upgrade gear and settle catches | [Fishing](build-game-fishing/SKILL.md) |
+| Turn ingredients into meals that change villager work rates | [Cooking](build-game-cooking/SKILL.md) |
+| Plant seasonal crops and fruit trees, water beds and harvest by hand | [Farming](build-game-farming/SKILL.md) |
+| Fit modular houses, gates, walls and bridges to playable terrain | [3D structures](site-3d-game-structures/SKILL.md) |
+| Keep glass inspectors and controls legible over moving scenery | [Glass game UI](design-glass-game-hud/SKILL.md) |
+| Time building, harvesting and mining sounds to the action | [Game sound effects](author-game-foley/SKILL.md) |
+| Blend terrain materials around slopes, shorelines and snow | [3D landscape textures](texture-3d-game-landscapes/SKILL.md) |
+| Assemble structures in stages and hand off to the playable model | [3D build animation](animate-3d-construction/SKILL.md) |
+| Turn an approved character image into a Tripo master, rig and grounded idle | [image-to-3d-character](image-to-3d-character/SKILL.md) |
+| Design an original character and make a clean turnaround sheet plus the front and back views image-to-3D needs | [character-turnaround-sheet](character-turnaround-sheet/SKILL.md) |
+| Choose generated (H3.5) vs Smart Mesh, rig, and play idle, walk and run with cross-fades in three.js | [image-to-rigged-character](image-to-rigged-character/SKILL.md) |
+| Model a procedural Three.js fleet from measured body sections | [model-procedural-3d-cars](model-procedural-3d-cars/SKILL.md) |
+| Build a retrofuturistic port or city around a playable driving route | [build-retrofuturistic-3d-worlds](build-retrofuturistic-3d-worlds/SKILL.md) |
 | Build a complete playable vertical slice | [`build-isometric-arpg`](build-isometric-arpg/SKILL.md) |
 | Match a photoreal first-person interior to reference and verify the look during play | [`build-ultra-realistic-game-interiors`](build-ultra-realistic-game-interiors/SKILL.md) |
 | Author readable flat-world routes and motivated lighting | [`author-game-levels`](author-game-levels/SKILL.md) |

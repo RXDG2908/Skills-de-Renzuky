@@ -265,7 +265,7 @@ def create_argument_parser() -> argparse.ArgumentParser:
              "variant with line number + context window, and lists no-hit entries "
              "so 'scanned and absent' is distinguishable from 'never scanned'. "
              "Replaces the manual per-trap grep loop in the native pass's "
-             "trap-scan step."
+             "trap-scan step. Run separately from write commands."
     )
     parser.add_argument(
         "--context-file",
@@ -281,7 +281,8 @@ def create_argument_parser() -> argparse.ArgumentParser:
         help="Measure TERM's real-meaning frequency across --corpus before "
              "deciding a dictionary rule: per-file counts + sampled context "
              "windows, with the verdict criterion attached. Advisory — the "
-             "operator reads the samples and decides; the probe never blocks."
+             "operator reads the samples and decides; the probe never blocks. "
+             "Run separately from write commands."
     )
     parser.add_argument(
         "--corpus",
@@ -461,7 +462,7 @@ def create_argument_parser() -> argparse.ArgumentParser:
         "--dry-run",
         dest="dry_run",
         action="store_true",
-        help="Dry run mode (no actual changes)"
+        help="Preview the input workflow or audit-log cleanup without replaying shared writes"
     )
     parser.add_argument(
         "--archive-file",
@@ -561,7 +562,9 @@ def create_argument_parser() -> argparse.ArgumentParser:
         help="Re-anchor pending item(s) whose transcript drifted or moved since "
              "enqueue: refresh line/context verbatim from the current file; when "
              "the file is gone, search --reanchor-root (and the recorded parent "
-             "dir) for *.md containing the original text and re-point it"
+             "dir) for *.md containing the original text and re-point it. "
+             "Batch JSON reports complete/requested_ids/failed; partial failure "
+             "keeps exit 0, so inspect complete and error rather than exit alone"
     )
     parser.add_argument(
         "--reanchor-context-offset",
@@ -613,9 +616,11 @@ def create_argument_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--note",
         dest="review_note",
-        help="Free-text note recorded with the verdict. With --add of a "
-             "person-name mapping it doubles as the authority-evidence "
-             "channel the name-convergence guard reads (roster 行 / 群 "
+        help="Free-text note recorded with the verdict, or persisted to "
+             "corrections.notes when passed with --add (whitespace-only "
+             "values clear the note). With --add of a person-name mapping "
+             "it also doubles as the authority-evidence channel the "
+             "name-convergence guard reads (roster 行 / 群 "
              "displayName+nickName 双读 / 用户裁决 / 音证)"
     )
     parser.add_argument(

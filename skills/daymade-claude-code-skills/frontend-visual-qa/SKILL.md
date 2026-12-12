@@ -273,7 +273,12 @@ load the reference's
 [Data-bearing Demo states](references/browser-driving-and-observation-traps.md#data-bearing-demo-states)
 recipe before judging the state.
 
-For a loading-speed claim, read §2's performance-comparison boundary before measuring.
+For a slow or blank first open or a loading-speed claim, follow the
+[cache and timing comparison](references/browser-driving-and-observation-traps.md#separate-freshness-checks-from-performance-comparisons)
+on the requested browser URL.
+
+For a layout jump or lost selection when switching objects, dates, or views,
+use the [pending-response transition check](references/browser-driving-and-observation-traps.md#check-layout-and-selection-during-a-pending-response).
 
 For hidden-page polling, read that reference's **Verify polling stops in a genuinely
 hidden page** recipe before testing; media focus emulation cannot establish that policy.
@@ -287,11 +292,13 @@ For a scripted sweep, first prove the target state is reproducible with one of:
 Otherwise label the run a **fresh-session diagnostic**, not a pass.
 
 When the audit must sign in to a SPA, when scripted login fails or bounces back
-to the auth route, or when the target runs on localhost behind shell proxies,
-load
+to the auth route, when the target runs on localhost behind shell proxies, or
+when green unit tests miss runtime provider crashes or high-cardinality toolbar
+overflow, load
 [references/auth-session-and-environment-traps.md](references/auth-session-and-environment-traps.md)
 before filing any login/network finding — those failures are usually the
-driving harness or the environment impersonating a product defect.
+driving harness, environment, or low-cardinality mock setup impersonating or
+hiding a real defect.
 
 After authentication, do not drive from remembered sidebar labels or assume the
 target navigation is already mounted. Record the final URL, a short visible body
@@ -323,6 +330,9 @@ and inspect the affected text positions rather than accepting scroll movement al
 Before judging wheel-driven pan/zoom sensitivity, load the same reference's
 **Wheel requests are not browser-received wheel events** recipe; compare movement
 with received input rather than the harness request.
+On narrow mobile viewports with a secondary view, drawer, or full-screen reader open,
+run the [mobile secondary-view persistent navigation check](references/browser-driving-and-observation-traps.md#mobile-secondary-views-must-preserve-live-access-to-persistent-navigation)
+so fixed overlays or over-broad `inert`/`aria-hidden` isolation cannot silently trap navigation.
 
 For a promised continuous same-map overview-to-detail interaction, load
 [Continuous zoomable maps](references/journey-and-page-contracts.md#continuous-zoomable-maps)
@@ -349,6 +359,9 @@ cluttered, including feedback such as “还有 AI Slop”, use the
 whole-path findings, including the declared controls, deks and expanded summaries,
 against failing and healthy cases. These supplement the existing necessity check,
 not a style score.
+
+For multi-round visual polish, use the [double-blind critique and convergence stop gate](references/history-derived-checklist.md#double-blind-visual-critique-and-convergence-stop-gate)
+and the [visual and responsive craft checks](references/history-derived-checklist.md#visual-and-responsive-craft-checks).
 
 Some defects produce no diagnostic anywhere: a global reset outranking a
 component's own styles, a library renaming its internal DOM classes so whole
@@ -488,6 +501,9 @@ affected routes with `visual_layout_audit.mjs` or the canonical harness and
 **open every cited screenshot**; an unopened screenshot or a clean
 `summary.json` cannot support “looks correct.”
 
+For public pages, run the [visual census assertions](references/silent-degradation-and-evidence.md#1h-public-page-visual-census-assertions)
+in the project's browser harness alongside the structural sweep.
+
 Run the probe regressions from a project that already provides Playwright:
 
 ```bash
@@ -508,6 +524,10 @@ static assets; do not report custom-domain HTML as an exact-byte pass. Never
 patch the verifier in memory to hide the profile difference.
 
 ### 5. Exercise Journeys And Outputs
+
+When an action can start parallel reads of the same endpoint, use the
+[parallel response check](references/browser-driving-and-observation-traps.md#bind-parallel-responses-to-the-action)
+before interpreting an empty result or timeout.
 
 For changed data-bound contribution views or multi-item reads, apply the linked
 journey contract's bounded-window coverage, visible contribution and mixed-result
@@ -551,19 +571,28 @@ Also verify, when applicable:
 - share -> copied/opened URL -> refreshed recipient state;
 - file picker/dialog -> visible open/cancel/select path -> recovered app state;
 - print/PDF -> real Chrome preview -> nonblank pages;
+- sandboxed iframe assets & `target="_blank"` popups -> verified against
+  production-equivalent HTTP security headers (CSP / CORP / COOP, not a
+  header-stripped dev server) -> embedded media loads without `NotSameOrigin`
+  errors and opened tabs render real content instead of
+  `chrome-error://chromewebdata/`;
 - Electron/native -> canonical app process/window -> native controls and shell.
 
-For a media library, evidence/review viewer or a video-download complaint, load
+For a media library, evidence/review viewer or a video/file-download complaint, load
 [media playback and output cases](references/media-playback-and-output.md)
 before choosing samples. It covers poster-to-playback geometry, portrait/landscape,
-image notices, compatible previews, source identity, seeking and actual downloaded bytes.
+image notices, compatible previews, source identity, seeking and actual downloaded
+bytes (including raw-byte UTF-8 BOM verification for CSV exports).
+For a download that moves from an embedded browser to a system browser, follow
+the same reference's [native handoff check](references/media-playback-and-output.md#embedded-to-system-browser-downloads).
 
 Load
 [references/journey-and-page-contracts.md](references/journey-and-page-contracts.md)
 when the audit includes state transitions, authorization, modes,
 summary-to-detail disclosure, provider/model/runtime truth, routes, transient states, overlays, browser
 outputs, native shells, landing/deck/browser tool/game artifacts, dashboards,
-design-system artifacts, GIS/maps, or review tools.
+design-system artifacts, GIS/maps, or review tools. For same-page map scope
+changes, use [Same-Page Scope Switches](references/journey-and-page-contracts.md#same-page-scope-switches).
 
 For citation markers that promise original evidence, run that reference's
 **Cited Source Inspection** against the actual text, image or PDF and its return path.
@@ -739,8 +768,10 @@ check the available agent tools can perform.
 - references/markdown-reader-handoff.md — complete-figure comparison in the actual
   Markdown reader, dependency diagnosis and authorized readable-image repair.
 - references/auth-session-and-environment-traps.md — authenticated-SPA login and
-  post-login navigation driving traps plus environment hijack diagnostics
-  (proxy, CSP entry point, server-log triangulation).
+  post-login navigation driving traps, environment hijack diagnostics
+  (proxy, CSP entry point, server-log triangulation), and headless SSR/dev-server
+  capture-harness traps (file-watcher stalls, virtual HTML preambles, visible
+  image decode/readiness waits).
 - references/data_viz_tier_and_token_audit.md — conditional data-viz,
   reference-tier, token, and palette audit.
 - references/interaction-complexity-and-motion.md — UX complexity-elimination

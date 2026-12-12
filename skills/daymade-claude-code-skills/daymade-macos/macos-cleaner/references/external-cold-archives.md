@@ -50,6 +50,9 @@ Do not overwrite an image, reformat the card or force-unmount an occupied volume
 A sparse image's maximum size does not reserve physical storage. Apply the entry's
 copy budget to retained payloads and retry partials; keep the declared reserve on
 both the outer filesystem and inner archive volume before every stage.
+Never add the available space on the outer removable volume to the available
+space on the mounted `.sparsebundle` volume. Both draw from the same physical
+backing storage.
 
 Store physical-volume and inner-archive UUIDs outside the Skill. Build the runtime
 connection command from those identities: resolve the physical UUID to its current
@@ -136,6 +139,23 @@ operation, before/after identities and data-relevant state establish that no
 payload changed. Otherwise recheck the affected content. Bind reusable evidence
 to its source/destination identities and inputs; unexplained drift invalidates
 the affected result, not every unchanged result in the archive.
+
+## Cut over a running job's storage
+
+Use the owning job's configuration and operating guide when it writes new data
+between runs or uses several roots. Resolve every effective write path and the
+reader's entry. Bind the destination to its volume identity before downloads
+start, and verify each scheduled entry stops with an actionable error if the
+volume is absent or replaced. Resume the job through its normal entry and check
+that real new work lands on the destination.
+
+Keep verified historical data in the same storage arrangement. Compare the
+scoped originals and preserve state needed for the next run. Open a historical
+sample through the actual reader. If the source is a hydrated Git LFS checkout,
+use `git-safety-net`'s recovery playbook for pointer-only retirement. Preserve
+still-shared or unverified objects. Read back free space on the same internal
+volume after authorized retirement, following [allocation and mixed free-space
+windows](growth_attribution.md#target-allocation-and-mixed-free-space-windows).
 
 ## Switch the entry and retire only the redundant internal copy
 

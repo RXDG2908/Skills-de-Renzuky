@@ -37,6 +37,10 @@ answer is another hook. First complete the **Loop Contract** in rule 7 and read
 [pitfall #36](references/hook_pitfalls.md#36-a-self-applied-review-rule-can-loop-without-any-hook).
 The loop may be created entirely by an agent repeatedly applying a prose rule.
 
+For repeated blocks caused by inspection errors, use the
+[inspection failure triage](references/effect-and-cost-audit.md#triage-repeated-inspection-failures)
+when the failure recurs.
+
 For an existing hook's usefulness, duplicate behavior or cost, follow the
 [read-only effect and cost audit](references/effect-and-cost-audit.md) before
 consolidating or retiring it. Keep configured handlers, observed processes,
@@ -368,6 +372,9 @@ real matching event in a fresh native session. A dangling link can silently disa
 a guard; use bounded deployment/liveness checks (rule 4; Pattern C in
 [references/hook_patterns.md](references/hook_patterns.md)).
 
+When the host registers a shared dispatcher, follow
+[consumer readback](references/hook_pitfalls.md#78-a-consolidated-dispatcher-hides-the-hook-target-from-top-level-settings).
+
 ### 4. Registration is per-profile — converge ALL profiles, release via a HUMAN gate
 
 - **There are two registration surfaces, and the health check probably only
@@ -408,7 +415,19 @@ a guard; use bounded deployment/liveness checks (rule 4; Pattern C in
   same failure. Keep one SSOT classifier behind thin per-host adapters instead of
   duplicating detection logic, note that already-running sessions may not hot-reload
   newly added hook files, and verify interception in a fresh process of each target
-  host (for Antigravity, a fresh `agy -p` run).
+  host (for Antigravity, a fresh `agy -p` run). For Antigravity `PreInvocation`
+  reminders and `Stop` continuations, follow the
+  [turn-scoped transcript and termination checks](references/hook_pitfalls.md#75-antigravity-stop-can-continue-without-setting-continuationactive).
+  For porting Claude write or Stop hooks to Codex, follow the
+  [Codex `apply_patch` and rollout JSONL checks](references/hook_pitfalls.md#79-porting-a-claude-hook-matcher-and-transcript-parser-verbatim-to-codex-leaves-a-trusted-dead-hook).
+  For two-stage LLM-backed `Stop` judges (fail-open on missing transcripts,
+  Codex system-wrapper filtering, tool-error context, and strict sibling-only
+  standalone adapters), follow
+  [Pitfall 82](references/hook_pitfalls.md#82-llm-backed-stop-judges-loop-on-transcriptless-fallback-keys-and-codex-response_item-system-wrappers).
+  For hardening those judges against rationalization capture, hot-path ReDoS or
+  outbound secret leaks, zero-risk negation traps, and silent standalone-copy
+  or route drift, follow
+  [Pitfall 83](references/hook_pitfalls.md#83-llm-backed-stop-judges-suffer-rationalization-capture-hot-path-redos-secret-leaks-and-silent-copy-or-route-drift).
 - **If the guard needs a release valve, make it a *human* gate, not an env var.**
   A static `GUARD_OK=1` escape hatch is no gate — the model can set the env var
   itself. Use a native macOS dialog (`osascript` — the model can't click);
@@ -823,7 +842,10 @@ enforcement you actually need, not simply the first one.
    you demanded is usually what moves the operand you compare against.
    This content-SHA key is correct for a one-shot receipt gate. It does **not**
    redefine an agent-review lineage: commits created by that lineage's
-   remediation remain under its original key and original budget.
+   remediation remain under its original key and original budget. Key on the
+   unit of remediation, not the batch: a batch-derived key churns whenever any
+   member resolves, making the surviving member's earlier receipt invisible —
+   see [Pitfall 84](references/hook_pitfalls.md#84-sha-based-unpushed-predicates-false-positive-on-squash-merges-batch-keyed-acks-churn-and-the-printed-remedy-doesnt-match-the-repo).
    ⚠️ If the **model** can create the receipt, this is rule 4's retired
    `GUARD_OK=1` escape hatch wearing a new hat. Have it written by something the
    model doesn't drive (the reviewer subagent's own output file, a git note), or
@@ -849,6 +871,12 @@ enforcement you actually need, not simply the first one.
      exit 0                              # explicit capped stop, not silent success
    fi
    ```
+
+   The heredoc assumes the shell can write any temporary files it needs.
+   On write-denying hosts such as stock macOS `/bin/bash` 3.2 in a read-only
+   sandbox, use a standalone Python helper to emit the cap JSON and `printf` for
+   literal warnings. See [Pitfall 77](references/hook_pitfalls.md#77-bash-32-drops-hook-warnings-when-it-cannot-create-redirection-temp-files).
+   The counter still needs a writable state location.
 
    Crude, and deliberately blind to whether R actually happened — but *finite*,
    which is the property that was missing. Do **not** substitute `$$` or `$PPID`:

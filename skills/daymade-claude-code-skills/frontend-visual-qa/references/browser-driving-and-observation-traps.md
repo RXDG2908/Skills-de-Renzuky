@@ -172,6 +172,18 @@ the route/action, device/browser, build identity and cache conditions with that 
 those conditions comparable across runs; for a version comparison, identify the intended build
 difference explicitly. A cache-disabled freshness check is a different condition from ordinary use.
 
+For a blank or slow first open, navigate in the real browser to the exact reported URL,
+including its query and fragment. For a comparison, hold the actor, data state, access path,
+and HTTP cache policy fixed unless one is the explicit change under test. If the URL opens an
+item inside a list or board, time until the requested item is visible and the intended action is
+usable. Record warm return separately. When the first open times out, retain the visible state
+and the elapsed lower bound until which it stayed that way.
+
+Use the browser request timeline to report separately the navigation document's response time,
+the scripts and styles needed to render, and the data requests needed for the selected item.
+Use their ordering and timings to narrow the delay. A healthy service endpoint confirms only
+its own response. If a request category cannot be observed, leave its contribution unknown.
+
 Inspect the whole resource path needed to reach that endpoint, including the main application and
 later lazy-loaded reader resources. Retain observed transferred bytes and the browser/tool's cache
 indicators when available; missing timing/cache evidence stays unknown. A warm reader resource says
@@ -190,6 +202,20 @@ observed body-ready time. Do not label the whole visit warm/cold or compare its 
 with another visit's application startup time. If both visits instead measure the same body-ready
 endpoint under matched, evidenced conditions, report that scoped comparison without requiring
 unrelated performance experiments.
+
+Timed map/canvas example: declare a five-second budget for a usable map, then record navigation
+start as `t0`. Capture a frame with a timestamp on the same clock; an inspected frame at
+`t0 + 4.6 s` showing the real base map or reference linework, readable labels and actual data
+markers establishes an upper bound of 4.6 seconds for that visible endpoint. A shell, canvas-ready
+event or markers on a blank background does not pass it. A first passing frame after the budget
+cannot establish an earlier pass. Preserve the timed frame even if human inspection happens later.
+
+Time the intended marker click separately: record click dispatch and the resulting readable detail
+state, without including the auditor's screenshot-review delay. For comparisons, keep actor,
+viewport, data, route and stated HTTP cache policy fixed; disabled HTTP cache does not establish
+that every cache was cold. If the request timeline omits worker-fetched tiles or other assets,
+leave their timing and cache contribution unknown. Stop at the named journey and conditions;
+this example does not require benchmarking every session.
 
 ## 3. `file://` is not drivable by browser-extension tooling
 
@@ -345,6 +371,21 @@ exit and check its exit status. "Not reached yet" and "no result" are
 indistinguishable from the outside, and reporting the former as the latter is a
 fabricated negative.
 
+### Bind parallel responses to the action
+
+When one gesture queries several sources through one endpoint, arm the wait
+before the gesture and match the request that serves the active view. Match the
+origin, method, path and distinguishing query or body fields. Include the
+submitted term, source mode or selected object when they determine the result.
+Read back the rendered outcome for that view and identity.
+
+For a known matching item, exercise the case where an auxiliary search returns
+HTTP 200 with an empty list before the active search returns the item. The wait
+must stay open for the active search. Use an empty response from the active
+source to verify the real empty case. If the active request cannot be
+identified, leave that response assertion unverified and inspect the view
+before judging the application.
+
 ### Background screenshot failure does not establish a page failure
 
 When a screenshot times out or a hidden native-window capture is blank, the
@@ -363,6 +404,22 @@ unverified and continue independent work. Do not raise a window, send global
 input, change permissions or upgrade the browser as an automatic recovery. A
 background-only instruction excludes foreground recovery. Later successful
 capture proves that path works now, not the unique cause of the earlier failure.
+
+### Check layout and selection during a pending response
+
+In an isolated browser regression, reproduce the user's starting viewport,
+scroll position, and selected object. Hold only the next view's relevant
+request before switching the date, object, or view. Once the new selection is
+visible and the request is pending, check the scroll position or anchor,
+selection, and which content is shown against the expected interaction.
+For example, stable date navigation can keep the review position and selected
+variant while displaying the new date's loading state.
+
+Release the request in test cleanup even if the pending assertion fails. On a
+passing run, check the same layout and selection again after the response and
+verify that the result belongs to the new selection. Report the viewports and
+the two observed states. Keep the isolated delay as regression evidence, and
+use the live journey for any claim about production behavior or speed.
 
 ## 8. A hidden tab defers media loads — the request is never sent
 
@@ -576,6 +633,28 @@ If received events cannot be observed, leave the sensitivity cause unverified;
 do not alter product gain to compensate for the driving harness. The gesture
 recipe in [Embedded Readers And Semantic Zoom](journey-and-page-contracts.md#embedded-readers-and-semantic-zoom)
 owns the separate physical-trackpad evidence boundary.
+
+### Mobile secondary views must preserve live access to persistent navigation
+
+Passing contrast, overflow, and touch-target checks on a mobile home/list screen
+does not prove the interactive journey works. Secondary views, full-screen
+readers, and drawers routinely trap narrow viewports (`390×844`, `320×568`) via
+two stacked defects that static screenshots hide: a `position: fixed` overlay
+physically covering the top navigation bar, and background-isolation code
+marking the persistent navigation slot `inert` or `aria-hidden="true"`.
+
+After clicking from a list/home view into a secondary view or reader on a narrow
+viewport, verify all three properties on the persistent navigation/exit control
+before calling the flow green:
+
+1. **Hit-target check**: `document.elementFromPoint(cx, cy)` at the control's
+   visible center resolves to the control itself (or its descendant), not a
+   fixed backdrop or reader container.
+2. **Interactivity check**: neither the control nor any ancestor carries
+   `inert` or `aria-hidden="true"`.
+3. **Behavioral exit**: clicking the control actually opens the navigation
+   drawer/menu or returns cleanly to the prior view with zero console/page
+   errors.
 
 ## 9. Virtual time fast-forwards timers, not I/O
 

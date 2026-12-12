@@ -1,15 +1,11 @@
-# Restore mechanics: why paste-based reopen and how it stays honest
-
-Earlier CLI/System Events probes: Ghostty 1.3.1 on macOS, 2026-10-04.
-Current scripting-dictionary and live restore probes: Ghostty 1.4.0 on macOS,
-2026-11-18.
+# Restore mechanics for session reopen and tab layout
 
 ## Current native observation boundary
 
 | Observed path | Observation and scope |
 |---|---|
 | `ghostty +new-window` CLI action | `+new-window is not supported on this platform` (verified) |
-| AppleScript tab dictionary / System Events | Ghostty 1.4.0 exposes windows → tabs → terminal surfaces; each terminal exposes `tty`, and each tab exposes a writable `name override` plus `select tab`. Its `perform action` command accepts the native `move_tab:<relative-offset>` action on a terminal for existing-tab reordering. Join TTYs to manifest session IDs for exact title/order targeting. Keystroke paste still opens sessions; title writes, tab moves and selection need no synthesized keys. |
+| AppleScript tab dictionary | `select tab` has no single-event atomic compare-and-select operation. Use window and tab IDs, terminal TTYs, tab-level `name override` and `move_tab:<relative-offset>` to verify process bindings, titles and order. The [native adapter](../scripts/ghostty_windows.py) owns target checks. |
 | Kimi native AX observation | a later live probe exposed `AXTabGroup`, tab titles and selected `AXRadioButton` values; use these for observation, not as proof of a complete session-to-window map |
 | `AXUIElement` / `AXValue` readback & overflowed `AXTabGroup` | Ghostty `SurfaceView` backs `AXValue` with `cachedScreenContents` (`500 ms` TTL); reading `AXValue` within `500 ms` of synthetic or remote input can return stale pre-input text and trigger false-negative retries—wait `>500 ms` (e.g., `650 ms`) or cross-check `/dev/ttys*` `atime`. When native tabs overflow window width, `AXTabGroup` child indices shift as tabs scroll (and the visible button count can be smaller than total tabs); re-bind by tab title, window ID, or TTY/SID rather than reusing a prior round's numeric index. |
 | Kimi computer-use side-channel check of a snapshot | window titles carry `<task> | <project>`, matchable against each session's manifest cwd; tab titles carry no session id, so this proves recorded sessions are visibly real, never a per-ID map. Targetable-window listings can omit minimized/other-Space windows that the AX tree still names, and a window leaving the visible list says nothing about process liveness — re-run `check` after observing window changes instead of inferring loss (verified 2026-11-08: a window left the targetable list while every recorded session stayed present) |
@@ -17,8 +13,8 @@ Current scripting-dictionary and live restore probes: Ghostty 1.4.0 on macOS,
 
 Keep the batch-helper boundary separate from platform capability. A captured
 `windows` block records the observed window/tab/terminal tree. The helper restores
-relative order and custom tab titles only for an unambiguous single-window tree
-with one terminal per mapped session. Multi-window placement and split geometry
+relative order and custom tab titles when the selected sessions map to one
+window with one terminal per selected tab. Multi-window placement and split geometry
 remain unverified; re-observe the current app and adapter before claiming any
 other capability is unavailable.
 
@@ -31,62 +27,202 @@ not block an authorized process-level restore; retain history readiness as
 unverified and never substitute a prohibited computer-use channel. The batch
 script checks process presence, not Kimi availability or readable history.
 
-1. Verify Accessibility first:
-   `osascript -e 'tell application "System Events" to get UI elements enabled'` —
-   `false` means keystrokes will silently do nothing useful; grant it before
-   restoring sessions.
-2. Apply the entry's [foreground authorization](../SKILL.md#ghostty-interaction-channel).
-   Tell the user to avoid keyboard/mouse input until reconciliation finishes.
-   Per missing session: activate Ghostty → Cmd+T → write reopen command to clipboard →
-   Cmd+V → Return. Tune paste timing only in
+1. Apply the entry's [foreground authorization](../SKILL.md#ghostty-interaction-channel).
+   Tell the user to avoid keyboard and mouse input until reconciliation finishes.
+   On Ghostty 1.4+, keep `macos-applescript` enabled and grant the invoking app
+   macOS Automation permission for Ghostty. The helper creates each tab with its
+   reopen command as startup input in the configured shell and sets
+   `initial working directory` when the saved directory exists. The receipt
+   identifies the new tab and TTY.
+   The next creation checks the same window and the preceding selected tab.
+   `new tab in w` inserts to the right of the selected tab, so returning to the
+   initiating tab between a pilot and a batch puts the batch before the pilot.
+   Chain opens in one invocation or reorder with `move_tab` to keep the pilot first.
+   For the legacy keystroke route on older Ghostty versions, check System Events
+   Accessibility with
+   `osascript -e 'tell application "System Events" to get UI elements enabled'`
+   before the legacy Cmd+T, paste and Return sequence. Its timing lives in
    [`ghostty_session.py::_paste_tab`](../scripts/ghostty_session.py).
-   During a restore run, keyboard/mouse interruption is the main failure mode:
-   an interrupted step leaves an empty tab whose command was never delivered.
-   Stop input on takeover and reconcile read-only; do not restore the previous focus
-   or continue the remaining paste sequence while ownership is lost. The script's
-   notification and paste return values do not implement an ownership lock.
-3. **Auto-reconciliation is the honesty mechanism.** Paste return codes only say
-   osascript itself succeeded; they cannot say the command landed. After the
-   loop, re-enumerate live sessions by UUID and print every missing session with
-   its manual reopen command. Never declare success from paste receipts alone —
-   an interrupted paste can leave a recorded ID absent. Per-tab `SENT (unverified)` is
-   delivery acknowledgement only. Poll live UUIDs for a bounded interval using
-   `--reconcile-seconds`; its default is defined in `main()` and its bounds in
-   `bounded_seconds()` in the linked script above. Exit 1
-   prints unobserved IDs, exact shell-quoted reopen commands, and an invocation
-   restricted to those IDs. Review current retention intent before using it;
-   absence does not establish a failed launch. A rerun skips already-present IDs.
+2. Keep the same [selected archive and IDs](#reconcile-the-current-wanted-set).
+   Stop opening tabs when a native creation is uncertain, the window or tab
+   changes, or the legacy keystroke call fails. Stop further input on human
+   takeover and reconcile read-only. Native process-only restores return to the
+   initiating tab after reconciliation if the restore window and last opened tab
+   are still selected.
+3. In the default active-window route, the helper skips already-live IDs and
+   checks new launches in short batches before opening more tabs. Read the
+   final `auto-check` against the full wanted
+   set. For native creation it also checks that each ID runs on the returned TTY.
+   `--reconcile-seconds` sets the polling budget for each checkpoint and the
+   final full-set check. An in-flight process inventory has its own deadline
+   and can finish after that polling budget expires.
+   Treat `TAB OPENED (session unverified)` on the native route and
+   `SENT (unverified)` on the legacy route as delivery receipts.
+   If a batch remains incomplete, inspect its reported tab ID, TTY and processes
+   before retrying. A created tab may contain a Shell or a startup error. Keep
+   that tab available for inspection, and retry only IDs that are still wanted
+   and absent after a fresh read. Exit 1 includes the applicable manual reopen
+   commands. For a recorded layout, the retry invocation keeps the original
+   selection so previously opened tabs also receive their order and titles.
+   The retry skips their launches. A process-only retry selects the outstanding
+   IDs.
 4. Codex may drop sessions whose rollout left the default tree (`no-artifact`):
    the reopen command is still `codex resume <id>`; treat as best effort.
 5. A host denial of Ghostty UI automation is a boundary, not a transport fault.
    Prepare the manifest and a user-run command; after the user runs it, reconcile
    read-only. Do not use osascript as an alternative to a denied UI tool.
-6. The ordinary batch helper opens missing sessions as tabs in the active window.
+6. The batch helper defaults to opening missing sessions as tabs in the active window.
    Apply the recorded-layout procedure below when the manifest supports it;
    otherwise retain session-list order and report that layout writes are skipped.
    Multi-window placement and split geometry remain outside this helper. Tell the
    user this boundary before a large restore. A separate switch workflow's
    explicit layout selection remains governed by that workflow.
 
+### Choose the recovery archive after an interruption
+
+For a crash or reboot, compare saved snapshot timestamps with the interruption
+time and inspect the coverage of the intended pre-interruption archive. On macOS,
+`sysctl -n kern.boottime` gives the current boot time for a reboot comparison.
+The observer can advance `latest.json` as soon as it saves a changed inventory
+after startup. Use the selected timestamped archive as an explicit `--snapshot`
+through preview, restore and verification. When the latest archive predates a
+crash or forced reboot by hours, inspect `watcher/cycles.jsonl` before assuming
+coverage stopped at the archive timestamp: consecutive `state: "unchanged"`
+rounds with `error: null` and `window_capture: "unavailable"` indicate that
+AppleScript/window capture timed out during a GUI freeze while CLI process
+inventory kept confirming the saved session set stayed unchanged through
+`last_successful_observation_at`. When the archive is missing or
+incomplete, follow [candidate selection](session_liveness.md#select-recovery-candidates-by-a-time-window)
+before filling gaps with verified IDs.
+
+### Backtrack exited tabs across snapshots
+
+When a user exits an interactive CLI (such as `agy` or `claude`) to free memory
+while keeping its named Ghostty tab open as an empty shell, the latest snapshot
+still preserves the tab's `index`, `title_override`, `cwd`, `terminal_id`, and
+`tty` under `windows` with `session: null` (`unmapped_tab_ttys`).
+
+Because Ghostty preserves a terminal surface's `terminal_id` (and `tty`) across
+a foreground TUI exit back to the shell within the same boot cycle, trace each
+empty tab backwards through earlier `snapshots/snapshot-*.json` archives by
+exact `terminal_id` (corroborated by matching `tty`, never by `tty` or title
+alone across reboots) to recover its pre-exit `tool`, `sid`, `cwd`, and
+`restore_command`. Enrich unnamed tabs through the owning read-only history
+reader (`read-claude-code-history` for `agy`/`claude`, `read-codex-history` for
+`codex`).
+
+When the user chooses to reopen those exited sessions alongside the live set in
+the original tab order and custom titles, build a **new** recovery manifest
+(never modifying `latest.json` or historical archives) by merging the traced
+session records into `sessions`, populating `term["session"]` on the matching
+tabs, and retaining `window_tab_mapping: "known"`, `windows.captured: true`,
+and each tab's `title_override`. Verify every `cwd` exists and every `sid` is
+unique, then preview with `restore --snapshot <new-manifest.json> --all --new-window --dry-run`
+before opening.
+
+### Identify an accidentally closed tab
+
+When the user asks which tab was just closed in a live window and what Session
+ID it held, do **not** diff live Ghostty state only against `latest.json`. If a
+scheduled watcher round fired between the accidental close and the user's
+question, `latest.json` already reflects the post-close state and `latest.json -> live`
+reports zero removals.
+
+1. Inspect recent `watcher/cycles.jsonl` timestamps alongside the last several
+   chronological `snapshots/snapshot-auto-*.json` archives.
+2. Diff `terminal_id` sets scoped by `window.id` across **both**
+   `latest.json -> live` (`capture_window_structure` + `join_windows_to_sessions`)
+   **and** consecutive recent snapshot transitions (`prev_snapshot -> next_snapshot`).
+3. Report the closed tab's `window.id`, prior `index` and neighboring tabs,
+   `title_override`/`title`, `tool`, `sid`, `cwd`, and verbatim resume command
+   (resolving conversation title from the owning read-only history reader when
+   the tab had no custom title). Keep the lookup read-only until the user asks
+   to reopen it.
+
+### Diagnose empty-shell tabs after new-window restore
+
+When `restore --new-window` confirms tab creation (`tab_id`, `tty`) but
+`auto-check` or `check --strict` reports `NOT OBSERVED` for one or more IDs,
+inspect `ps -t <tty>` and re-read `capture_window_structure(running_only=True)`
+before retrying:
+
+1. **Tab absent from the recovery window** (especially if observed present in
+   an earlier check): treat as a possible user closure under
+   [wanted-set reconciliation](#reconcile-the-current-wanted-set) and do not
+   reopen automatically.
+2. **Tab still open at an idle shell** (e.g., bare `-/bin/zsh`) with no live
+   copy of that `sid` elsewhere: for an authorized in-place retry without
+   stealing focus, switching tabs, or touching the clipboard, bind the exact
+   live `(terminal_id, tty, pid)` and send the recorded resume command with
+   `ghostty_windows.send_terminal_command(..., submit_presses=1, expected_tty=..., expected_pid=...)`,
+   then reconcile against `expected_ttys`.
+3. **Deterministic immediate exit back to the shell**: if the relaunched CLI
+   starts and exits again within seconds, stop retrying and capture its actual
+   bootstrap stderr in a short bounded PTY probe rather than relying only on
+   provider log databases. For Codex, a `paginated` fork lineage refusal
+   (`invalid paginated history lineage ... missing source rollout (code -32600)`)
+   aborts TUI bootstrap while writing zero rows to `logs_*.sqlite`; keep
+   `~/.codex/sessions` untouched and route continuation through
+   `read-codex-history` / `continue-codex-work`.
+
+### Restore into one new window
+
+Use the exact archive chosen for recovery. Run the first command to inspect the
+selection, then omit only `--dry-run` to open it.
+
+```bash
+python3 <skill-dir>/scripts/ghostty_session.py restore --snapshot <archive.json> --all --new-window --include-shells --dry-run
+```
+
+`--new-window` uses the native adapter to create a distinct window. Include
+ordinary shells only if the manifest contains a captured, single-window layout
+that maps every selected session, with the shell directories still present.
+A carried-forward layout cannot qualify. The script uses the recorded directory
+and titles to open each eligible empty shell. For session tabs alone, omit
+`--include-shells`. Saved raw commands are evidence only.
+
+The preflight stops on already-live selected IDs or unresolved live IDs of a
+selected tool. This prevents opening a second copy before identity can be checked.
+A dry run never opens the app. The helper reconciles the confirmed TTY bindings
+after the window's creation loop.
+
+After partial or unconfirmed creation, stop automated retry. Re-read the
+original archive with `check --snapshot <archive.json> --strict` and locate
+the recovery window with Kimi. Match attempted sessions to their current
+terminal TTYs, including unresolved live sessions of the selected tools.
+An absent creation receipt is still an uncertain outcome. When the window
+or any attempted session cannot be bound, keep the current tabs available
+for inspection. Account for every attempted launch and select only wanted
+IDs verified absent. Immediately before an existing-window retry,
+[bring the recovery window forward and verify it with Kimi](#locate-already-open-recovered-tabs).
+Confirm it is frontmost and that the selected tab is the intended target.
+Stop if either binding is uncertain.
+
+Use the current window ID returned by Kimi to observe the recovery window.
+Verify [readable history](#verify-history-readiness-after-process-reconciliation)
+after process reconciliation.
+
 ## Restore recorded tab order and titles
 
-When `window_tab_mapping=known` and the recorded tree contains one window with
-one terminal per mapped session, the ordinary `restore` command also restores the
-recorded relative tab order and custom tab titles. Unknown, multi-window, split or
-ambiguous mappings keep the legacy process-restore path without layout writes.
+When `window_tab_mapping=known`, project the recorded tree onto the selected
+session IDs. If the mapped targets belong to one window and each target has
+one terminal in its own tab, the ordinary `restore` command also restores their
+relative order and custom titles. Windows with zero selected sessions can stay
+open. Selected targets spanning windows, splits, ambiguous mappings and unknown
+capture provenance use the process-only route.
 
-1. Derive pending-session order from `windows.windows[0].tabs[*].index`; never
-   treat the manifest `sessions` array as tab order. Sessions absent from the
-   recorded tree retain their original relative order after mapped sessions.
+1. Derive pending-session order from the selected window's tab indexes. Use
+   manifest session order for sessions absent from the recorded tree and place
+   them after the mapped sessions.
    Existing selected tabs are moved by SID through native `move_tab` actions;
    unrelated live tabs are never direct movement targets and are never closed
    merely to reproduce an absolute index.
-2. Record the initiating native tab ID before the first paste. If capture cannot
-   identify exactly one initiating tab, stop before any paste. After process
-   reconciliation, capture the current tree and join terminal TTYs to current
-   session IDs. Apply saved custom titles to **tab-level** `name override`, not
-   the terminal property with the same name. A terminal-level override does not
-   reproduce the user's tab title.
+2. Record the initiating front tab ID before opening the first tab. If capture
+   cannot identify it, stop before opening any tabs. After process reconciliation,
+   join the current tree's TTYs to the selected session IDs and check that they
+   still map to one window. A selected ID with multiple live processes makes
+   the layout ambiguous. Apply saved custom titles to the **tab-level**
+   `name override` property that determines the displayed tab title.
 3. Read the tree back independently. Compare the selected sessions' relative
    order, every custom title and the count of unrelated sessions preserved.
    `layout check` reports these separately from process presence. A title write,
@@ -129,8 +265,19 @@ is loading. This procedure adds native observation, not a new script readiness c
 Do not send prompts, resume the old business task or make model requests just to
 test an open-only restoration.
 
-For a complete no-foreground GUI pass, keep this acceptance separate from the
-paste-based restore and run a bounded traversal:
+If the requested layout is one session per Tab, match each session to a distinct
+native Ghostty Tab in the requested window. Read back the Tab group and its
+terminal TTYs. With an authorized input surface, test wheel scrolling in each
+affected window and each distinct terminal setup, such as a direct TUI and a
+tmux-backed fullscreen TUI. Start at the live end of an idle conversation with
+enough history to scroll. Scroll up and back down over the conversation body.
+Check that an earlier part of the transcript comes into view, the composer text
+stays the same, and the view returns to its starting position. If the wheel
+cycles earlier inputs, leaves the transcript still, or cannot be tested, report
+the interaction failure or gap before declaring the restore ready to use.
+
+For a complete no-foreground GUI pass, keep this acceptance separate from tab
+creation and run a bounded traversal:
 
 1. Freeze the selected manifest as the coverage ledger and observe the initiating
    tab. Read current `next_tab`, `previous_tab` and `goto_tab` bindings with
@@ -162,11 +309,122 @@ seen, return to the initiating conversation, read back its selection and release
 the keyboard/mouse handoff. If takeover occurs, stop input and yield instead of
 restoring an old focus.
 
+## Attach live terminal sessions
+
+On the Mac hosting the sessions, use the provider's roster to identify the live
+targets. For UU Remote, use `uuyc-cli lterm list --json` and report the names
+from a successful response. Check the installed CLI and service if the call
+fails. For a roster-only request, finish here. When the user asks to view the
+sessions in Ghostty, check its current tabs and reuse verified connections.
+
+For each requested session that still needs a tab:
+
+1. Open a new Ghostty tab with the [authorized interaction channel](../SKILL.md#ghostty-interaction-channel).
+   Refresh the window and tab list after creation, since the window ID can
+   change. Match the current window by its established tabs, then confirm the
+   fresh tab is selected and has a shell prompt. If a post-action observation
+   times out, refresh the window and tab list. Continue in the new tab once its
+   shell is ready. Retry creation only after confirming the first action did
+   not create a tab.
+2. Run the provider's attach command in that shell. For UU Remote, use
+   `uuyc-cli lterm attach 'SESSION_NAME'` with the exact displayed session name.
+   When pasting, verify that the command is in the selected shell before
+   submitting it. If the session is gone, use the entry's recovery route for
+   missing terminals.
+3. Match the current Ghostty tab and terminal content to the intended session.
+   For UU Remote, verify the live connection with `list-clients` on the running
+   `uuyc-mux` socket. Read the socket path from the running server's `-S` argument
+   and use the `uuyc-mux` binary bundled in the installed UU Remote app. Use
+   `list-windows` on that socket to map tmux session names to display names.
+   Match the [Ghostty terminal TTY](#current-native-observation-boundary) to the
+   session's `#{client_tty}` from `list-clients` before counting it as verified.
+   If the TTY match is unavailable, report the visible tab and the unverified
+   connection. The UU roster can still show `detached` with a Ghostty client
+   attached. If this Mac has a UU Remote runbook in `~/.claude/references/this-machine.md`,
+   follow its socket discovery and readback commands.
+
+Report the session names and where the verified tabs are visible in Ghostty.
+Identify any requested session that still lacks a verified tab or connection.
+
+## Move UU sessions to ordinary Ghostty tabs
+
+1. While UU is running, save a UU-only bundle. Take the exact manifest path from
+   the command output. The new local directory contains `restore.json` and up to
+   1,000 lines of scrollback plus the visible screen per pane. It records current
+   UUIDs, cwd, owner and unresolved processes separately. Check the pane count
+   against the live roster and keep unresolved rows and ordinary shells in the
+   accounting. The pane text is saved evidence. Exact-ID resume uses the original
+   local CLI history. When UU has already stopped, use an earlier bundle or the
+   appropriate indexed history reader to recover the original IDs.
+
+   ```bash
+   python3 <skill-dir>/scripts/ghostty_session.py snapshot-uu
+   python3 <skill-dir>/scripts/ghostty_session.py plan-uu-move \
+     --snapshot "$uu_manifest" --window-tab "$target_tab"
+   ```
+
+2. Set `target_tab` to the exact title of one existing tab that identifies the
+   chosen window uniquely across Ghostty. Use `--only` and `--exclude` with exact or unambiguous ID
+   prefixes to carry the user's current selection. The planner distinguishes UU
+   processes from direct Ghostty sessions. Reuse `in_requested_window` rows and
+   report any cwd mismatch. Locate `in_another_window` and
+   `ghostty_window_unverified` rows before considering another launch. When
+   the scripting dictionary cannot capture the window, confirm the anchor tab
+   and current front window through the authorized Ghostty observation channel.
+   If either still cannot be confirmed, keep tab placement unverified and
+   pause window input. The original source process needs a live UU pane match.
+   A terminal can reuse a TTY name after a pane closes.
+3. For each `open_in_requested_window` row, rebind to the anchor immediately
+   before creating the tab. Check the window again after creation, then check
+   the selected tab has a fresh shell prompt. Submit the row's exact command
+   into that shell. On a timeout, look for the new tab and process before
+   retrying. If Claude asks whether to trust the home folder, read the actual
+   path and the scope in the dialog. Select the session-only Yes option only
+   when the user's authorization covers that prompt, then confirm that the
+   dialog is gone. The suggested Claude command leaves permission mode to the
+   installed client's normal configuration. For `command_unavailable`, check the
+   saved argv and rebuild an ordinary resume command with the recorded ID and
+   cwd. Use the same tab and history checks after opening it.
+4. Verify each tab by joining its TTY to the original session UUID and reading
+   its current cwd, then check the prior conversation and the normal client
+   input prompt on screen. Report missing evidence per session. When the old
+   UU process still has work in flight, let it finish. If the user agrees to
+   open a direct tab before then, use it to inspect history and choose one
+   process to send new input from after the in-flight work has settled. A
+   direct resume runs in its Ghostty tab. A separately owned tmux server can
+   keep a process running after its client disconnects. Verify process survival
+   separately when testing UU exit.
+
+## Locate already-open recovered tabs
+
+When the user cannot find restored sessions, start with a fresh Kimi observation
+of the target Ghostty windows and tab groups. Use the existing [TTY and session
+binding](#current-native-observation-boundary) when titles are ambiguous. Count
+distinct matching tabs in each observed window and label the observation time.
+Report the current window title and recognizable tab names so the user can find
+each group through Ghostty's Window menu. For a question about the whole set,
+reconcile it against the same roster. In the same reply, identify the tabs by
+window, name any sessions verified live without an observed Ghostty tab, and
+account for the remaining sessions as absent or unverified within the checked
+scope. Keep unchecked or ambiguously bound tabs explicit. A saved ID, a live
+process or tmux client, and a tab in a particular Ghostty window each need their
+own evidence.
+
+For an authorized on-screen handoff, bring the identified window forward with
+Kimi and independently verify which window is actually frontmost. If selecting
+a representative tab changes Ghostty's window handle, get a fresh observation
+before doing anything else. Report a selection only after native readback. A
+readable-history or active-work claim still follows the
+[corresponding checks](#verify-history-readiness-after-process-reconciliation).
+Reopen only the sessions the user wants after
+[reconciling the current set](#reconcile-the-current-wanted-set).
+
 ## Reconcile the current wanted set
 
 Keep the pre-update manifest as capture evidence. Bind the requested restore set
 to the user's latest selection, rather than requiring its count to equal the old
 snapshot. After a user-run restore, recheck with the same explicit manifest.
+If the user changes the selection, reconcile the updated set before retrying.
 `PRESENT` proves a live recorded ID; `MISSING` means not observed running, with
 cause unknown. Neither a matching count nor a matching cwd proves the visible
 window, tab order or successful model requests.

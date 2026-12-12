@@ -5,8 +5,9 @@ from pathlib import Path
 import tempfile
 import subprocess
 import sys
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
 import transfer_path as t
 
@@ -34,6 +35,34 @@ class TransferPath(unittest.TestCase):
     def test_missing_proof_blocked(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(t,'STATE',Path(folder)):
             self.assertEqual(t.evaluate(self.event('rsync -a host:/x /tmp/x'))['code'],2)
+
+    def test_codex_local_and_read_only_commands_need_no_workdir_lookup(self):
+        commands = (
+            "rsync -rt /Volumes/Camera/DCIM/ /Volumes/Home/camera/",
+            "ssh nas /bin/sh -s <<'NAS'\nps -e -o pid,comm | awk '/scan|rsync|backup/'\nNAS",
+            "rsync -an nas:/data /tmp/data",
+        )
+        lookup = Mock(return_value=None)
+        with patch.dict(sys.modules, {"codex_workdir": SimpleNamespace(lookup=lookup)}):
+            for command in commands:
+                with self.subTest(command=command):
+                    self.assertEqual(t.preflight(command, "/tmp")["status"], "not-required")
+                    self.assertEqual(t.evaluate(dict(self.event(command), turn_id="turn"))["code"], 0)
+        lookup.assert_not_called()
+
+    def test_codex_remote_copy_still_needs_workdir_and_proof(self):
+        lookup = Mock()
+        with tempfile.TemporaryDirectory() as folder, patch.object(t, "STATE", Path(folder)):
+            with patch.dict(sys.modules, {"codex_workdir": SimpleNamespace(lookup=lookup)}):
+                for command in ("scp -r ./archive nas:/backups", "rsync -a ./archive nas:", "scp -r ./archive nas:"):
+                    event = dict(self.event(command), turn_id="turn")
+                    for cwd in (None, "", "relative", folder):
+                        with self.subTest(command=command, cwd=cwd):
+                            lookup.return_value = cwd
+                            result = t.evaluate(event)
+                            self.assertEqual(result["code"], 2)
+                            reason = "missing preflight" if cwd == folder else "copy working directory is unknown"
+                            self.assertIn(reason, result["stderr"])
 
     def test_proof_validation_axes(self):
         cmd='rsync -a host:/x /tmp/x';items=[dict(host='host')];config={'hostname':['host']}
@@ -80,8 +109,27 @@ class TransferPath(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,'verified LAN endpoint available'):t.preflight(cmd,'/tmp')
             self.assertFalse((Path(folder)/(t.key(cmd,'/tmp')+'.json')).exists())
             self.assertTrue(any(call.args[0][-2]=='host' and 'HostName=192.0.2.9' in call.args[0] for call in probe.call_args_list))
-            with patch.object(t,'run',return_value='node\ntester\n'):
+            invalid = 'node\ntester\n    inet addr:192.0.2.9/garbage\n2: eth0    inet 192.0.2.9/33 scope global eth0\n'
+            with patch.object(t,'run',return_value=invalid):
                 with self.assertRaisesRegex(ValueError,'no addresses'):t.preflight(cmd,'/tmp')
+            self.assertFalse((Path(folder)/(t.key(cmd,'/tmp')+'.json')).exists())
+
+    def test_interface_address_formats(self):
+        output = (
+            'node\ntester\n'
+            '    inet addr:192.0.2.9  Bcast:192.0.2.255  Mask:255.255.255.0\n'
+            '    inet 192.0.2.10 netmask 0xffffff00\n'
+            '2: eth0    inet 192.0.2.11/24 brd 192.0.2.255 scope global eth0\n'
+            '    inet6 addr:fe80::1/64 Scope:Link\n'
+            '    inet addr:192.0.2.999\n'
+            '    inet addr:192.0.2.12garbage\n'
+            'warning: inet 192.0.2.13 unavailable\n'
+            '    inet addr:192.0.2.14/garbage\n'
+            '2: eth1    inet 192.0.2.15/24garbage scope global eth1\n'
+            '3: eth2    inet 192.0.2.16/33 scope global eth2\n'
+        )
+        self.assertEqual(t.interface_ipv4_addresses(output), {'192.0.2.9', '192.0.2.10', '192.0.2.11'})
+        self.assertEqual(t.interface_ipv4_addresses('node\ntester\n'), set())
 
     def test_linux_network_identity_ignores_lifetime_countdown(self):
         def addresses(lifetime,address='192.0.2.2'):

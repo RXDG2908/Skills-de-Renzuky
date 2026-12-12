@@ -96,6 +96,14 @@ current-task follow-ups leave the existing requirement untouched.
 An explicit historical request still re-arms retrieval, including a human
 request after a supported envelope has been stripped. Weak recall can reuse
 a valid receipt.
+
+A native `user` role can carry an automatic reminder. A host adapter that owns
+the trusted producer can exclude known standalone reminders before
+classification by matching their complete payload against the producer's
+approved messages. A prefix match alone supplies insufficient evidence. Keep
+messages containing extra text eligible for normal classification, including
+an explicit history request appended to a known reminder.
+
 If `check` reports an older prompt, complete the current requirement through
 this workflow. Preserve receipt identities and required sources. Scope
 reclassification applies only to a proven false-positive requirement.
@@ -268,6 +276,16 @@ uv run --no-project python scripts/prior_work.py complete \
   --session-id "$CODEX_SESSION_ID"
 ```
 
+Run `check --session-id "$CODEX_SESSION_ID"` immediately after `complete`.
+When the requested work depends on this retrieval, verify the receipt before
+starting that work. If the index returns no candidate but a required manual
+route leads to the original record, open it and verify the result there. For
+example, a meeting index can lead to a prior corrected transcript and its raw
+version at one Git commit. Compare the same utterance and the recorded method,
+then cite the exact source, method, and observed outcome in
+`--manual-complete`. Record decisions for the run's actual candidates and
+describe manually verified reuse and remaining coverage limits in the receipt.
+
 If none qualify, use `--no-reuse-reason` with the verified mismatch. “No hits”
 is not a reason; it is a retrieval observation and may require widening terms or
 resolving a failed carrier. A zero-candidate required carrier cannot be
@@ -359,10 +377,13 @@ without replacing unrelated hooks:
 - `UserPromptSubmit` creates a prompt-scoped requirement only for an explicit
   prior-work/reuse/history signal and injects the Skill route. The filters keep
   that signal from firing on things the user did not ask for:
-  - **Not the user speaking.** Internal templates (`You are a/an …`,
-    `# Overview`), harness envelopes (`<agent-message …>`,
-    `<task-notification …>`, `<system-reminder …>`) and pasted transcript lines
-    (`⏺ …`) all reach this handler as prompts. They never arm a requirement.
+  - **Not the user speaking.** Exclude internal templates (`You are a/an …`,
+    `# Overview`), XML harness envelopes (`<agent-message …>`,
+    `<task-notification …>`, `<system-reminder …>`), pasted transcript lines
+    (`⏺ …`), and headless orchestrator envelopes whose first nonblank line matches
+    `[<PREFIX>-ORCHESTRATOR EXECUTOR CONTRACT]` or
+    `[<PREFIX>-ORCHESTRATOR REVIEW FEEDBACK / FOLLOW-UP | run=… worker=…]`.
+    Start `<PREFIX>` with a letter. See [`NON_USER_PROMPT`](scripts/prior_work_hook.py) for exact matching.
   - **The executor cannot satisfy a gate.** A prompt that forbids reading
     skills or running the shell has removed the capabilities completing a
     receipt needs; gating it blocks work with no path to unblock. A prompt that
@@ -438,7 +459,14 @@ opt-out nor a receipt. Missing or changed identity fails without changing state.
 Ordinary follow-ups, including an ordinary replay of that prompt, never invoke
 this correction.
 
-It migrates the narrower unversioned `recall-first-evidence` UserPromptSubmit
+An adapter that also corrects stale requirements created by its own automatic
+messages uses its existing correction path. Bind the active requirement to the
+exact session, manifest and complete prompt hash, and verify the original
+prompt matches a known standalone payload. Verify that exact known messages
+stay quiet, appended human history requests still arm, and prefix imitations or
+mismatched requirement hashes cannot retire existing enforcement.
+
+The companion hook migrates the narrower unversioned `recall-first-evidence` UserPromptSubmit
 handler into this superset while leaving its script on disk for recovery. The
 old trigger families (“我们之前”, “什么来着”, fuzzy memory) are regression tests.
 Run the machine's profile-settings synchronizer after installation so every
@@ -499,6 +527,16 @@ before acting on in-context echoes of them. The fingerprint covers code only;
 documentation edits do not change it.
 
 ## Maintainer verification
+
+If a continuation surfaces `Receipt required-source contract is stale`, compare
+the currently normalized required-source fingerprint with the receipt and check
+`active_for_prompt` before choosing recovery. An active explicit retrieval with
+required-source drift keeps its obligation. Complete it against the current
+manifest. A completed obligation retired by a successful Stop stays retired
+across ordinary continuations, including later manifest changes. A new explicit
+history request arms its own requirement. Test these together by changing an
+actual required source in an isolated manifest. A status-only exception must be
+bound to its prompt identity and leave the write gate in force.
 
 ```bash
 uv run --no-project python -m unittest discover -s tests -p 'test_*.py'

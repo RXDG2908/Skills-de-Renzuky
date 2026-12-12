@@ -12,6 +12,7 @@ environment.
 - Login Driving Traps
 - Post-Login Navigation Contract Drift
 - Environment Hijack Diagnostics
+- Unit-Test Blind Spots That Pass While Production Breaks
 - Fixed-Overlay Screenshot Collapse
 
 ## Login Driving Traps
@@ -100,17 +101,27 @@ blames the network or the product while the same request succeeds from a
 different client. Run these checks before filing any "login/network broken"
 finding from a scripted browser.
 
-### 1. Shell proxy inheritance eats localhost
+### 1. Shell and OS system proxy inheritance hijacks requests
 
 A Playwright/Puppeteer-launched Chromium inherits `http_proxy`/`https_proxy`
-from the shell. On a developer machine with a system proxy, the browser then
-routes `http://127.0.0.1:<port>` API calls through the proxy, which cannot
-reach them — the frontend surfaces a generic "network error" toast that looks
-exactly like a product defect. Discriminator: the same URL answers `curl`
-directly but fails inside the scripted browser. Fix at launch time:
+from the shell—and on macOS, both Chromium and Python's `urllib` (including
+`verify_delivery.py`) also read macOS SystemConfiguration proxy settings
+(`scutil --proxy`) even after `unset HTTP_PROXY HTTPS_PROXY`. That can route
+`http://127.0.0.1:<port>` API calls through a proxy that cannot reach them, or
+silently hang/time out against public origins that answer direct `curl` in
+under a second. Discriminator: the same URL answers direct `curl` quickly but
+fails or stalls inside Python or the scripted browser. Fix at launch time:
 
     chromium.launch({ args: ['--no-proxy-server'] })
-    // or: env NO_PROXY=localhost,127.0.0.1 with the proxy vars preserved
+    # For Python/Node scripts that must reach a public or local origin directly:
+    env -u HTTP_PROXY -u HTTPS_PROXY NO_PROXY='*' no_proxy='*' <command>
+    # Or keep proxy vars for external targets while bypassing loopback only:
+    env NO_PROXY=localhost,127.0.0.1 <command>
+
+When multiple Playwright suites must route through a single local proxy to reach
+external targets, run them serially rather than concurrently; proxy contention
+can cause intermittent `waitForEvent('page' | 'popup')` timeouts that disappear
+on a standalone run.
 
 ### 2. The build's entry point is a contract — audit through it
 
@@ -150,6 +161,73 @@ signal is an *absence*: if the server log shows zero auth requests arriving
 while the browser fired one, the request went somewhere else entirely (proxy,
 wrong origin, CSP kill) — the product's auth code never ran, so no product
 finding can be filed from that run.
+
+### 4. Production telemetry beacons and client-localized text traps
+
+On live public origins with third-party analytics or telemetry beacons (such as
+Cloudflare Web Analytics), `page.goto(url, { waitUntil: 'networkidle' })` can
+time out on a completely healthy page because beacon connections remain open or
+retry in automated browsers. Prefer `waitUntil: 'domcontentloaded'` paired with
+an explicit readiness assertion (hydrated attribute, visible landmark, or target
+state marker).
+
+Similarly, when asserting visible copy on a page that localizes in client-side
+JavaScript by hiding alternate-language sibling spans (common on static
+multilingual `404.html` pages), read `innerText` rather than `textContent`:
+`textContent` concatenates hidden sibling spans and produces false mismatches.
+
+### 5. External-volume dev-server stalls, virtual HTML preambles, and lazy-image deadlocks
+
+On large workspaces or external drives, launching an in-process dev server
+(`vite.createServer` with file watching) for headless component screenshots can
+stall during directory scanning before the first page load. Use these harness
+practices to eliminate that failure class:
+
+- **Prefer static SSR + compiled production CSS for pure layout/visual checks.**
+  When the visual audit targets a React component or view whose compiled CSS is
+  already built, render markup with `react-dom/server` (`renderToStaticMarkup`),
+  serve the built CSS bundles plus local media fixtures over a minimal
+  `node:http` server, and capture in headless Chromium. This avoids file-watcher
+  hangs and guarantees CSS parity with the production build.
+- **Transform virtual HTML when using Vite dev middleware.** Any custom
+  middleware HTML entry served through Vite + React Fast Refresh must pass
+  through `server.transformIndexHtml(url, html)`; raw HTML responses trigger
+  `@vitejs/plugin-react-swc can't detect preamble` and leave the root unmounted.
+- **Scope image-readiness waits to the visible region with decode and a bounded fallback.**
+  `Promise.all(Array.from(document.querySelectorAll('img'))...)` deadlocks on
+  pages with offscreen `loading="lazy"` images that never start loading until
+  scrolled into view. Query only the visible/audited container (for example,
+  above-the-fold landmarks), await `img.decode().catch(() => {})` after `load`
+  so `decoding="async"` raster sprites finish painting before capture, and
+  attach a per-image timeout fallback so stalled assets are classified as
+  `still loading` rather than conflated with `broken` (`naturalWidth === 0` or
+  failed decode) or hanging the capture script.
+
+## Unit-Test Blind Spots That Pass While Production Breaks
+
+Green component tests (Level D) routinely miss two runtime-only failures that
+only surface in a real browser against real data:
+
+### 1. Test-harness context providers mask missing page-owned providers
+
+When a shared test helper wraps every rendered component in a context provider
+(such as a query client, theme, or router provider) that the production app
+shell does not mount globally on that route, unit tests pass while the real
+route crashes on cold load (for example, `No QueryClient set`). Always enter
+the audited route cold through the production app shell and check console/page
+errors; when writing regression tests for a route page, render the page bare
+without synthetic outer providers that the real shell does not guarantee.
+
+### 2. Low-cardinality mock fixtures hide real-database toolbar overflow
+
+Unit and fixture tests commonly seed 2–3 tenants, organizations, or categories,
+where a horizontal segmented switcher or chip bar fits cleanly on one line.
+Against a populated production database with 10+ active entities (many having
+zero items in the current view), the same bar wraps into multiple rows or
+overflows the topbar. Verify horizontal filter bars and segmented switchers
+against realistic entity counts in the real browser, and keep read-side filters
+(populated entities plus any URL-active item) separate from create/write
+selectors (all authorized active entities).
 
 ## Fixed-Overlay Screenshot Collapse
 

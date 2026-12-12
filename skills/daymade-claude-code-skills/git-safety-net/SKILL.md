@@ -52,11 +52,44 @@ Then enforce these boundaries:
    snapshot, transport chunk) belongs in a repository-external backup directory. Do not stage,
    commit, push, or route it through Git LFS merely to make the backup remote; Git LFS is for
    durable versioned project binaries, not a fallback transport for temporary recovery material.
+- **Never use a single/blanket offline backup as a cleanup or closeout path.** Never propose,
+   offer as a menu option, or execute packing multiple unreviewed branches, dirty worktrees,
+   diffs, and untracked files into one offline archive (`git bundle` + `.diff` + copied files)
+   so you can delete the live Git branches/worktrees. That converts inspectable Git state into
+   an unsearchable offline graveyard and shifts the triage mess onto the user instead of
+   finishing the job. Audit every unresolved branch and dirty worktree item-by-item against the
+   fresh base and assign a [Mode E outcome](#mode-e-outcomes). Reserve external exports strictly
+   for short-lived, single-target rollback safety around an active destructive operation (or an explicit user
+   export request for a named item). No bundled script enforces this prohibition automatically;
+   the executing agent and independent reviewer must verify it on every Mode B/E plan and closeout.
+- **Classify dirty tracked paths before calling an authorized sync or convergence blocked.**
+   Compare each modified path in a shared checkout or on a stale merged branch against freshly
+   fetched `origin/main` or the verified target upstream. Compare staged index OIDs and modes
+   separately from unstaged working-tree entries without changing either layer. Check path, type,
+   and mode alongside content. For working-tree regular files, hash raw bytes with
+   `git hash-object --no-filters <path>` and preserve filter or LFS mismatches as WIP. For symlinks,
+   compare the link target from `readlink` with the target stored in the Git blob.
+   Classify each change as (a) byte-identical to the target upstream, (b) an exact historical blob
+   proven stale and superseded by that upstream, or (c) unmerged WIP. Matching a historical blob
+   via `git log --raw --no-abbrev <upstream> -- <path>` proves content identity only. Require
+   separate evidence of supersession. Treat a deliberate local revert or any uncertainty as WIP.
+   Before mutating the working tree, probe WIP text mergeability with
+   `git merge-file -p <local> <base> <upstream>` using the corresponding pre-change base and
+   capture stdout in memory. Only exit status `0` is a clean text merge. Treat every nonzero
+   status as unresolved. After syncing, verify untouched WIP byte-for-byte and confirm that
+   cleanly merged WIP contains both the upstream update and the local delta.
 - **Keep preservation and retirement as separate phases.** A verified recovery artifact proves
-   recoverability; it does not prove the business code landed. Keep it through the destructive
-   action and the content-level postconditions. Retire an exact task-owned temporary artifact only
-   when every payload is landed or proven superseded and the artifact itself has explicit cleanup
-   authorization. Keep backup-only, unresolved, and mixed artifacts.
+   recoverability; it does not prove the business code landed. Keep an already-existing or
+   operation-scoped artifact through its destructive action and content-level postconditions.
+   Retire an exact task-owned temporary artifact only when every payload is landed or proven
+   superseded and the artifact itself has explicit cleanup authorization. Keep pre-existing
+   backup-only, unresolved, and mixed artifacts intact until audited item-by-item — never create
+   a new catch-all offline archive to close out unresolved work.
+   Verify the single-operation rollback backup against the threatened state before mutation.
+   When cleanup is authorized for a lossless sync or switch, delete that backup and its
+   task-owned `backups/` directory immediately after post-sync or verified recovery readback
+   accounts for all affected refs, index entries, and working-tree content, including colliding
+   untracked and ignored files. Complete the authorized sync in the same operation.
 - **Treat a new storage or execution surface as a scope change.** A second repository, new
    remote, cloud upload, Git LFS, or full-history export requires re-planning and explicit authority
    when the stated outcome actually depends on it. Do not solve a transport problem the user did
@@ -77,14 +110,16 @@ an assistant-authored restriction is a lookup lead, not a new user decision.
 |---|---|
 | Local snapshots are blocked by an `index.lock` or commit-hook refusal | [Blocked local snapshots](references/recovery_playbook.md#blocked-local-snapshots) — preserve the lock and staged state; diagnose both layers before an authorized recovery |
 | "I think I lost a commit / branch / stash", "recover the deleted X", "git reflog" | **Mode A — Recover** |
+| Missing LFS media or unexpected LFS cache growth | [Read-only LFS audit](references/recovery_playbook.md#a-missing-working-tree-file-may-be-an-unmaterialized-lfs-object) before general worktree checks |
 | "did I lose anything?", "what worktrees/stashes/branches remain?", after a messy session | **Mode B — Audit & preserve** |
 | "is everything merged?", "what's still not on main?", before deleting old branches | **Mode C — Verify merged** |
 | "so this never happens again", starting parallel/multi-branch work | **Mode D — Prevent** |
 | "clean up worktrees/stashes/branches", "converge everything onto main", "only keep one main branch" | **Mode E — Retire safely** |
+| "cannot switch to main", "`'main'` is already used by worktree" | **Troubleshooting** § Primary checkout cannot switch to `main` — inspect ownership/lock first, then detach only an authorized clean idle holder |
 | "an audit already said it's clean, but is anything *else* lost?", "check again" | **Mode B, starting at Step 0** — a repeat request usually means the first pass had the wrong scope, not that it looked carelessly |
 
 When in doubt, run the **smallest read-only probe that selects a mode**. Use Mode B Step 0's
-machine-wide discovery only when the outcome is an exhaustive loss audit or the target checkout is
+checkout discovery only when the outcome is an exhaustive loss audit or the target checkout is
 unknown. A named repository/branch/worktree task stays named; findings outside that target are
 report-only until the user expands the authorized targets.
 
@@ -96,26 +131,21 @@ report-only until the user expands the authorized targets.
    `git log --not --remotes` — all of them are structurally blind to an **independent clone** of
    the same repository elsewhere on the machine. A linked worktree (`git worktree add`) has a
    gitlink *file* pointing home, so it shows up; a second `git clone` has its own complete `.git`
-   and no back-reference, so it shows up in **nothing**. Run `git_find_all_checkouts.sh` first only
-   for an exhaustive audit or unknown target; otherwise audit the named target. Real incident: a
-   repository audited clean, every branch pushed, while 440 lines of a working feature sat as
-   untracked files in a sibling clone one `rm -rf` from gone.
-   **Scope has a second axis: TIME.** Every `origin/*` ref is a cached snapshot from your last
-   fetch, not the remote — so `git fetch --all --prune` before you trust any verdict that depends
-   on one. Read a stale cache in the right direction: for *"what would be lost"* it errs safe
-   (it can over-report unpushed work, never hide it), which is why the scripts here still run
-   offline. For *"is this already upstream?"* it fails the other way — work the remote already
-   has reads as unique, so you re-ship it, and if the remote improved it meanwhile your "restore"
-   silently **reverts** those improvements while looking like a rescue. Real incident: a
-   comparison base one day old made an already-merged change look unshipped; the rescue PR would
-   have reverted three fixes a later review added on top, one of them a security fix.
+   and no back-reference. For an exhaustive audit or an unknown target, use Mode B Step 0 to
+   search the relevant roots and depth. Otherwise, audit the named target.
+   **Scope has a second axis: TIME.** Remote-tracking refs are local snapshots. A stale cache
+   can undercount unpushed work after a remote rewind or deletion, and overcount it after the
+   remote advances. Check fresh remote authority before clearing retirement or re-shipping work.
+   Refresh shared remote-tracking refs only in the authorized writer window.
    **Scope has a third axis: the REF SET itself moves.** A branch inventory and a verified bundle
    prove what existed at one instant; they do not authorize deletion five minutes later. Immediately
    before deleting, re-enumerate local refs and hosting-service branches, then require every target
    ref to still equal its frozen manifest SHA (and bundle head when export was required).
    A new branch, a moved tip, or a new parallel
    PR reopens classification and the preservation decision; rebuild a required recovery export,
-   or revalidate the retained carrier for an exact-object exemption. Do not delete against a stale inventory.
+   revalidate the retained carrier for an exact-object exemption, or re-verify the audited
+   `origin/main` base for a hunk-verified `SUPERSEDED` exemption (or confirm explicit
+   permanent-discard approval for `DISCARD`). Do not delete against a stale inventory.
    **Scope has a fourth axis: OWNERSHIP.** Repository visibility does not make every visible object
    part of this task. Partition discovered refs/worktrees/PRs into change-authorized, inspect-only,
    and explicitly excluded sets before acting; compute cleanup success over the authorized set.
@@ -140,9 +170,12 @@ report-only until the user expands the authorized targets.
 3. **`git reflog` is the first move for "I lost a commit," not `fsck`.** Reflog records every
    HEAD position (commits, checkouts, resets, rebases) for ~90 days and the lost commit is
    usually in its top few lines. `git fsck` is the deeper net for commits reflog can't reach.
-4. **Preserve before you clean up — and know which backup tool can actually reach the work.**
-   Pin at-risk/dangling commits somewhere garbage collection can't reach them *before* deleting a
-   branch, running `gc`, or force-pushing. Cleanup is reversible only while a ref (or the reflog
+4. **Preserve before an authorized destructive step — and know which backup tool can actually reach
+   the work (never as a catch-all archive substitute for auditing).**
+   Pin at-risk/dangling commits somewhere garbage collection can't reach them *before* deleting an
+   unlanded ref, running `gc`, or force-pushing, and keep exports scoped to the single threatened
+   operation rather than dumping multiple unreviewed branches or dirty worktrees into an offline
+   backup folder. Cleanup is reversible only while a ref (or the reflog
    window) still points at the work. **Critical asymmetry: `bundle`, `archive`, and `format-patch`
    can only reach objects git already knows about.** An untracked file that was never `git add`ed
    and never `stash -u`ed is invisible to those formats — the copy on disk is the only copy, so
@@ -190,19 +223,26 @@ needs `git fsck --dangling` (§ Ladder step 4).
 
 ## Mode B — Audit what's at risk, then preserve it
 
+For missing LFS media or suspicious LFS cache objects, start with the
+[read-only LFS audit](references/recovery_playbook.md#a-missing-working-tree-file-may-be-an-unmaterialized-lfs-object) before the general worktree audit.
+When a verified external original exists and the local hydrated copy should be
+retired, follow [pointer-only retirement](references/recovery_playbook.md#retire-a-hydrated-lfs-copy-to-pointers).
+
 **Step 0 — establish the evidence scope (rule 1).** What "at risk" covers, and the checkout kinds
 that hide it, are **[references/recovery_playbook.md](references/recovery_playbook.md)** § The authoritative "is anything at risk" check and
 § Linked worktrees and detached worktree HEADs.
-Run machine-wide checkout discovery only when
+Run checkout discovery only when
 the Outcome contract calls for an exhaustive audit or the target checkout is unknown. For a named
 target, record that checkout and continue to Step 1 without turning an unrelated clone into work.
-When exhaustive discovery is warranted, find every checkout of this repository on the machine,
-including the independent clones no in-repo command can see:
+Choose and report the search roots and depth. Include locations where independent clones may
+exist, and report any unscanned or inaccessible locations that affect the requested coverage.
 
 ```bash
 scripts/git_find_all_checkouts.sh              # defaults to this repo's parent + grandparent
-DEPTH=6 scripts/git_find_all_checkouts.sh ~    # widen when clones live far from each other
 ```
+
+For deeply nested task trees, use the
+[scoped depth escalation](references/merge_verification.md#1-freeze-the-outcome-and-the-first-ref-snapshot).
 
 It matches sibling checkouts by normalized remote URL (so the SSH and HTTPS forms of one
 repository compare equal), falling back to **any shared commit history** whenever either the current
@@ -210,9 +250,11 @@ or a candidate checkout has no `origin`. That history check works for shallow cl
 see the repository's true root. It never matches by directory name, because an independent clone
 is usually named differently from the original (`repo` vs `repo-hotfix`), which is exactly when
 name matching fails. It canonicalizes path aliases before identifying the current checkout,
-disables repository-provided fsmonitor commands while inspecting candidates, and treats commits
-reachable from any locally known remote-tracking ref as pushed even when a branch has no upstream.
-Exit is 1 when any *other* checkout holds uncommitted, untracked, unpushed, or uninspectable work.
+disables repository-provided fsmonitor commands while inspecting candidates, and measures HEAD
+reachability against cached remote-tracking refs, including for branches without an upstream.
+Status counts exclude submodules. Exit `1` means another matching checkout was marked at risk,
+including for unknown status or reachability. Exit `0` means no at-risk match was reported in the
+attempted scope. Require fresh remote authority before using discovery to clear retirement.
 For an inspect-only checkout, stop at discovery: Step 1 fetches and changes its remote-tracking
 refs. Run Step 1 only after that checkout is change-authorized; apply Step 2 only to authorized
 items. A "nothing at risk" claim covers only the checkouts actually audited.
@@ -300,9 +342,13 @@ later readback finds no common ancestor, treat the branch as misplaced: move its
 correct home, then delete it from the wrong one, rather than leaving it there as "already backed
 up somewhere."
 
-**Untracked files need a different tool — plain copying (rule 4).** Put `<backup>` outside the
-target repository and every checkout being retired. Everything above moves *git
-objects*; a file git was never told about is not one. Preserve those explicitly, and keep the
+**Untracked files need a different tool — plain copying (rule 4).** Use this narrow copy/bundle
+recipe **only** for one named checkout during an emergency recovery, a short-lived rollback guard
+before an active destructive rewrite, or an explicit user export request — **never** to dump
+multiple unreviewed dirty worktrees or unmerged branches into a single offline archive so you can
+sweep-delete them. Assign each item a [Mode E outcome](#mode-e-outcomes). Put
+`<backup>` outside the target repository and every checkout being retired. Everything above moves
+*git objects*; a file git was never told about is not one. Preserve those explicitly, and keep the
 channels separate so a later reader knows what each restores:
 
 ```bash
@@ -313,9 +359,11 @@ git -C <checkout> bundle create <backup>/history.bundle origin/main..HEAD   # un
 git bundle verify <backup>/history.bundle                             # prove it restores
 ```
 
-Write a one-paragraph `README` beside them saying where they came from, which branch, and when the
-session stopped. A backup nobody can interpret six weeks later is only slightly better than none —
-and the person reading it will not be the person who made it.
+Write a one-paragraph `README` beside them saying which single checkout/branch it guards, why the
+export was required, and what follow-up retires it. Never leave an undocumented multi-branch dump
+behind as "cleanup." When the backup must be offsite, follow
+[Offsite backup acceptance](references/recovery_playbook.md#offsite-backup-acceptance); a second
+directory on the same volume is only another local copy.
 
 ## Mode C — Verify everything is merged (without being fooled by counts)
 
@@ -328,13 +376,12 @@ Never conclude "unmerged" from counts. Per-branch content check (procedure and o
 scripts/git_verify_branch_merged.sh <branch> [<base>]   # base defaults to origin/main
 ```
 
-This mode is the one direction where a stale base is *unsafe* (rule 1): judged against yesterday's
-`origin/main`, a branch whose content landed hours ago still reads UNMERGED, and "rescuing" it
-re-applies an older version over whatever was built on top. The script fetches first for exactly
-that reason. Because fetch moves remote-tracking refs, run it only after existing coordination has
-quiesced every checkout writer and transferred exclusive ownership. If that cannot happen, stay
-read-only and report that the merge verdict is unavailable. If the fetch itself fails after
-ownership transfer, the script falls back to cached refs and says so **on stderr only**.
+The script fetches by default. Because fetch moves remote-tracking refs, run it only after
+coordination has quiesced every checkout writer and transferred exclusive ownership. During a
+read-only audit, pass frozen commit IDs with `--no-fetch "$BRANCH_SHA" --base "$BASE_SHA"`.
+A verdict against cached commits needs fresh authority before retirement.
+If the fetch fails after ownership transfer, the script falls back to cached refs and says so
+**on stderr only**.
 Treat that line as a blocker, not a footnote: rerun once the network is back before acting on the
 verdict. Comparing by hand (`git diff origin/main <branch>`, `git log origin/main..<branch>`) has
 no such safety net at all — the sole writer must refresh authority first, and two-dot vs three-dot
@@ -342,29 +389,12 @@ answers different questions (**[references/merge_verification.md](references/mer
 you're asking). Signals that may inform a human but must never auto-decide are fenced off in
 § Manual-only investigation hints.
 
-It reports **MERGED (ancestor)** or **MERGED (content contained)** — content-safe for a separately
-authorized Mode E deletion gate — versus
-**UNMERGED / NEEDS REVIEW**, listing the files the branch would still change. The verdict is sound,
-not heuristic: it does a trial 3-way merge of the branch *into* the base with `git merge-tree`
-(without checkout) and only reports content containment when that merge changes nothing — so a
-squash-merged branch reads MERGED despite a nonzero commit count, while a revert/edit/new-file the
-base lacks reads UNMERGED. It is **safety-biased**: anything it can't prove contained is reported
-for review, because a false "merged" loses work while a false "unmerged" only costs a look
-(**[references/merge_verification.md](references/merge_verification.md)**
-§ Why safety-biased). Why the trial merge is sound rather than a
-heuristic, and why `--find-object`/blob comparison is not: § The sound content check. When base has
-changed the SAME lines again since a squash-merge (not just any later edit — an unrelated file or
-unrelated lines still leave the current-base trial merge sound) and it now conflicts instead of
-reproducing base's tree, `--merge-commit <sha>` proves containment at that historical merge commit
-instead — a different, narrower question than "does base have it *now*" (§ The
-historical-merge-commit rung). For a whole
-repo of branches against one frozen base, `scripts/git_classify_refs.sh --base <sha> [--pr-map
-<json>]` runs this same ladder — including the merge-commit rung, via `--pr-map` — in one offline
-pass instead of one invocation per branch. For a whole
-repo of branches, the verification fan-out pattern — one agent per batch, each told to *falsify*
-"everything is merged," every finding independently re-checked — is
-§ Adversarial multi-agent verification, with the constraints those agents must be given in
-§ Rules for the verification agents.
+Use the [per-branch verdict procedure](references/merge_verification.md#per-branch-verdict-procedure)
+to distinguish current-base `MERGED`, historical `LANDED AT MERGE`, and `UNMERGED / NEEDS REVIEW`.
+Apply the separate [retirement gate](references/merge_verification.md#preservation-before-retirement)
+before removing any ref or checkout. For a frozen batch, use `scripts/git_classify_refs.sh --base
+<sha> [--pr-map <json>]`. For a delegated review, follow the
+[reviewer procedure](references/merge_verification.md#adversarial-multi-agent-verification-for-a-whole-repo-of-branches).
 
 ## Mode D — Prevent the disaster
 
@@ -384,9 +414,14 @@ The load-bearing few:
   (§ Shared checkout and concurrent sessions: one writer — also governs the "parallel session"
   bullets below and covers finding an unidentified writer by process evidence rather
   than a guessed name.)
-- **Commit before switching and push WIP early.** Prefer a remote-backed commit over stash
-  juggling, but preserve a higher-authority narrow stash exception; never use an unscoped stash
-  to make a dirty checkout look ready.
+- **Commit before switching, push WIP early, and use the stash-free path when stash is
+  blocked.** Prefer a remote-backed commit over stash juggling, but preserve a higher-authority
+  narrow stash exception; never use an unscoped stash to make a dirty checkout look ready. Only
+  after the WIP owner explicitly authorizes and returns the checkout, use
+  [Stash-free temporary preservation](references/prevention_practices.md#stash-free-temporary-preservation-for-a-shared-checkout)
+  when the specific same-`HEAD` operation truly needs a clean worktree: use the executable
+  `scripts/git_preserve_shared_wip.py` wrapper, unknown ownership stops, and per-file SHA-256
+  plus diff bytes must match.
   (§ Parallel / multi-branch work; § Push work-in-progress branches early.)
 - **Failed fast-forward or partially synchronized checkout:** follow
   [Guarded checkout recovery](references/prevention_practices.md#guarded-checkout-recovery).
@@ -558,11 +593,31 @@ keeper changes unfinished even after its worktrees or backup have been handled. 
 is not delivery; apply [the terminal-state proof](references/merge_verification.md#5-prove-the-user-visible-terminal-state)
 before claiming either a retained-recovery or no-leftovers outcome.
 
+### Mode E outcomes
+
+Before retiring any unmerged branch, detached non-ancestor HEAD, or dirty worktree, audit its actual diff
+and untracked files against fresh `origin/main` and assign an outcome from this list:
+
+1. **Land (`LAND`)** — carries valuable fixes, docs, or tests the current base genuinely lacks →
+   adopt/merge through the normal commit/PR/check flow, verify landed on `origin/main`, then
+   retire as proven merged.
+2. **Proven superseded (`SUPERSEDED`)** — every hunk/file is proven by Step 1's ladder below to
+   already be delivered or deliberately replaced on `origin/main` → retire directly with the
+   per-item proof; do **not** create an offline archive graveyard for already-delivered content.
+3. **Explicitly discard (`DISCARD`)** — verified dead scratch, obsolete diagnostic output, or a
+   deliberately abandoned draft with zero unlanded value → show the exact per-item content summary
+   and obtain explicit user approval to discard permanently (no zombie offline backup).
+4. **Keep in place (`KEEP`)** — active session work, open PR, or an unresolved product/direction
+   decision → leave it in place as a live, inspectable Git ref/worktree and report the concrete
+   decision needed. Never sweep unresolved work into a blanket offline backup folder merely to
+   make `git branch` or `git worktree list` shorter.
+
 **Step 1 — classify each leftover: live WIP, or superseded draft?** Evidence ladder, strongest first:
 
-1. **Fresh authority plus trial merge** — refresh the base and exact branch tip, then run
-   `scripts/git_verify_branch_merged.sh`. An ancestor/content-contained verdict is deletion-grade
-   evidence. If it returns NEEDS REVIEW, continue down this ladder; do not convert uncertainty to
+1. **Fresh authority plus trial merge** — refresh authority, then run the
+   [frozen-commit verifier](references/merge_verification.md#per-branch-verdict-procedure).
+   Use an ancestor/content-contained verdict at the retirement gate. If it returns NEEDS REVIEW,
+   continue down this ladder; do not convert uncertainty to
    MERGED with a weaker heuristic. For many leftovers against one frozen base,
    `scripts/git_classify_refs.sh` runs this exact rung in one offline pass. For a selected or
    delegated batch, use its `--expected-common-dir` and `--target-manifest` binding from
@@ -594,11 +649,14 @@ early draft; judge content against the current base, never the name. Worked exam
 rungs (including the squash-artifact and absorbed-into-refactor cases):
 **[references/merge_verification.md](references/merge_verification.md)** § Supersession triage.
 
-**Step 2 — after deletion authority exists, finish preparation, then freeze and preserve exactly
-what deletion threatens:**
+**Step 2 — after per-item disposition and deletion authority exist, finish preparation, then
+freeze and preserve only what deletion actually threatens:**
 
 Apply [the preservation decision](references/merge_verification.md#preservation-before-retirement)
-before choosing an export. For linked worktrees, follow the complete
+before choosing an export. Items already proven `MERGED (ancestor)`, `MERGED (content contained)`,
+or `SUPERSEDED` on fresh `origin/main` do not need a new offline backup archive; never use
+`git_export_before_drop.sh` to pack unreviewed branches or dirty worktrees into a catch-all offline
+archive in place of auditing and landing/disposing them. For linked worktrees, follow the complete
 [worktree retirement procedure](references/merge_verification.md#worktree-retirement--prove-the-checkout-is-disposable-before-removal),
 including retained carriers, rebase withdrawals, dependency caches, submodules and interrupted preparation.
 
@@ -623,6 +681,37 @@ add `--all-stashes` only when stashes are also deletion targets. `--verify-curre
 compare-and-swap gate: it exits 1 if any recorded ref moved or disappeared. Without a bundle, compare
 against the frozen ref manifest instead. Keep backups outside the repository; never turn
 one branch into a repo export.
+
+**Evidence rebind before apply — rebuild every derived binding after drift.** If the current
+main/base, remote PR heads, an upstream evidence input, or source identity changes after review,
+stop before the destructive apply. Preserve the old review as historical evidence; never edit it
+into a fresh PASS or replace only a top-level `current_main`. The executing agent owns this sequence;
+no bundled helper can infer the task-specific evidence graph.
+
+1. Read the actual base and upstream input hashes recorded by every evidence file. When the old
+   review's base disagrees, the actual evidence inputs win. Freeze the current head and provide a
+   complete diff covering the earliest affected evidence baseline through that head; when no single
+   ancestor range covers every affected input, provide each necessary range or restart the full review.
+   Never substitute only old-review-base→new-head or old-head→new-head for that missing interval.
+2. Refresh remote authority and rebuild every evidence row from the immutable base, snapshot,
+   current-head and current-main trees. Compare path, kind, mode and OID plus every derived
+   disposition; report the examined-row count and all mismatches instead of checking only known
+   changed rows. Review the complete delta, reprove affected semantic conclusions, and reuse an
+   unaffected conclusion only while all of its declared inputs still match.
+3. Recompute the dependency chain in order: upstream evidence links → evidence hashes → manifest
+   hash → the apply/readback tools' expected manifest. Run a non-deleting preflight before any
+   `unlink()` or other deletion and fail closed on every mismatch. Bind fresh independent review to
+   the exact current head, actual evidence base and fresh timestamp; this review supplies no deletion
+   authority by itself.
+4. Calibrate the preflight against a known-healthy frozen fixture and mutations of an upstream input
+   hash, one current-main row, source identity and the manifest binding. Require the expected nonzero
+   examined count and a separate red result for every mutation; a green run that examined zero rows
+   or survived a mutation proves nothing.
+5. Treat every source-identity mismatch, including `st_dev`, as FAIL rather than an automatic
+   exemption. Re-freeze only after re-reading the authorized realpath, expected entry type, SHA-256,
+   inode, `mtime_ns`, link count, byte size and mode. Preserve the old values and keep an unexplained
+   device change `unknown`; have the fresh reviewer verify the new freeze. If the path, content or
+   entry type changed, reopen its content disposition instead of performing an identity-only rebind.
 
 For a multi-branch "only one main" cleanup while other sessions may still commit or open PRs, read
 **[references/merge_verification.md](references/merge_verification.md)** § Converging many branches
@@ -673,8 +762,12 @@ evidence are satisfied:
 - Stashes: drop from the **highest index down** (`drop stash@{2}` before `stash@{1}`) — indices
   shift as you drop, and top-down keeps every number meaning what your backup filenames say.
 - Linked worktrees: complete [Worktree retirement](references/merge_verification.md#worktree-retirement--prove-the-checkout-is-disposable-before-removal).
-- Local branches: prefer `git branch -d` (refuses unmerged); use `-D` only for items Step 1
-  proved superseded, backed up, and the user authorized deleting. **A squash-merge is the usual
+- Local branches: prefer `git branch -d` (refuses unmerged); use `-D` only for items that either
+  (a) Step 1 proved merged/superseded (with a targeted rollback export only when the preservation
+  decision requires preserving an exact unlanded object) and the user authorized deleting, or
+  (b) Mode E's per-item content audit classified as `DISCARD` and the user explicitly approved
+  permanently discarding after reviewing the exact per-item content summary — never use `-D`
+  against unreviewed branches parked in an offline backup archive. **A squash-merge is the usual
   reason `-d` refuses a branch whose content is fully merged**: `-d` judges by commit ancestry, and
   the squash replaced the branch's commits with one new-SHA commit, so ancestry is broken even
   though every line landed. That is not license to reach for `-D` reflexively — it means fall back
@@ -764,10 +857,11 @@ a line the survivor genuinely lacks anywhere is the one to escalate.
 for the generated recovery command, runtime prerequisites, stored-byte limits, artifact layout,
 and independent reconstruction. Use the same recovery playbook for bundle restoration.
 
-For closeout resource postconditions against the first frozen original manifest, follow
-**[references/merge_verification.md](references/merge_verification.md)** § Prove the user-visible
-terminal state and use `scripts/git_verify_closeout.py`. It does not prove that the initial inventory
-was complete, semantic/business delivery, remote publication, or deletion authority.
+Use `scripts/git_verify_closeout.py` with the first frozen manifest. For a one-main outcome,
+also enumerate current local heads with `--only-main --expected-main <full-sha>`; when the
+outcome includes a hosting service, add `--hosted-remote <configured-name>`. Follow
+[Prove the user-visible terminal state](references/merge_verification.md#5-prove-the-user-visible-terminal-state)
+for content delivery, retained worktrees and recovery evidence.
 
 **Step 5 — close the temporary recovery-artifact lifecycle only when it is separately
 authorized.** First finish Step 4 and prove the maintained survivor contains or intentionally
@@ -779,6 +873,18 @@ contains an unresolved payload, mixes cleared and unresolved payloads, or was no
 explicitly adopted by this task. After an authorized retirement, independently prove every exact
 artifact path is absent; the deletion command's receipt is not the postcondition.
 
+### Production runtime WIP — land in batches before touching the runtime original
+
+Use [the staged-landing reference](references/merge_verification.md#production-runtime-wip--land-in-batches-before-touching-the-runtime-original)
+when a live or scheduled runtime checkout holds WIP that must reach `origin/main` before cleanup.
+The required order is **classify against `origin/main` → copy into an independent task tree →
+review and merge → verify writer quiescence & owning guarded synchronizer → move runtime originals
+to hold → reconcile tracked runtime files to the verified target commit**. Never move, reset,
+clean, or retire the runtime original before its unique content has landed and been verified, and
+never mutate tracked runtime files unless writer quiescence and the project's guarded synchronizer
+are verified available; otherwise preserve and report the gap instead of improvising an in-place
+transaction.
+
 ## Scripts (execute these; they are non-destructive unless noted)
 
 Every `scripts/...` path below is relative to this Skill's bundle root, not a command promised on
@@ -787,17 +893,17 @@ never tell a user to run bare `git_verify_branch_merged.sh` unless `command -v` 
 
 | Script | Does | Mutates? |
 |---|---|---|
-| `scripts/git_find_all_checkouts.sh [root ...]` | Find every checkout of this repo on the machine — including independent clones invisible to `git worktree list` — and flag uncommitted/untracked/unpushed work, remote-cache age, and borrowed alternates object stores | Nothing (read-only, no fetch) |
+| `scripts/git_find_all_checkouts.sh [root ...]` | Find matching checkouts within the requested or default roots and depth. Report status excluding submodules, HEAD reachability against cached remote-tracking refs, fetch age, and borrowed object stores. See [Mode B](#mode-b--audit-whats-at-risk-then-preserve-it) for exit codes and freshness. | Nothing (read-only, no fetch) |
 | `scripts/git_hosted_vs_cached.sh [remote]` | Ask the hosting service directly (`git ls-remote --heads`) and diff it against this checkout's cached `refs/remotes/<remote>/*`: same / different-SHA / hosted-only / cached-only (prune candidate). A failed `ls-remote` exits 3 and never presents the cache as hosted truth | Nothing (read-only, no fetch — the one authoritative query is `ls-remote`, not `fetch`) |
 | `scripts/git_loss_audit.sh [remote]` | Refresh one remote, then report every worktree, local ref/tag, reflog-only commit, stash, and dangler; no exclusions, so the whole evidence surface must be in scope | Remote-tracking refs only |
 | `scripts/git_preserve_danglers.sh [--patch-dir DIR]` | Pin every dangling commit to `refs/dangling-backup/`, optional patches; whole-set only | Adds refs only (never deletes/gc) |
-| `scripts/git_verify_branch_merged.sh <branch> [base] [--no-fetch] [--base REF] [--merge-commit SHA]` | Give a content-level MERGED/UNMERGED verdict for one branch. `--merge-commit` adds a rung that proves containment at a historical merge commit when base later changed the same lines and the CURRENT base can no longer prove it; the verdict also names the current-base shape (conflict = routine, clean-but-changes = regression candidate). `--no-fetch`/`--base` support offline and flag-driven batch use | Remote-tracking refs unless `--no-fetch`; trial merges can write unreferenced Git objects in either mode |
+| `scripts/git_verify_branch_merged.sh <branch> [base] [--no-fetch] [--base REF] [--merge-commit SHA]` | Check one branch for current or historical containment. See the [per-branch verdict procedure](references/merge_verification.md#per-branch-verdict-procedure) for output and follow-up. | Refreshes remote-tracking refs unless `--no-fetch`. Trial objects live in a temporary directory. |
 | `scripts/git_classify_refs.sh --base SHA [--pr-map JSON] [--all-namespaces]` | Batch content classification; bind a selected set with `--expected-common-dir PATH --target-manifest TSV` to reject another clone or missing/moved tips and report full OIDs plus coverage. Classification success does not establish convergence. `--pr-map` retains the historical-merge rung. | Trial merges can write unreferenced Git objects; no fetch or changes to refs, index or working files; no ownership or deletion authority |
 | `scripts/git_align_checkout.sh --preview --target SHA` / `--apply --target SHA --source-worktree PATH --backup-manifest FILE` | Preview or materialize a checkout's content up to a target commit without a throwaway snapshot branch and without moving HEAD; `--apply` only overwrites a path once its current content is proven reproducible (target's own history, or a manifest sha256) | `--preview`: nothing. `--apply`: working-tree files only for paths it proves safe — never the real index, never HEAD, never a delete |
 | `scripts/git_export_before_drop.sh [export options]` | Export authorized refs or stashes; follow [the recovery procedure](references/recovery_playbook.md#export-and-recover-selected-stashes) for dependencies, artifacts and restoration | Writes backup files only (never drops/deletes) |
 | `scripts/git_stash_tree_archive.py --repo PATH --tree TREE_OID --output FILE` | Internal verified frozen-tree tar exporter; use through the parent exporter under [the recovery procedure](references/recovery_playbook.md#export-and-recover-selected-stashes) | Writes only the selected backup tar |
 | `scripts/git_export_before_drop.sh --verify-current BUNDLE` | Fail if any bundled ref moved or disappeared since export | Nothing (read-only) |
-| `scripts/git_verify_closeout.py --repo PATH --expected-common-dir PATH --target-manifest TSV --expected-manifest-sha256 SHA256 [postcondition options]` | Verify only requested resource postconditions against the first frozen original manifest: ref absence or explicit caller retention, exact path/worktree absence, and optional primary-main/cleanliness conditions. JSON keeps business content delivery unassessed; initial-inventory completeness, semantic delivery, publication, and deletion authority remain with the caller | Nothing (read-only, no fetch or writes to refs, objects, index, worktrees, or files) |
+| `scripts/git_verify_closeout.py --repo PATH --expected-common-dir PATH --target-manifest TSV --expected-manifest-sha256 SHA256 [postcondition options]` | Reconcile original refs and selected paths/worktrees. With `--only-main --expected-main SHA`, also check the entire current local branch set. Add `--hosted-remote NAME` to verify the live branch set advertised by that remote. Add `--require-clean` for a clean primary checkout. | Read-only. Contacts the configured remote only when requested. |
 | `scripts/git_prepare_clone_retirement.sh --clone PATH --survivor PATH --out DIR [--full-backup]` | Default: prove every clone object retained by an independent survivor's refs, record exact recovery identities and copy only unique metadata. Refuse gaps rather than silently creating a full bundle; `--full-backup` explicitly retains the self-contained export branch. Run `--verify-current DIR` after standalone occupancy and immediately before the authorized removal/move. | Writes only the new external evidence directory and any necessary metadata/export; disables lazy fetch/fsmonitor; never moves/deletes or changes refs |
 | `scripts/git_prepare_worktree_retirement.py` | Use within [Worktree retirement](references/merge_verification.md#worktree-retirement--prove-the-checkout-is-disposable-before-removal) for supported layouts. | Writes only external evidence; never changes source refs or removes a worktree |
 | `scripts/git_prepare_sparse_worktree.py init` / `verify` | Use [sparse initialization](references/prevention_practices.md#initialize-an-authorized-sparse-worktree) for a new authorized worktree and read-only baseline/scope verification after staging. | `init`: adds only a new task branch/worktree, seeds its full index and selected files; refuses existing targets. `verify`: read-only, never repairs an index |
@@ -807,9 +913,9 @@ They use read-only enumeration/configuration commands such as
 `find`, `config`, `symbolic-ref`, `submodule status`, `status`, `cat-file`, `rev-list`, `rev-parse`,
 `fsck`, `for-each-ref`, and `remote get-url`; plus scoped `fetch`, `archive`, `bundle create/verify`,
 metadata hashing/archive, and (preserve only) `update-ref` where each script's table row says so.
-Any helper that fetches, writes backup state,
-adds refs, or creates trial-merge objects runs only after existing coordination transfers exclusive writer ownership. None of
-the helpers authorizes `checkout`, `reset`, `push`, `stash drop`, `branch -d`, or `gc`.
+Any helper that fetches, writes backup state, adds refs, or writes to the repository's object
+store runs only after existing coordination transfers exclusive writer ownership. None of the
+helpers authorizes `checkout`, `reset`, `push`, `stash drop`, `branch -d`, or `gc`.
 
 ## Troubleshooting
 
@@ -836,10 +942,9 @@ the helpers authorizes `checkout`, `reset`, `push`, `stash drop`, `branch -d`, o
   puzzle. If no authorized imminent deletion threatens the data, the backup was premature. If the
   backup is necessary, keep and verify it in the external backup directory; remote transport is a
   separate decision, not an automatic fallback.
-- **`git fetch` in a script hangs behind a proxy / offline** — loss detection still works on
-  cached remote refs, because a stale cache can only over-report unpushed work. Merge and
-  supersession verdicts (Mode C, Mode E) are the exception and genuinely need a fetch; without
-  one, say so in the report rather than presenting the verdict as settled.
+- **`git fetch` in a script hangs behind a proxy / offline** — report any offline result against
+  its exact cached inputs. Treat hosted reachability as unknown until fresh authority is available
+  before clearing retirement or acting on a merge or supersession verdict.
 - **Your work looks unmerged, but the repository moved while you were working** — check the clock
   before you rescue anything: `git_find_all_checkouts.sh` prints when each checkout last fetched,
   and `git log --oneline <cached-base>..origin/main` after a fresh fetch shows what arrived
@@ -902,6 +1007,30 @@ the helpers authorizes `checkout`, `reset`, `push`, `stash drop`, `branch -d`, o
 - **Only one worktree remains after cleanup** — `git worktree list` always includes the primary
   repository checkout. Do not delete it merely to make the count zero; the goal is one maintained
   checkout, not no checkout.
+- **Primary checkout cannot switch to `main` because another linked worktree holds it**
+  (`fatal: 'main' is already used by worktree at <path>`) — do not kill another session's process
+  or unlock/remove a locked worktree just to reclaim the branch ref. Start with
+  `git worktree list --porcelain` to inspect the holding path, branch, and any `locked <reason>`.
+  Run this check before resetting, staging, or temporarily moving any working-tree files to
+  prepare the switch to `main`. Confirm no other linked worktree holds `refs/heads/main` before
+  touching those files. A subsequent refusal from `git switch main` or `git checkout main` can
+  leave the checkout partly rolled back if file preparation happened first.
+  Apply the Outcome contract and
+  **[references/merge_verification.md](references/merge_verification.md)** § Worktree retirement
+  (steps 1, 2 & 7: lock reason, scheduler definitions, externally managed/runtime worktree
+  exclusions, `git -C <path> status --porcelain=v1 --untracked-files=all --ignore-submodules=none`,
+  and directory occupancy via `lsof +D <path>` / platform equivalent) before touching `<path>`:
+  if `<path>` is collaborator-owned/excluded, carries an active lock reason, is dirty, has an
+  active writer, or backs a scheduled/externally managed job, stop and coordinate with its owner.
+  Only when `<path>` is **change-authorized, clean, and verified idle**, release the branch ref
+  in place with `git -C <path> switch --detach HEAD` — this preserves all commits, working files,
+  the directory, any lock, and running processes, while leaving `<path>` on a **detached `HEAD`**
+  (disclose this to the owner/user, since a resuming session there will need to switch back to a
+  branch before `git pull` or committing). Before running `git switch main` and
+  `git pull --ff-only` in the primary checkout, confirm primary's own `git branch --show-current`
+  and cleanliness so you do not switch primary off active WIP. When the requested outcome
+  explicitly retains a linked evidence or WIP directory at its original path while releasing
+  a **non-main** branch, follow the [in-place retention procedure](references/merge_verification.md#release-a-non-main-branch-while-keeping-its-worktree-at-the-same-path).
 - **`refs/dangling-backup/*` refs are cluttering things later** — once you've confirmed (Mode C)
   their content is on a remote, delete them with `git for-each-ref --format='%(refname)'
   refs/dangling-backup/ | xargs -n1 git update-ref -d`. Only after you've verified.

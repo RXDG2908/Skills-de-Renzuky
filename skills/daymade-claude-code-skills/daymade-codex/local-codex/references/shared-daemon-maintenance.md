@@ -56,8 +56,8 @@ checks even if the target version is already running.
    when tags disagree or lag. A tag named `beta` can point to an older build.
 2. Through the ordinary login shell, read `codex --version` and
    `codex app-server daemon version`. Compare the CLI, the daemon's selected
-   package and its running version with the target. For a fresh operation,
-   finish with that readback if all match and package provenance is established.
+   package and its running version with the target. If all match and package
+   provenance is established, skip package changes and go to step 4.
    Before any change, trace the CLI entrypoint and reported `managedCodexPath`
    to their package selectors. A retained legacy daemon can share the
    standalone CLI selector.
@@ -77,7 +77,44 @@ checks even if the target version is already running.
    pass `--yes` if the selected release requires it for noninteractive use.
    For an in-service App Server, follow
    the [work preservation and restart procedure](#bind-the-service-and-preserve-affected-work).
-4. Close the operation only when the ordinary CLI, the daemon's selected
+
+   For a Unix standalone CLI resolved from `~/.codex/packages/standalone/`,
+   use the exact-release installer for a prerelease. In
+   [0.174.0-alpha.9](https://github.com/openai/codex/blob/rust-v0.174.0-alpha.9/codex-rs/tui/src/update_action.rs#L51-L56),
+   bare `codex update` invokes the unversioned installer with the stable
+   default (`CODEX_RELEASE=latest`). Recheck that behavior for the target
+   release. If standalone comes first on `PATH`, running
+   `npm install -g @openai/codex@alpha` under nvm/npm leaves the ordinary
+   standalone CLI selected.
+
+   1. Download `install.sh` from the exact official release and verify it
+      against its published release asset SHA-256. Choose the archive owner
+      before downloading the platform package. For a local-only installation,
+      check that the installer verifies the archive against the release's
+      `codex-package_SHA256SUMS` and let it fetch the package once.
+      If the managed fleet has a verified archive cache and a staging procedure,
+      load it before local installation. Reuse the same archive for the standalone
+      release and the fleet. Check the exact installer's completeness predicate
+      and its support for adopting a complete staged release. In the ordinary
+      login shell, run
+      `CODEX_NON_INTERACTIVE=1 sh ./install.sh --release <exact-version>`.
+      When staging a release, verify that the installer adopted it without
+      fetching the archive again. Re-resolve `codex` and verify its version,
+      binary signature and required package companions.
+
+      A staged archive still leaves the installer's release metadata request.
+      Keep the official installer's default metadata source order. If it fails,
+      probe the exact release metadata URL from the target with strict TLS
+      through its approved egress. Distinguish a proxy connection failure from
+      a GitHub API response with exhausted rate limits. Use a verified
+      task-scoped proxy when needed and resume from the existing staged package.
+      Record public metadata requests separately from platform archive bytes.
+   2. From that verified CLI, run
+      `codex app-server daemon update --from-cli --yes` after the package
+      layout and work-preservation checks above. The command copies and
+      pins the package and restarts the running App Server.
+
+4. Complete local adoption only when the ordinary CLI, the daemon's selected
    package and the running backend all read back the target. Verify package
    provenance and process identity as described in
    [adoption verification](#verify-adoption-then-each-requested-continuation).
@@ -85,9 +122,20 @@ checks even if the target version is already running.
    report that the running version has yet to be checked. If the operation
    cannot converge, use a supported recovery path when safe and report the
    observed versions and remaining gap.
-   When the local host also acts as controller for managed worker nodes, run
-   the fleet release rollout and verify CLI version and model parity across
-   workers so configuration sync does not drift ahead of worker binaries.
+   Verify the local client through the running App Server, then apply the
+   [fleet parity check](#verify-managed-fleet-parity) before closing the upgrade.
+
+## Verify managed fleet parity
+
+If the operator manages remote Codex workers alongside this controller, reuse
+current evidence only if it verifies both the target CLI version and model parity
+with the controller for every online authorized worker. If either check is
+unverified, use the operator's configured, authorized fleet rollout procedure or
+skill to sync those workers while preserving OAuth credentials and active login
+state. After rollout, verify each online authorized worker's CLI version and
+model against the controller. Keep confirmed-offline workers in the fleet report
+as pending. Report fleet work as incomplete if the required procedure is
+unavailable or either parity check remains unverified.
 
 ## Bind the service and preserve affected work
 
@@ -227,8 +275,15 @@ kill other sessions, or change account/home to make the operation pass.
 Run the chosen command once through the bound entry and context. Persist
 stdout, stderr and terminal exit status outside the backend being replaced.
 When the caller itself uses that backend, use a task-owned detached process
-with a durable result file so its receipt survives disconnection. Preserve
-the authorized execution context; detachment does not transfer permissions.
+whose receipt survives disconnection. On POSIX, launch the receipt-writing
+worker through Python `subprocess.Popen` with `start_new_session=True`,
+`stdin=subprocess.DEVNULL` and stdout/stderr directed to a task-owned file.
+Preserve the authorized shell, arguments, environment and working directory.
+Have the worker record its PID and start time before invoking the lifecycle command,
+then record the exit status and version readback. Confirm the worker's start
+receipt before treating dispatch as started. Keep the previous package and
+recovery command reachable from the same receipt directory. Authorization for
+the lifecycle command is required before launching the worker.
 On timeout, disconnect or missing result, reconcile this same operation,
 selection and process before retrying. Do not launch a second update to find
 out whether the first one succeeded.

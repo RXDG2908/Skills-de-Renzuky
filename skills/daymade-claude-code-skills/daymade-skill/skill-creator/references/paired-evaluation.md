@@ -42,7 +42,10 @@ C) Add more test cases before running
 D) Skip testing — the skill looks good enough to ship
 ```
 
-Save test cases to `evals/evals.json`. Don't write assertions yet — just the prompts. You'll draft assertions in the next step while the runs are in progress.
+Save test cases according to the [case locations](eval_pipeline_schemas.md#evalsjson).
+Use the selected private corpus for domain-specific replays and record its identity
+when running a case. Write prompts first and draft assertions in the next step
+while the runs are in progress.
 
 ```json
 {
@@ -318,6 +321,8 @@ Keep going until:
 For situations where you want a more rigorous comparison between two versions of a skill (e.g., the user asks "is the new version actually better?"), there's a blind comparison system. Read `agents/comparator.md` and `agents/analyzer.md` for the details. The basic idea is: give two outputs to an independent agent without telling it which is which, and let it judge quality. Then analyze why the winner won.
 
 This is optional, requires subagents, and most users won't need it. The human review loop is usually sufficient.
+
+For an explicitly authorized release-gate evaluation of a high-stakes Skill that needs a reusable frozen stratified corpus, an anti-overfit check, dual independent blind judges with per-stratum net-gain gating, and an append-only cross-version ledger, use an optional local release-gate trainer adapter only when it is already present and accessible. Skill Creator's built-in comparator and viewer remain the default lightweight path for authorized comparisons.
 
 Use [host-adaptations.md](host-adaptations.md) only for actual missing subagent/display/CLI capabilities. Preserve the selected source identity, task outcome, side-effect budget and completion responsibility across that adaptation.
 

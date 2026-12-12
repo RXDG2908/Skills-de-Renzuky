@@ -58,6 +58,12 @@ for arbitrary noise amplitudes or warp strengths. Its primary intersection uses 
 with 320 iterations and ten bisection steps after a crossing. That eliminates the small-gap tracer's horizon
 stalling, but a sufficiently narrow feature can still be missed between coarse samples.
 
+The procedural alpine trace first tests `alpineCeiling`, then evaluates two eroded octaves in `alpineMayHit`.
+The remaining four eroded octaves have total amplitude at most `sqrt(0.5) * 15/32`. The upper estimate also
+allows maximum ridge, broad terrain and grain contributions. Recompute both bounds and the global ceiling
+after changing the height coefficients. The cached pass uses bilinear heights, so it bypasses the local
+procedural test. The GPU harness samples the full surface to catch regressions in the estimate.
+
 For strict intersection guarantees, derive bounds for every composition or use a bracketed/refined heightfield
 tracer with a sampling resolution matched to the smallest feature. For coarse-to-fine traversal, use min/max
 height pyramids or hierarchical bounds. Do not increase displacement amplitude without updating traversal.
@@ -89,6 +95,7 @@ or wind transport. Rock strata affect color, not geological layers of separate g
   height samples agree. Shared edge samples, transition meshes or geomorphing are needed for correct LOD seams.
 - Evaluate geometric displacement at the mesh's resolvable scale. Put smaller detail into filtered normal or
   roughness fields. Generate colliders at a suitable gameplay resolution, not necessarily render resolution.
+- **Opt-in WebGL2 mesh LOD study (`terrain-lod`):** Open `gallery/studies.html?scene=terrain-lod` (implemented in `viewer/terrain-lod.js` and `multipass/terrain-lod/`). It demonstrates both a flat heightfield and a 6-face cube-sphere from orbit to ground using a 2:1 balanced quadtree, explicit 2-slot edge neighbor tracking, 16-variant macro-quad edge stitching, neighbor-LOD normal repair, and canonical 3D world-direction sampling with bit-exact dyadic boundary coordinates. Use `Freeze LOD` (`?freezeLOD=1`) and `window.__terrainDebug` to verify zero cracks and zero lighting seams across all 12 cube edges and 8 cube corners during static camera sweeps.
 - Bake static expensive masks when appropriate. Update terrain, biome, water, foliage and collision data together
   when the base field changes. A rendered fragment shader is not an exported terrain asset.
 - Heights alone do not guarantee navigability. Slope limits, road connectivity, playable areas and water outlets
@@ -111,5 +118,7 @@ heights before choosing the visible material; sea-level altitude alone is insuff
 - [Quilez, advanced noise](https://iquilezles.org/articles/morenoise/): derivative/slope-aware detail, credited
   by the existing `erodedFbm` implementation.
 - [The Book of Shaders, fBm](https://thebookofshaders.com/13/): octave composition and ridged shaping.
+- [Kenny Pirman, `hello-terrain`](https://github.com/kenjinp/hello-terrain/blob/b203ef2b38224af7179a1213fca34cff66a60def/packages/three/src/quadtree/balance2to1.ts): 2:1 quadtree balancing and 2-slot edge seam patterns (`balance2to1.ts`, `seams.ts`).
+- [SimonDev, `ProceduralTerrain_Part10`](https://github.com/SimonDevYoutube/ProceduralTerrain_Part10/blob/09448f7cf6fa98a624cb50999109cafd378295a8/src/terrain-builder-threaded-worker.js): neighbor-LOD conformity and repaired edge normals.
 
 The local shaders compose original MIT library functions; no external shader source is copied.

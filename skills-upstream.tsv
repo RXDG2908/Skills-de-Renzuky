@@ -7,7 +7,8 @@ VoiceStudio	debpalash/VoiceStudio
 ae-agent-skills	yumehiko/ae-agent-skills	
 agent-skills-addyosmani	addyosmani/agent-skills	
 animation-principles	dylantarre/animation-principles	
-ant-design	ant-design/ant-design	.agents/skills
+ant-design/maintainer-skills	ant-design/ant-design	.agents/skills
+ant-design/usage-skills	ant-design/ant-design	public/.well-known/agent-skills
 anthropic-skills-official	anthropics/skills	
 archify	tt-a1i/archify	
 awesome-claude-code	hesreallyhim/awesome-claude-code	

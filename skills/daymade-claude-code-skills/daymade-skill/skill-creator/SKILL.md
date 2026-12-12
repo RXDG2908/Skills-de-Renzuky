@@ -36,9 +36,8 @@ not authorize history access, new capabilities, agent fan-out or publication.
    update path. Keep distinct permission or lifecycle boundaries distinct.
 3. Establish canonical source ownership before writing; see
    [Edit Skills at Source Location](#critical-edit-skills-at-source-location).
-   For an existing skill, freeze its complete bundle and inventory its jobs,
-   interfaces, failure/recovery cases and variants before the first edit; see
-   [Step 4](#step-4-edit-the-skill).
+   For an existing skill, bind the original bundle and select the preservation
+   path before the first edit in [Step 4](#step-4-edit-the-skill).
 4. List the proposed changes, then select the lowest verification tier that can
    falsify them. Keep evaluation authorization separate from risk classification.
    Record the tier, reason and default evidence in the existing plan/TodoList when
@@ -52,13 +51,14 @@ change or launching evidence work. Apply its complete boundaries:
 
 | Change | Minimum evidence path |
 |---|---|
-| Existing skill: spelling/format only, authoritative factual correction, or deterministic repair of an explicit existing contract; no changed capability/branch/interface/permission | Tier 1: validation, diff, migration gate and the matching direct check |
-| Existing skill: bounded agent behavior change, no new capability/interface/script/dependency/permission; 1–2 named examples exercise the entire change | Tier 2: those output-level replays, narrow deterministic checks and required independent review |
+| Existing skill: routine documentation/reference edits, spelling/format only, authoritative factual correction, or deterministic repair of an explicit existing contract; no new capability/branch/interface/permission | Tier 1: validation, diff, migration gate and the matching direct check; no independent reviewer by default |
+| Existing skill: bounded agent behavior change, no new capability/interface/script/dependency/permission; 1–2 named examples exercise the entire change | Tier 2: those output-level replays and narrow deterministic checks; add independent review only for a named unresolved axis |
 | New skill, broad rewrite/methodology, new or materially changed capability/trigger family/branch/output/script/dependency/permission, high-risk automation or 3+ changed prompt classes | Tier 3: deterministic gates first, then evidence for the named unresolved failure axes |
 
-Materially adding or rewriting a reference changes the runtime loading surface:
-start at Tier 2, escalating for a Tier-3 trigger. A long file, subjective output,
-uncertain scope or an additional benchmark request does not determine the tier.
+Classify reference edits by their actual delta, not by directory or file length.
+Routine documentation-only updates stay at Tier 1; escalate only when the content
+itself meets a behavior or Tier-3 trigger. Main integration, a fresh commit SHA,
+receipt regeneration and content-equivalent rebind never restart review.
 
 Before dispatching cases from a source corpus, follow
 [source-case input preparation](references/eval_pipeline_schemas.md#source-case-input-preparation).
@@ -84,7 +84,7 @@ record which generic mechanics its verification protocol replaces.
 | Actual third-party installation/debugging work being distilled | [Wrapper workflow](workflows/wrapper-skill/workflow.md); verify installation state rather than force incompatible file assertions |
 | Explicitly approved earlier local sessions, with known session/time/scope boundaries | [Conversation mining](workflows/conversation-mining/workflow.md); retrieve through the owning index and exact reader, then use manifest → discover → redact → chunk for selected corpus distillation. For cross-task improvement, load its matched-case route before selecting changes; agents receive only prepared, redacted evidence |
 | User-endorsed finished artifacts used to extract preferences | [Artifact corpus distillation](workflows/artifact-corpus-distillation/workflow.md); extract evidence-backed decision rules, not merely a sample catalog |
-| Authorized old/new or no-skill comparison | [Paired evaluation](references/paired-evaluation.md) and [schemas](references/eval_pipeline_schemas.md); use the original immutable old skill for existing-skill comparisons |
+| Authorized old/new or no-skill comparison | [Paired evaluation](references/paired-evaluation.md) and [schemas](references/eval_pipeline_schemas.md); use the original immutable old skill for existing-skill comparisons. If the user explicitly authorizes a recurring multi-version stratified backtest and release-gate training loop (frozen strata, negative-reject cases, an anti-overfit audit, dual independent blind judges, and an append-only ledger), hand off to an optional local release-gate trainer adapter only when it is already present and accessible, with built-in [Paired evaluation](references/paired-evaluation.md) as the fallback. |
 | Real missed/misfired trigger requiring description tuning | [Description triggering](references/description-triggering.md); first verify a working probe, inspect every skill call, and distinguish invocation from output correctness |
 | Claude.ai, Cowork or a host missing a pipeline capability | [Host adaptations](references/host-adaptations.md); use actual tools and disclose omitted comparisons rather than simulate independent evidence |
 
@@ -137,7 +137,7 @@ Treat “unsupported” as a hypothesis and investigate alternative documented p
   changes** recipe: preserve the original user result and exercise the actual
   downstream consumer, including asynchronous/device removal and human-review
   exits. A reachable pointer alone does not prove the handoff runs.
-- For any necessary review/eval input copies, declare exact immutable inputs,
+- Before creating an isolated review, eval, build or preview copy, declare exact immutable inputs,
   cumulative bytes, reserve and session owner, then use
   [materialization prepare → run → finish](references/materialization-budget.md).
   Finish inputs after success, failure or interruption. Classify all task-created
@@ -182,9 +182,8 @@ for locked dependencies or clean caches as part of ordinary skill work.
 ## Step 4: Edit the Skill
 
 For an existing skill, read [existing-skill migration](references/existing-skill-migration.md)
-before the first edit. Freeze the entire auditable old bundle from a full immutable
-ref or provenance-bearing snapshot; preserve its inclusion policy using
-[snapshot archives](references/source-snapshot-archives.md).
+before the first edit. Apply its [migration gate](references/existing-skill-migration.md#existing-skill-migration-gate)
+to choose direct immutable-ref diff or full audit.
 
 Classify representation changes separately from retirement, narrowing, redesign,
 factual repair and lossy summarization. Compression permits relocation/deduplication,
@@ -192,9 +191,11 @@ not silent behavior removal. Preserve each old scenario's trigger, decision inpu
 supported action, stop/confirmation, recovery boundary and verification path.
 Retirement or changed boundaries require traceable authorization.
 
+For a full audit, freeze the entire auditable old bundle from a full immutable
+ref or provenance-bearing snapshot and preserve its [inclusion policy](references/source-snapshot-archives.md).
 Run compare → classify → verify. Review every unmatched old unit with the owning
-current file, locatable evidence and semantic reason; surviving only in tests,
-evals or an unreachable reference is a gap. Regenerate stale reviews after edits.
+current file, locatable evidence and semantic reason. Treat survival only in tests,
+evals or an unreachable reference as a gap. Regenerate stale reviews after edits.
 Inspect changed prose pointers, sibling references and every affected routing
 surface in `SKILL.md` with the migration guide's validation and
 reference/self-application checks; text survival or a link from one unrelated
@@ -232,18 +233,23 @@ Validate aggregate and standalone viewer grades through the shared
 eval-directory assertions by original text and multiplicity; keep missing or
 empty targets explicitly unbound for legacy/preparation observations.
 
-Before shipping a new skill or a changed rule/contract/number, follow
+When a new skill, changed rule/contract/number or repository gate leaves a named
+axis requiring independent judgment, follow
 [independent review](references/independent-review-protocol.md) and freeze its
-evidence inputs and scope before dispatch. Use
-fresh context and evidence outside the author's changes. Reproduce hypotheses;
-after substantive fixes recheck the failed axes plus preservation with fresh
-context. Persist and commit the current review in the private review archive,
-not public source or disposable eval scratch. Stop at the declared boundary.
+evidence inputs and scope before dispatch. Do not dispatch for a routine
+Markdown/reference edit or a base/SHA-only change. Use fresh context and evidence
+outside the author's changes. Reproduce hypotheses; after substantive fixes use at
+most one recheck of the failed axes plus preservation with fresh context. Persist
+and commit the required review in the private review archive, not public source or
+disposable eval scratch. Stop at the declared boundary.
 
 For repository publication, enter [release readiness](references/release-readiness.md)
-before requesting the first review. Select the destination's publication contract,
-integrate the required base and declare any opt-in rebind dependency scope there;
-do not discover those prerequisites only when attesting the completed review.
+before requesting the first required review. Select the destination's publication contract
+and integrate the required base. Ordinary regular-file Markdown changes need no release
+receipt. For review-required content, declare the zero-extra-dependency rebind scope
+in the standard review template; add any actual additional dependencies before the
+first attestation.
+When delivery includes local availability, [check the installed target before release](references/release-readiness.md#preflight-the-local-installation-target).
 
 ## Step 5: Sanitization Review
 
@@ -268,9 +274,11 @@ For a requested or claimed self-contained executable delivery, complete
 [shipping-set acceptance](references/publishing-and-packaging.md#self-contained-executable-acceptance)
 before declaring readiness, even when no archive is requested.
 
-For repository publication, follow [release readiness](references/release-readiness.md)
-with committed exact-candidate independent evidence. Reuse an unchanged complete
-distribution's review only through that procedure's dependency-bound rebind.
+For repository publication, follow [release readiness](references/release-readiness.md).
+Review-required changes need committed exact-candidate independent evidence; ordinary
+regular-file Markdown changes need no release receipt. Reuse an unchanged complete
+distribution's review only through that procedure's dependency-bound rebind. A
+content-equivalent main integration never justifies another reviewer.
 A package-only/source-only request does not acquire installation or publication
 scope. When local availability
 is requested, invoke `skill-governance` and the source-sync owner, preserve host

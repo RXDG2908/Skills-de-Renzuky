@@ -277,6 +277,26 @@ class AnalysisTests(MediaFixtures):
         again = json.loads(script("sync.py", ref, out, "--json").stdout)
         self.assertAlmostEqual(again["offset_seconds"], 0.0, delta=0.01, msg=again)
 
+    def test_a_late_sound_on_mpeg_ts_keeps_its_place_on_the_files_clock(self):
+        """#787: a sound-only decode of an MPEG-TS or MPEG-PS counted from the sound's first sample,
+        because the demuxer rewrote the timestamps to start at the earliest stream it read. The same
+        take remuxed to .ts measured its beep 0.28 s early and silencedetect reported every silence
+        that far off; with -copyts and the shift both read the file's clock, as the MP4 does."""
+        mp4 = make_tones_take(OUT / "ts_clock.mp4", start=0.0, audio_late=0.3, dur=3)
+        ts = OUT / "ts_clock.ts"
+        sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", mp4, "-c", "copy", "-f", "mpegts", ts)
+        self.assertGreater(probe(str(ts))["start_time"], 0.5, "the fixture's TS starts late")
+
+        def first_loud(path):
+            pcm = content_probe.decode_pcm_mono(path, 8000)
+            return next(i for i, v in enumerate(pcm) if abs(v) > 0.05) / 8000
+
+        def silences(path):
+            return [(round(a, 2), round(b, 2)) for a, b in content_probe.detect_silences(path, -40.0, 0.2)]
+
+        self.assertAlmostEqual(first_loud(str(ts)), first_loud(str(mp4)), delta=0.01)
+        self.assertEqual(silences(str(ts)), silences(str(mp4)))
+
     def test_sync_replace_audio_stream_copy_writes_faststart_mp4(self):
         """Same shape as #275/#277: --replace-audio stream-copies the reference's video with
         -c:v copy while only the audio is rebuilt, and must write -movflags +faststart on the
@@ -461,6 +481,13 @@ class AnalysisTests(MediaFixtures):
         self.assertEqual(self._rows(silent, "--content")["silence"]["status"], "FAIL")
         r = self._rows(mixed, "--content")
         self.assertEqual((r["black"]["status"], r["silence"]["status"]), ("WARN", "WARN"), r)
+        # the rows say where, so the fix's look.py --at has a time to go to: black from 0 to 1.5 s, silence from 2 s
+        self.assertRegex(r["black"]["value"], r"^25% black: 0\.00-1\.50s$")
+        self.assertRegex(r["silence"]["value"], r"^67% silent: 2\.0\d-6\.00s$")
+        held = re.fullmatch(r"longest (\d+\.\d)s: (\d+\.\d+)-(\d+\.\d+)s", self._rows(part, "--content")["frozen"]["value"])
+        self.assertIsNotNone(held)
+        self.assertAlmostEqual(float(held[2]), 2.0, delta=0.25)
+        self.assertAlmostEqual(float(held[3]), 6.0, delta=0.05)
 
     def test_check_content_flashes_and_first_frame_rows(self):
         """2.23: one frame unlike both neighbours (which match each other) is a flashes WARN with its
@@ -907,6 +934,107 @@ class AnalysisTests(MediaFixtures):
         code, doc, row = check(OUT / "scope_not_written_yet.mp4", "--expect-changed", "none", "--dry-run")
         self.assertEqual((code, row), (0, None), doc)
 
+    def test_check_change_grid_finds_a_logo_smaller_than_a_tile_442(self):
+        """#442: --change-grid 64 (30 px tiles at 1080p) or 96 (30 px at 2880x1620) finds a 24x24 logo
+        that the default 32x18 grid dilutes under its floor, places it to the finer tile, and uses that
+        grid's own floor; the grid is in the row and the document, and a value outside the
+        surveyed ones, a grid without --expect-changed and tiles too small to have a floor are refused."""
+        x264 = ["-c:v", "libx264", "-crf", "18", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-an"]
+        src = "color=c=gray:size=1920x1080:rate=10,noise=alls=10:allf=u"
+        logo = ("drawbox=x=1083:y=543:w=24:h=24:color=white:t=fill:enable='between(t,0.5,1.5)',"
+                "drawbox=x=1089:y=549:w=12:h=12:color=0x2050c0:t=fill:enable='between(t,0.5,1.5)'")
+        old, new, small = (OUT / n for n in ("grid_old.mp4", "grid_new.mp4", "grid_small.mp4"))
+        big_old, big_new = OUT / "grid_old_2880.mp4", OUT / "grid_new_2880.mp4"
+        lavfi = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i"]
+        sh(*lavfi, src, "-t", "2", *x264, old)
+        sh(*lavfi, src + "," + logo, "-t", "2", *x264, new)
+        big = src.replace("1920x1080", "2880x1620")  # 96 tiles of 30 px; the logo sits in the same 30 px tile
+        sh(*lavfi, big, "-t", "2", *x264, big_old)
+        sh(*lavfi, big + "," + logo, "-t", "2", *x264, big_new)
+
+        def check(path, ref, *extra):
+            proc = subprocess.run([sys.executable, str(SCRIPTS / "check.py"), str(path), "--platform", "custom", "--no-loudness",
+                                   "--json", "--compare", str(ref), *extra], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            doc = json.loads(proc.stdout)
+            return doc, {r["check"]: r for r in doc.get("checks", [])}.get("change_scope")
+
+        doc, row = check(new, old, "--expect-changed", "none")
+        self.assertEqual(row["status"], "PASS", row)  # the default grid misses it: 16 % of a 60x60 tile
+        self.assertEqual((doc["change_scope"]["tile"], doc["change_scope"]["floor"]), ([32, 18], 24))
+        self.assertIn("on 32x18 tiles", row["value"])
+        for grid, tile, (new_, old_) in ((64, 30, (new, old)), (96, 30, (big_new, big_old))):
+            with self.subTest(grid=grid):
+                doc, row = check(new_, old_, "--expect-changed", "none", "--change-grid", str(grid))
+                self.assertEqual(row["status"], "FAIL", row)
+                scope = doc["change_scope"]
+                self.assertEqual((scope["tile"], scope["floor"]), ([grid, grid * 9 // 16], content_probe.CHANGE_FLOORS[grid]))
+                self.assertIn(f"on {grid}x{grid * 9 // 16} tiles", row["value"])
+                # placed to the finer tile: one 30 px tile (the logo is 24 px)
+                (seen,) = scope["observed"]
+                self.assertEqual((seen["start"], seen["frames"], seen["rect"][:3]), (0.5, 11, [1080, 540, tile]), seen)
+                doc, row = check(new_, old_, "--expect-changed", "0.5-1.5@1080,540,30,30", "--change-grid", str(grid))
+                self.assertEqual(row["status"], "PASS", row)
+        # an explicit floor still wins over the grid's
+        self.assertEqual(check(new, old, "--expect-changed", "none", "--change-grid", "64", "--change-floor", "200")[1]["status"], "PASS")
+        # a finer grid needs 30 px tiles: 96 needs 2880 px across, so a 1080p or a 960x540 picture is refused
+        sh(*lavfi, "testsrc2=size=960x540:rate=10", "-t", "1", *x264, small)
+        for path, px in ((small, "10 px"), (new, "20 px")):
+            doc, _ = check(path, path, "--expect-changed", "none", "--change-grid", "96")
+            self.assertEqual(doc["error"]["kind"], "input", doc)
+            self.assertIn(px, doc["error"]["message"])
+        for bad, say in ((["--expect-changed", "none", "--change-grid", "48"], "32, 64, 96"),
+                         (["--expect-changed", "none", "--change-grid", "0"], "32, 64, 96"),
+                         (["--change-grid", "64"], "need --expect-changed"),
+                         (["--change-floor", "30"], "need --expect-changed")):
+            for dry in ([], ["--dry-run"]):
+                doc, _ = check(new, old, *bad, *dry)
+                self.assertEqual(doc["error"]["kind"], "input", (bad, dry, doc))
+                self.assertIn(say, doc["error"]["message"], bad)
+
+    def test_check_change_floor_holds_for_every_available_encoder_442(self):
+        """#442's floor survey, pinned: an untouched clip and the same clip with a 60x60 logo, both
+        encoded with one encoder at a common setting, compare as "changed only where the logo is"
+        on every grid the picture is large enough for, for each encoder this build has (the
+        survey's software encoders; hardware ones cannot be measured here). The logo is found;
+        nothing else is."""
+        encoders = sh("ffmpeg", "-hide_banner", "-encoders").stdout
+        settings = {
+            "libx264": ["-c:v", "libx264", "-crf", "23", "-preset", "medium"],
+            "libx265": ["-c:v", "libx265", "-crf", "28", "-preset", "fast", "-x265-params", "log-level=error"],
+            "libsvtav1": ["-c:v", "libsvtav1", "-crf", "35", "-preset", "10", "-svtav1-params", "svt-log-level=0"],
+            "libaom-av1": ["-c:v", "libaom-av1", "-crf", "35", "-usage", "realtime", "-cpu-used", "8", "-row-mt", "1"],
+            "libvpx-vp9": ["-c:v", "libvpx-vp9", "-crf", "33", "-b:v", "0", "-deadline", "realtime", "-cpu-used", "8"],
+            "prores": ["-c:v", "prores", "-profile:v", "0"],
+        }
+        # 30 px tiles, the smallest a finer grid is allowed, are the worst case of each grid: 64 at 1080p, 96 at 2880x1620
+        cases = {(1280, 720): (32,), (1920, 1080): (64,), (2880, 1620): (96,)}
+        tried = []
+        for name, args in settings.items():
+            if not re.search(rf"^ V\S* {re.escape(name)} ", encoders, re.M):
+                continue
+            tried.append(name)
+            for (w, h), grids in cases.items():
+                x, y, s = w * 63 // 100, h * 57 // 100, h // 18  # a 60x60 logo at 1080p, off the tile grid
+                src = f"testsrc2=size={w}x{h}:rate=24"
+                logo = (f"drawbox=x={x}:y={y}:w={s}:h={s}:color=white:t=fill:enable='between(n,8,15)',"
+                        f"drawbox=x={x + s // 4}:y={y + s // 4}:w={s // 2}:h={s // 2}:color=0x2050c0:t=fill:enable='between(n,8,15)'")
+                ext = ".mov" if name == "prores" else ".mkv"
+                old, new = OUT / f"floor_{name}_{h}_old{ext}", OUT / f"floor_{name}_{h}_new{ext}"
+                for path, graph in ((old, src), (new, src + "," + logo)):
+                    sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", graph, "-frames:v", "24", *args, path)
+                for grid in grids:
+                    with self.subTest(encoder=name, size=h, grid=grid):
+                        proc = subprocess.run([sys.executable, str(SCRIPTS / "check.py"), str(new), "--platform", "custom", "--no-loudness",
+                                               "--json", "--compare", str(old), "--expect-changed", f"0.33-0.67@{x},{y},{s},{s}",
+                                               "--change-grid", str(grid)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                        doc = json.loads(proc.stdout)
+                        row = {r["check"]: r for r in doc["checks"]}["change_scope"]
+                        self.assertEqual(row["status"], "PASS", {"row": row, "change_scope": doc["change_scope"]})  # the peaks, to set a floor from
+                        self.assertEqual(doc["change_scope"]["undeclared"], [])
+                        self.assertTrue(doc["change_scope"]["observed"], doc["change_scope"])
+        if not tried:
+            self.skipTest("this build has none of the surveyed encoders")
+
     def test_check_expect_audio_changed_finds_the_edited_windows_and_not_a_re_encode(self):
         """#442 phase 2: --compare --expect-audio-changed SPAN|none. A gain change in 2-3 s and a
         word-length segment replaced at 2.0-2.5 s are found at their own times (the windows are
@@ -1113,7 +1241,7 @@ class AnalysisTests(MediaFixtures):
             path = OUT / name
             if not path.exists():
                 sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=gray:s=64x64:r=10:d=6",
-                   "-f", "lavfi", "-i", "sine=f=440:d=6", "-f", "lavfi", "-i", "anoisesrc=a=0.001:d=6",
+                   "-f", "lavfi", "-i", "sine=f=440:d=6", "-f", "lavfi", "-i", "anoisesrc=a=0.001:d=6:seed=1",
                    "-filter_complex", audio_graph, "-map", "0:v", "-map", "[a]", "-c:v", "libx264", "-c:a", "aac", "-t", "6", path)
             return path
         gap = "volume='if(between(t,2,2.2),0,1)':eval=frame"
@@ -1865,8 +1993,12 @@ class AnalysisTests(MediaFixtures):
         self.assertNotEqual(plain.read_bytes(), marked.read_bytes(), "--safe must mark the frame")
         cmd = [c for c in doc["commands"] if "drawbox" in c]
         self.assertTrue(cmd, doc["commands"])
-        self.assertIn("y=ih*(1-0.22)", cmd[0])
-        self.assertIn("x=iw*(1-0.14)", cmd[0])
+        # the table's own fractions, not numbers restated here: a new measurement moves both
+        sys.path.insert(0, str(SCRIPTS))
+        from _platforms import PLATFORMS
+        safe = PLATFORMS["tiktok"]["safe"]
+        self.assertIn(f"y=ih*(1-{safe['bottom']:g})", cmd[0])
+        self.assertIn(f"x=iw*(1-{safe['right']:g})", cmd[0])
 
     def test_look_guides_outline_broadcast_safe_areas_on_the_preview_only(self):
         """#423: --guides draws action (93 %), title (90 %) and the 4:3 centre cut on the PNG; the
@@ -1948,7 +2080,7 @@ class AnalysisTests(MediaFixtures):
         expr = (TONES + "+0.25*sin(2*PI*(165+30*sin(2*PI*0.031*t))*t)*gt(sin(2*PI*0.113*t+0.4)\\,0.55)"
                 "+0.3*sin(2*PI*(520+80*sin(2*PI*0.017*t+1))*t)*gt(sin(2*PI*0.29*t+2.1)*sin(2*PI*0.073*t)\\,0.35)")
         sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", f"aevalsrc='{expr}':s=48000",
-           "-f", "lavfi", "-i", "anoisesrc=a=0.02:c=pink:r=48000", "-t", "200", "-filter_complex", "amix=inputs=2:duration=first:normalize=0", "-c:a", "pcm_s16le", loop)
+           "-f", "lavfi", "-i", "anoisesrc=a=0.02:c=pink:r=48000:seed=1", "-t", "200", "-filter_complex", "amix=inputs=2:duration=first:normalize=0", "-c:a", "pcm_s16le", loop)
         ref = OUT / "loop_ref.wav"
         sec = OUT / "loop_sec.wav"
         # 28 s offset inside a 120 s analysis window (the documented rule: window >= 4x max offset)
@@ -2000,12 +2132,14 @@ class AnalysisTests(MediaFixtures):
                    "--json", expect_fail=True)
         self.assertEqual(json.loads(r.stdout)["error"]["kind"], "input")
 
-    def test_scenes_beat_range_is_ignored_without_beats(self):
-        """--beat-range is a --beats flag: a run that never asked for beats must not be able to
-        die on one."""
-        data = json.loads(script("scenes.py", self._beats(), "--beat-range", "notarange",
-                                 "--json").stdout)
-        self.assertNotIn("beat_grid", data)
+    def test_scenes_beat_range_without_beats_is_refused(self):
+        """--beat-range is a --beats flag: without --beats it is refused as unread (3.8.5's rule,
+        runner.refuse_unread, #873), before its value is parsed, so a run that never asked for
+        beats is never refused over the range's form."""
+        proc = script("scenes.py", self._beats(), "--beat-range", "notarange", "--json", expect_fail=True)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertEqual(json.loads(proc.stdout)["error"]["kind"], "input")
+        self.assertIn("it is only read with --beats", proc.stderr)
 
     # ------------------------------------------- After 3.2.0: --beats on an audio-only file, to 20 ms
     @staticmethod
@@ -2722,6 +2856,131 @@ class BeatGridTests(unittest.TestCase):
             self.assertEqual(len(snap_points([1.0], g["beats"], 0.1)), 1)
 
 
+class TimestampSeekTests(unittest.TestCase):
+    """#696: MPEG-TS (.ts, .m2ts, .mts) and MPEG-PS (.mpg) are seeked by timestamp onto whatever
+    packet is there, not back to a keyframe, so an input -ss lands inside a GOP and nothing decodes
+    before the next keyframe. `look.py --at` on a TS with one keyframe wrote nothing (kind output),
+    and on a TS with a keyframe every 2 s showed the next keyframe's picture; `cut.py --accurate`
+    lost the picture or started on the wrong frame. Every seek that decodes from a time starts
+    decision.seek_margin() early on such a demuxer. The fixture has one keyframe, at 0; MP4 is
+    the control."""
+
+    @classmethod
+    def setUpClass(cls):
+        if not shutil.which("ffmpeg"):
+            if os.environ.get("CI"):
+                raise AssertionError("ffmpeg not on PATH -- in CI this is a broken install step")
+            raise unittest.SkipTest("ffmpeg not on PATH")
+        OUT.mkdir(exist_ok=True)
+        cls.mp4 = OUT / "tsseek.mp4"
+        sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=25:d=4",
+           "-f", "lavfi", "-i", "sine=f=440:sample_rate=48000:d=4", "-c:v", "libx264", "-preset", "ultrafast", "-g", "250",
+           "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", cls.mp4)
+        cls.files = {".mp4": cls.mp4}
+        for ext, opts in ((".ts", []), (".m2ts", ["-mpegts_m2ts_mode", "1"]), (".mts", ["-mpegts_m2ts_mode", "1"])):
+            cls.files[ext] = OUT / f"tsseek{ext}"
+            sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", cls.mp4, "-c", "copy", *opts, "-f", "mpegts", cls.files[ext])
+        cls.files[".mpg"] = OUT / "tsseek.mpg"
+        sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", cls.mp4, "-c:v", "mpeg2video", "-g", "250", "-q:v", "2",
+           "-c:a", "mp2", cls.files[".mpg"])
+
+    @staticmethod
+    def _rgb(path, at=None):
+        """The frame at `at` on the file's clock (its pts less the file's start_time, where cut.py
+        --start counts), decoded from the start, or a PNG's one picture, as RGB bytes. A select on
+        FFmpeg's own clock of a picture-only decode counted from the picture's start, 21 ms after
+        the TS's sound, and picked the frame after the cut's (#766)."""
+        origin = probe(str(path))["start_time"] or 0.0 if at is not None else 0.0
+        pick = ["-vf", f"setpts=PTS-{origin:.6f}/TB,select=gte(t\\,{at - 0.001}),setparams=colorspace=bt709:range=tv"] if at is not None else []
+        return subprocess.run(["ffmpeg", "-v", "error", "-copyts", "-i", str(path), "-map", "0:V:0", *pick, "-frames:v", "1",
+                               "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], capture_output=True, check=True).stdout
+
+    def test_a_frame_grab_and_a_cut_start_on_the_frame_asked_for(self):
+        self.assertGreater(probe(str(self.files[".ts"]))["start_time"], 1.0, "fixture: the TS starts after 0")
+        keys = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v", "-show_entries", "packet=flags", "-of", "csv=p=0",
+                               str(self.files[".ts"])], capture_output=True, text=True, encoding="utf-8").stdout.count("K")
+        self.assertEqual(keys, 1, "fixture: one keyframe")
+        for ext, src in self.files.items():
+            for at in (1.3, 2.5):
+                with self.subTest(ext=ext, at=at, tool="look --at"):
+                    out = OUT / f"tsseek_{ext[1:]}_{at}.png"
+                    doc = json.loads(script("look.py", src, "--at", str(at), "--no-timecode", "-o", out, "--json").stdout)
+                    self.assertEqual(doc["status"], "completed")
+                    want, got = self._rgb(src, at), self._rgb(out)
+                    self.assertEqual(len(want), len(got))
+                    self.assertLess(sum(abs(a - b) for a, b in zip(want, got)) / len(want), 2.0, "the frame at --at")
+            with self.subTest(ext=ext, tool="look --compare and the sheet"):
+                script("look.py", src, "--at", "2.5", "--compare", self.mp4, "-o", OUT / f"tsseek_cmp_{ext[1:]}.png")
+                script("look.py", src, "--tiles", "3x1", "-o", OUT / f"tsseek_sheet_{ext[1:]}.png")
+            with self.subTest(ext=ext, tool="cut --accurate"):
+                out = OUT / f"tsseek_cut_{ext[1:]}.mp4"
+                doc = json.loads(script("cut.py", src, "--start", "2.5", "--end", "3.5", "--accurate", "-o", out, "--json").stdout)
+                self.assertTrue(doc["verified"], [s for s in doc["verification"] if not s.get("ok")])
+                # the source's first frame at or after 2.5 s from the file's start, chosen by the
+                # pts ffprobe decodes (its own timestamps: the picture starts 21 ms after the sound
+                # on the TS), not by a seek or a select on FFmpeg's clock, and compared by index
+                origin = probe(str(src))["start_time"]
+                pts = self._frame_pts(src)
+                want = next(i for i, p in enumerate(pts) if p >= origin + 2.499)
+                got = self._psnr_first(out, src, want)
+                near = {n: round(self._psnr_first(out, src, n), 2) for n in (want - 1, want + 1)}
+                # by margin over the neighbours, not by a fixed PSNR: Debian's FFmpeg 7.1 libx264
+                # re-encodes this 160x90 testsrc2 at 26 dB, on the right frame by 3 dB; a wrong
+                # frame or a lost picture leaves no neighbour 2 dB behind
+                if got <= max(near.values()) + 2.0:
+                    self.fail(f"the cut starts on the frame at 2.5 s: PSNR {got:.2f} against frame {want} (pts "
+                              f"{pts[want]:.6f}, file start {origin:.6f}); against frames {want - 1} (pts {pts[want - 1]:.6f}) "
+                              f"and {want + 1} (pts {pts[want + 1]:.6f}): {near}; the cut's first frame pts "
+                              f"{self._frame_pts(out)[:1]}; {subprocess.run(['ffmpeg', '-version'], capture_output=True, text=True).stdout.splitlines()[:1]}; the cut ran {doc.get('commands')}")
+
+    def test_a_trim_s_fades_are_drawn_on_the_frames_it_delivers(self):
+        """#696 review: fit.py --method trim --from-center seeks a margin early and drops it on the
+        output side, and the fades ran on the margin's clock: --fade-in ended inside the dropped
+        margin, and --fade-out darkened the middle and left the end black (on a TS, with a 10 s
+        margin, the whole output). The first and last frames are dark and the middle is not."""
+        def luma(path, at):
+            raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-map", "0:V:0", "-vf", f"select=gte(t\\,{at}),scale=32:18",
+                                  "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "gray", "-"], capture_output=True, check=True).stdout
+            self.assertEqual(len(raw), 32 * 18, f"no frame at {at} s in {path}")
+            return sum(raw) / len(raw)
+        for ext in (".mp4", ".ts"):
+            with self.subTest(ext=ext):
+                out = OUT / f"tsseek_fade_{ext[1:]}.mp4"
+                doc = json.loads(script("fit.py", self.files[ext], "--duration", "2", "--method", "trim", "--from-center",
+                                        "--fade-in", "0.5", "--fade-out", "0.5", "-o", out, "--json").stdout)
+                self.assertEqual(doc["status"], "completed")
+                first, middle, last = luma(out, 0.0), luma(out, 1.0), luma(out, 1.95)
+                self.assertGreater(middle, 40, f"the middle is not faded: {first:.1f} / {middle:.1f} / {last:.1f}")
+                self.assertLess(first, middle / 3, f"the fade-in is on the first frame: {first:.1f} / {middle:.1f}")
+                self.assertLess(last, middle / 3, f"the fade-out is on the last frame: {middle:.1f} / {last:.1f}")
+
+    def test_cropdetect_does_not_read_the_margin_before_its_window(self):
+        """#696 review: an MPEG-TS window is decoded from 10 s before it and the output seek drops
+        that margin after the filter graph, so cropdetect logged the margin's readings too. Bars
+        only between the two windows (1.5-11 s of 13 s) are not in either window."""
+        src = OUT / "tsseek_bars.ts"
+        bars = ",".join(f"drawbox=x=0:y={y}:w=iw:h=40:color=black:t=fill:enable='between(t,1.5,11)'" for y in ("0", "ih-40"))
+        sh("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=25:d=13", "-vf", bars,
+           "-c:v", "libx264", "-preset", "ultrafast", "-g", "25", "-f", "mpegts", src)
+        doc = json.loads(script("cropdetect.py", src, "--samples", "2", "--seconds", "1", "--json").stdout)
+        self.assertEqual((doc["crop"]["width"], doc["crop"]["height"]), (320, 180), doc["crop"])
+
+    @staticmethod
+    def _frame_pts(path):
+        """Every decoded video frame's pts in seconds, in output order, from the file's start."""
+        rows = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "frame=pts_time",
+                               "-of", "csv=p=0", str(path)], capture_output=True, text=True, encoding="utf-8", check=True).stdout
+        return [float(r.split(",")[0]) for r in rows.split() if r.split(",")[0] not in ("", "N/A")]
+
+    @staticmethod
+    def _psnr_first(cut, src, n):
+        """PSNR of the cut's first frame against the source's frame `n` (decoded from the start)."""
+        err = subprocess.run(["ffmpeg", "-hide_banner", "-i", str(cut), "-i", str(src), "-filter_complex",
+                              f"[0:v]trim=end_frame=1,setpts=PTS-STARTPTS[a];[1:v]select=eq(n\\,{n}),setpts=PTS-STARTPTS,"
+                              "trim=end_frame=1[b];[a][b]psnr", "-f", "null", "-"], capture_output=True, text=True, encoding="utf-8").stderr
+        return float(re.search(r"average:([0-9.]+|inf)", err).group(1))
+
+
 class GeometryAuditAnalysisTests(unittest.TestCase):
     """Issue #411 (audit H) for look.py and scenes.py: the contact sheet's stamp on a source that
     does not start at 0, scenes --sheet on a variable-frame-rate source, --compare keeping each
@@ -2768,7 +3027,7 @@ class GeometryAuditAnalysisTests(unittest.TestCase):
     def test_contact_sheet_stamps_count_from_the_file_start_on_mpeg_ts(self):
         """An input -ss resets an MPEG-TS's timestamps differently from an MP4's, so the stamp
         (pts + seek) came out one seek late on TS. The sheet now keeps the file's own timestamps
-        counted from its start (-copyts -start_at_zero) and stamps each frame's pts as it is.
+        counted from its start (-copyts and a setpts to its start_time, #766) and stamps each frame's pts as it is.
         The stamp is drawn text, so the test reads the pts the stamp is drawn from: the same
         graph with showinfo in place of drawtext and tile."""
         self.assertGreater(probe(str(self.ts))["start_time"], 1.0)
@@ -3038,6 +3297,40 @@ class PacingTests(unittest.TestCase):
         self.call("silence", source, "--profile", "podcast-natural", "--protect-ranges", invalid, "-o", dest, ok=False)
         self.assertFalse(dest.exists())
         self.assertEqual(source.read_bytes(), before)
+
+
+class SyncRefineTests(unittest.TestCase):
+    """Pure-Python regression tests for sync.refine() overlap bounds."""
+
+    def test_refine_uses_full_overlap_for_unequal_length_signals(self):
+        import sync
+
+        sr = sync.SR
+        fine_step = max(1, int(sr * 0.001))  # 1 ms
+
+        # 5 s reference overlapping a 10 s track at offset -2.004 s (and symmetric +2.004 s):
+        # a 10 ms burst at 3.500 s in the shorter clip sits at 5.504 s in the longer clip,
+        # past the truncated `min(len(ref), len(oth)) + lag` boundary.
+        short = [0.0] * (sr * 5)
+        long = [0.0] * (sr * 10)
+        for k in range(160):
+            v = 1.0 if (k % 2 == 0) else -1.0
+            short[int(3.5 * sr) + k] = v
+            long[int(5.504 * sr) + k] = v
+
+        self.assertAlmostEqual(sync.refine(short, long, -2.0, fine_step, 0.02), -2.004, places=3)
+        self.assertAlmostEqual(sync.refine(long, short, 2.0, fine_step, 0.02), 2.004, places=3)
+
+        # Far lag: |offset| >= len(short) (3 s clip inside 10 s track at offset -5.003 s).
+        # Truncating to min(len(ref), len(oth)) made hi - lo <= 0 and skipped refinement entirely.
+        short3 = [0.0] * (sr * 3)
+        long10 = [0.0] * (sr * 10)
+        for k in range(160):
+            v = 1.0 if (k % 2 == 0) else -1.0
+            short3[int(1.0 * sr) + k] = v
+            long10[int(6.003 * sr) + k] = v
+
+        self.assertAlmostEqual(sync.refine(short3, long10, -5.0, fine_step, 0.02), -5.003, places=3)
 
 
 if __name__ == "__main__":

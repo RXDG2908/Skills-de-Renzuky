@@ -6,6 +6,18 @@
 
 这些 skill 适用于 Codex、Claude Code、Cursor 等支持本地 skill 目录或 Skills CLI 的 AI 编程/创作代理。仓库中的每个一级目录都是一个独立可安装的 skill。
 
+## ❤️ 赞助商
+
+<table>
+<tr>
+<td width="180" align="center"><a href="https://www.runninghub.ai/call-api?source=github"><img src="assets/images/sponsors/runninghub-logo.png" alt="RunningHub" width="150"></a></td>
+<td>
+<p>RunningHub 是一站式 AI 模型 API 平台，单一接口直连 400+ 主流模型（Seedance、Kling、MiniMax、Nano Banana、Veo 等，支持国际版权限），覆盖 LLM、多模态、工作流 API 和 AI 应用。Seedance 满血版 API 接入价格极低，在线工具低至 0.21 元/秒，节省 60%–80% 成本；高并发稳定，随用随充，不捆绑不排队。另有无限画布、ComfyUI、Agent 等在线工具，从剧本到成片全链路制作。折扣与免费测试联系 zhenyuedong@haima.me。</p>
+<p><strong><a href="https://www.runninghub.ai/call-api?source=github">点此链接免费测试 API！</a></strong></p>
+</td>
+</tr>
+</table>
+
 ## 长期目标：从复刻到组件库
 
 `reference-video-replica-qc` 的意义不是单纯复制某一个参考视频，而是把参考视频里真正让画面“像视频”的东西拆出来：镜头节奏、入场方式、路径运动、组件状态切换、字幕/标题层级、模型列表、线条轨道、卡片翻转、光效、遮罩、缩放和转场。每一次复刻都应该把这些动效整理成 HyperFrames / Remotion / React / CSS / SVG / GSAP 可以编写、组合和参数化的技术组件。

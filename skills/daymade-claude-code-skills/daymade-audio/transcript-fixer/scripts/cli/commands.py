@@ -27,6 +27,7 @@ from core import (
     DictionaryProcessor,
 )
 from core.correction_repository import normalize_domains
+from utils.common_words import REAL_WORD_SHAPE_CATEGORIES
 
 
 def _boundary_check_available() -> bool:
@@ -1056,26 +1057,37 @@ def cmd_add_correction(args: argparse.Namespace) -> None:
     # often is it real in THIS corpus". Require the corpus probe on the
     # record; not bypassed by --force, because the missing piece is evidence,
     # not confidence.
-    if not getattr(args, "check_corpus", False):
-        from utils.common_words import check_correction_safety
-        real_word_hits = [
-            w for w in check_correction_safety(args.from_text, args.to_text, strict=False)
-            if w.category in REAL_WORD_SHAPE_CATEGORIES
-        ]
-        if real_word_hits:
-            detail = real_word_hits[0]
-            print(
-                f"Error: '{args.from_text}' is real-word shaped "
-                f"([{detail.category}] {detail.message}) — 真实词只能作 context rule "
-                f"(--add-context-rule)，或先 --probe 标定并重跑 --add 时带 "
-                f"--check-corpus --corpus <dir>，把语料实测频率留在决策记录上。",
-                file=sys.stderr,
-            )
-            sys.exit(2)
+    from utils.common_words import check_correction_safety
+    real_word_hits = [
+        w for w in check_correction_safety(args.from_text, args.to_text, strict=False)
+        if w.category in REAL_WORD_SHAPE_CATEGORIES
+    ]
+    if real_word_hits and not getattr(args, "check_corpus", False):
+        detail = real_word_hits[0]
+        print(
+            f"Error: '{args.from_text}' is real-word shaped "
+            f"([{detail.category}] {detail.message}) — 真实词只能作 context rule "
+            f"(--add-context-rule)，或先 --probe 标定并重跑 --add 时带 "
+            f"--check-corpus --corpus <dir>，把语料实测频率留在决策记录上。",
+            file=sys.stderr,
+        )
+        sys.exit(2)
+
+    raw_note = getattr(args, "review_note", None)
+    note_to_write = (
+        raw_note.strip()
+        if isinstance(raw_note, str) and raw_note.strip()
+        else None
+    )
 
     try:
         service.add_correction(
-            args.from_text, args.to_text, domain_to_write, force=force,
+            args.from_text,
+            args.to_text,
+            domain_to_write,
+            notes=note_to_write,
+            force=force,
+            requires_corpus_check=bool(real_word_hits),
         )
         print(f"Added: '{args.from_text}' -> '{args.to_text}' (domain: {domain_to_write})")
     except Exception as e:
@@ -2773,17 +2785,6 @@ def _get_review_queue():
     return ReviewQueue(config.database.path, dict_add_fn=dict_add)
 
 
-# SafetyWarning categories that mean "the FROM text is itself real text" — a
-# common word, a very short (substring-prone) string, a substring of common
-# words, or a string jieba decomposes into all-known words. --add of such a
-# rule needs in-corpus calibration on the record (--check-corpus), because the
-# add-time validators can only say "it is a real word in Chinese", never "how
-# often it is real *here*".
-REAL_WORD_SHAPE_CATEGORIES = frozenset({
-    "common_word", "both_common", "substring_collision", "valid_phrase", "short_text",
-})
-
-
 def _name_lookup(term: str):
     """Production lookup_fn for the name-convergence guard: everything the
     library already claims about `term`, across the four stores --lookup
@@ -2984,13 +2985,14 @@ def cmd_enqueue_review(args: argparse.Namespace) -> None:
 
 
 def cmd_reanchor_review(args: argparse.Namespace) -> None:
-    """Re-anchor pending items whose transcript drifted or moved since enqueue."""
+    """Re-anchor pending items and report complete per-ID batch coverage."""
     from core.review_queue import ReviewQueueError
 
+    requested_ids = list(args.reanchor_review)
     context_offset = getattr(args, "reanchor_context_offset", None)
     if context_offset is not None and (
         type(context_offset) is not int or context_offset < 0
-        or len(args.reanchor_review or []) != 1
+        or len(requested_ids) != 1
     ):
         _queue_cmd_error(args, "invalid_reanchor_context_offset",
                          "--reanchor-context-offset requires a nonnegative integer "
@@ -3000,7 +3002,7 @@ def cmd_reanchor_review(args: argparse.Namespace) -> None:
     reanchor_to = getattr(args, "reanchor_to", None)
     results: list[dict] = []
     failures: list[dict] = []
-    for item_id in args.reanchor_review:
+    for item_id in requested_ids:
         try:
             kwargs = {"search_roots": roots, "reanchor_to": reanchor_to}
             if context_offset is not None:
@@ -3011,9 +3013,12 @@ def cmd_reanchor_review(args: argparse.Namespace) -> None:
             workflow = _record_review_blocker(queue, item_id, "reanchor_failed", str(e), "reanchor")
             failures.append({"id": item_id, "error": str(e), "workflow": workflow})
 
+    complete = (not failures and len(results) == len(requested_ids)
+                and {row["id"] for row in results} == set(requested_ids))
     if getattr(args, "json_output", False):
-        _emit_json({"reanchored": results, "failed": failures,
-                    **({"error": "reanchor_failed"} if failures and not results else {})})
+        _emit_json({"complete": complete, "requested_ids": requested_ids,
+                    "reanchored": results, "failed": failures,
+                    **({"error": "reanchor_failed"} if failures else {})})
     else:
         for r in results:
             tag = " (file re-pointed)" if r["file_repointed"] else ""

@@ -1,12 +1,12 @@
 ---
 name: ghostty-use
 description: >-
-  Snapshots local Codex/Claude/agy CLI sessions across terminals and restores IDs
-  in Ghostty after reboot (保存会话/重启前备份/恢复窗口), audits survivors, and makes change-only
-  automatic backups (定期增量快照). Handles unmanaged Codex account switches
-  (额度耗尽换号); Minions native_runtime uses Account Manager. Supports background
-  /compact and targeted Ghostty terminal input (批量压缩 Ghostty 会话). Not --resume help,
-  screenshots or tmux.
+  Backs up Codex/Claude/agy sessions across terminals, restores IDs in Ghostty and locates open tabs
+  (保存会话/重启前备份/恢复窗口/会话找不到). Lists, attaches, saves and moves UU Remote sessions to
+  ordinary Ghostty tabs (网易 UU).
+  Audits survivors and takes automatic change-only snapshots (定期增量快照). Switches unmanaged Codex accounts
+  (额度耗尽换号). Minions native_runtime uses Account Manager. Targets Ghostty input and background /compact
+  (批量压缩). Use dedicated workflows for --resume help, standalone screenshots and general tmux administration.
 ---
 
 # ghostty-use
@@ -20,16 +20,16 @@ store recovery metadata with explicit partial coverage and unknown liveness.
 For computer-use observation or interaction with Ghostty, use **Kimi computer use**
 (`kimi-cu` / `mcp__kimi_cu__*`). **Never use Codex computer use** (`mcp__cua_repl`)
 for Ghostty, including screenshots, clicks, typing and tab/window management.
-Prefer Kimi for ad hoc interaction. The existing `osascript` / System Events batch
-restore helpers remain allowed under the foreground and reconciliation rules below.
+Prefer Kimi for ad hoc interaction. For authorized scripted batches, follow
+the [restore protocol](references/restore_mechanics.md#the-working-protocol).
 Snapshot, planning and read-only checks may continue through their existing scripts.
 If Kimi is unavailable, report that gap rather than substituting Codex computer use;
 use an existing script only when it supports the task and is already authorized.
 Never use either channel to bypass a host denial.
 
 Snapshot, reconstruction, dry-run and reconciliation can proceed without taking
-the desktop. Actual restore uses global keyboard/clipboard input and is foreground
-work even when launched as a background shell job. Apply the current user's
+the desktop. Restore opens tabs and changes their selection. Older versions use
+global keyboard and clipboard input. Apply the current user's
 foreground authorization. When it already covers this app and action, notify and
 proceed without requesting another handoff or requiring a lease or idle proof.
 Coordinate observed competing use. On human takeover, actual agent competition or
@@ -43,18 +43,33 @@ focus, tab selection, and the clipboard alone.
 
 ## Entry decision tree
 
+For sessions still running under a remote terminal host, check its live roster
+first and [attach the existing sessions](references/restore_mechanics.md#attach-live-terminal-sessions).
+To reopen UU conversations in ordinary Ghostty tabs or keep a recovery bundle
+before UU quits, follow [UU migration](references/restore_mechanics.md#move-uu-sessions-to-ordinary-ghostty-tabs).
+
 For missing Codex terminals without confirmed Ghostty ownership, load the installed
 `read-codex-history` Skill and follow its
 [terminal-session recovery recipe](https://github.com/daymade/claude-code-skills/blob/main/daymade-claude-code/read-codex-history/references/terminal-session-recovery.md).
+If the user has authorized Ghostty as the destination for verified sessions from
+another terminal host, use the history reader to establish the original IDs, then
+use this Skill to [reconstruct and reopen the exact set](#no-suitable-snapshot-reconstruct-the-recovery-manifest).
+Record the original terminal owner separately from the destination layout.
 
 | You just said / want | Run |
 |---|---|
 | Quitting for an update / reboot ("重启前保存会话") | `snapshot` |
-| Periodic backup, save only changes ("定期增量快照") | Read automatic-snapshots.md, then `ghostty_watch.py install --apply` |
-| Rebooted, want tabs back ("恢复之前的窗口") | Inspect snapshot coverage first. If absent, outdated or partial (unresolved TUIs or retained-unverified rows), follow [candidate selection](references/session_liveness.md#select-recovery-candidates-by-a-time-window) before reconstructing the selected manifest and restoring it |
+| Periodic backup, save only changes ("定期增量快照") | [Install, upgrade or verify the observer](references/automatic-snapshots.md) |
+| Rebooted, want tabs back ("恢复之前的窗口") | [Choose the recovery archive](references/restore_mechanics.md#choose-the-recovery-archive-after-an-interruption) |
+| "Which UU terminal sessions are open?" / "在 Ghostty 看 UU 会话" | [Read the live roster and attach](references/restore_mechanics.md#attach-live-terminal-sessions) when opening tabs is requested |
+| "Save the UU sessions before it quits" / "把 UU 会话搬到当前窗口的普通标签" | `snapshot-uu`, then [plan and verify the move](references/restore_mechanics.md#move-uu-sessions-to-ordinary-ghostty-tabs) |
+| "I can't find the restored sessions" / "我看不到这些会话" | [Locate the existing Ghostty tabs](references/restore_mechanics.md#locate-already-open-recovered-tabs) and identify their windows before considering another restore |
+| Empty shell tabs kept open after exiting a TUI ("退出后留下的空 Tab 找回原 Session ID") | [Backtrack exited tabs across snapshots](references/restore_mechanics.md#backtrack-exited-tabs-across-snapshots) via `terminal_id` + `tty` |
+| Accidentally closed a tab in a live window ("刚才误关了一个 Tab 是什么") | [Diff adjacent snapshots and live tabs](references/restore_mechanics.md#identify-an-accidentally-closed-tab) by `terminal_id`, not only `latest.json` |
 | "Was anything lost?" / suspicion after restore | `check`; when coverage is partial, follow [candidate selection](references/session_liveness.md#select-recovery-candidates-by-a-time-window) before claiming the set is complete |
 | Snapshot looks too large, or "which sessions were active after <time>?" | Follow [time-window selection](references/session_liveness.md#select-recovery-candidates-by-a-time-window) before choosing a restore set |
 | One specific session to bring back | `restore --only <id-prefix>` |
+| Reopen explicit Antigravity conversation IDs with or without a snapshot, using a custom shell alias if requested | [Reconstruct a manifest](#no-suitable-snapshot-reconstruct-the-recovery-manifest) with `reconstruct --agy-id <uuid>... [--agy-cmd <alias>] --out <manifest.json>` |
 | Compact specific Claude Code sessions in the background (批量压缩 Ghostty 会话) | Follow [targeted input](references/targeted-input.md) to discover sessions, preview and freeze the chosen targets, then run `compact --from-plan` |
 | Minions `native_runtime` session or managed account-adoption error | Follow [account-owner selection](references/codex-account-switch.md#choose-the-account-owner-first) |
 | An existing Account Manager selects a legacy Ghostty terminal through its configured bridge | Follow [the legacy terminal port](references/account-manager-terminal-port.md); retain that caller's original operation |
@@ -102,6 +117,9 @@ python3 <skill-dir>/scripts/ghostty_session.py restore --snapshot <manifest.json
 # Carry the selected --only/--exclude options into this preview, then omit --dry-run to execute.
 ```
 
+When the user requests a new window, follow [new-window restore](references/restore_mechanics.md#restore-into-one-new-window)
+and choose whether to include recorded ordinary shells.
+
 Without `--all`, manual manifests select active sessions only; automatic manifests
 select their recorded set. Use `--all` to include waiting/quota/dead/stale/unknown rows.
 
@@ -112,10 +130,10 @@ Ghostty, other terminal emulators and headless terminal processes. Use
 backups remain Ghostty-only. A connection client such as ToDesk does not identify
 the terminal owner: inspect CLI processes, not the remote-access service.
 Remote-terminal containers such as NetEase UU Remote (`uuyc-mux` on
-`~/Library/Application Support/UURemote/tmux.sock`) are non-Ghostty hosts whose
-child sessions terminate when the remote host app exits; `--scope all-cli`
-records them with `terminal_owner: non-ghostty` while alive, whereas automatic
-Ghostty-only backups exclude them.
+`~/Library/Application Support/UURemote/tmux.sock`) are non-Ghostty hosts.
+`--scope all-cli` records their live sessions with `terminal_owner: non-ghostty`.
+Automatic Ghostty-only backups exclude them. Use `snapshot-uu` before quitting
+UU and check process survival separately.
 Snapshots persist resumable AI `sessions`, `unresolved` TUIs and the observed
 `terminal_inventory`, including ordinary-terminal cwd/process evidence. Use the saved
 scope and unresolved rows to state coverage; Ghostty-only totals cannot establish
@@ -125,19 +143,17 @@ terminal surfaces, with tab titles, `name override`, per-surface TTY/PID/cwd)
 through the Ghostty scripting dictionary when available; window/tab mapping
 then reads known in the report and manifest, unknown on fallback. If the user supplies a tab count, record it with `snapshot --expected-tabs <N>`;
 do not use matching session/TTY totals as proof of current-window coverage.
-State the window/tab coverage boundary before the update: `unmapped_tab_ttys`
-are plain-shell tabs kept with `session: null`; `sessions_without_tab` are
-headless or already-closed sessions. An empty observation
+State the window/tab coverage boundary before the update. `unmapped_tab_ttys`
+are terminal surfaces with `session: null` in this join. Before treating one as
+an ordinary shell, use the [per-surface identity check](references/session_liveness.md#resolve-artifacts-and-identity).
+`sessions_without_tab` are session records without a match in the captured tree.
+An empty observation
 refuses to replace the previous backup. Non-AI commands and unresolved argv are
 evidence, not instructions to execute automatically.
-`restore` skips already-live IDs by default. It finishes with a bounded auto-check
-that prints `N/M present`, a manual reopen command and a retry command containing only
-missing IDs. Read that result before declaring success; per-tab `SENT (unverified)`
-is a paste acknowledgement, not proof that a session reopened. Re-running the same
-manifest opens only the IDs still missing. `--dry-run` prints commands without GUI actions.
-Repeat current-set reconciliation after a manual handoff or any change in selection.
-After process reconciliation, follow [history-readiness acceptance](references/restore_mechanics.md#verify-history-readiness-after-process-reconciliation)
-before claiming that the selected conversations are ready to read.
+Use `restore --dry-run` to preview the reopen commands without GUI actions.
+Follow the [restore protocol](references/restore_mechanics.md#the-working-protocol)
+for permissions, process checks and retries. Before calling the conversations
+ready to read, follow [history-readiness acceptance](references/restore_mechanics.md#verify-history-readiness-after-process-reconciliation).
 
 ## Background targeted `/compact`
 
@@ -175,14 +191,18 @@ python3 <skill-dir>/scripts/ghostty_session.py reconstruct \
   --history-reader <reader-skill-dir> --since <YYYY-MM-DD> \
   --only <id-prefix-1> <id-prefix-2> --out <recovery-manifest.json>
 
+# Resolve explicit Antigravity conversations in the supplied order:
+python3 <skill-dir>/scripts/ghostty_session.py reconstruct \
+  --agy-id <uuid-1> <uuid-2> --agy-cmd <alias> --out <recovery-manifest.json>
+
 # Restore the full selected set in one invocation, including waiting/quota rows:
 python3 <skill-dir>/scripts/ghostty_session.py restore \
   --snapshot <recovery-manifest.json> --all
 ```
 
-Reconstruction merges the optional `--snapshot` (otherwise latest, if present) with
-bounded recent indexed Codex candidates. `--only` filters this merged result, so the
-output manifest contains exactly the requested rows even when a latest snapshot exists.
+Codex reconstruction automatically merges the optional `--snapshot` (otherwise
+latest, if present) with bounded recent indexed candidates. `--only` filters the
+combined result, including any explicit `agy` rows.
 It verifies internal rollout identity using
 the owning reader and marks each row `past-snapshot` or `indexed-terminal-candidate`.
 Terminal evidence is `source=cli` or `originator=codex-tui`; actual TUIs can report
@@ -194,14 +214,21 @@ Past membership proves only that a session appeared in that snapshot. Indexed
 terminal candidates prove terminal origin, not that the tab was live at shutdown.
 Review timestamps/titles and select the intended set before restore. `--limit` is a
 hard cap on indexed candidates inspected; widen discovery bounds only when needed.
-No snapshot means Claude and `agy` membership remain unknown;
-reconstruction does not discover Claude or `agy` sessions. Preserve explicit
-Claude/`agy` records from a known snapshot rather than claiming an exhaustive recovery.
+`--agy-id` resolves top-level Antigravity conversations from read-only
+`conversation_summaries.db`. Omit `--agy-cmd` to use `agy`, or pass one shell
+alias or executable token. Rows without an existing workspace use the home
+directory and record `workspace_fallback`. With no `--snapshot` or Codex selector,
+reconstruction queries only Antigravity and needs no Codex reader. `--only` can
+filter this set by prefixes that each match a supplied `--agy-id` value.
+Claude and Antigravity tabs beyond the supplied IDs and snapshots remain undiscovered.
 
 The new manifest never changes `snapshots/latest.json` and refuses to overwrite an
-existing output. Exit 0 means the selected evidence was verified; exit 1 means the
-manifest lists rejected candidates requiring attention; exit 2 means invalid input
-or unavailable evidence. Dry-run output is JSON for inspection.
+existing output. Exit 0 means the selected evidence was verified. Exit 1 means
+the output includes rejected candidates, including a `--dry-run` in which all
+`--agy-id` rows are rejected. Exit 2 means invalid input, unavailable evidence,
+or zero verified sessions with `--out`. In the zero-session case, the command
+writes no file and still prints rejections to stderr. Dry-run output is JSON for
+inspection.
 
 ## What manual snapshot records per session
 
@@ -217,10 +244,11 @@ or unavailable evidence. Dry-run output is JSON for inspection.
   per TUI; an undecidable race (equidistant claims) refuses to the unresolved
   section rather than guessing. For Antigravity (`agy`), argv selectors
   (`--conversation`, `-r`, `--resume`) anchor directly; UUID-less `agy` TUIs are
-  anchored (`lsof-brain`) via open `~/.gemini/antigravity-cli/brain/<UUID>`
-  handles filtered to top-level conversations (`nesting_depth == 0`) in read-only
-  `conversation_summaries.db`, failing closed to unresolved when the index is
-  unavailable or multiple/colliding parent handles appear. Live TUIs matching
+  anchored via process-owned `presence/<UUID>.lock` or `brain/<UUID>` handles
+  in the Antigravity CLI data directory. Candidates must match top-level rows in
+  the read-only summary database. A unique compatible presence handle can
+  disambiguate multiple brain directories. A conflicting, unindexed or shared
+  identity stays unresolved. Live TUIs matching
   neither way are persisted as unresolved rows and printed in the snapshot
   report — visible, never silently dropped.
 - **Liveness**: last timestamp read from the *content* of the session file — not
@@ -235,42 +263,16 @@ or unavailable evidence. Dry-run output is JSON for inspection.
 
 ## Restore mechanics and limits
 
-- Reopen = activate Ghostty → Cmd+T → clipboard-paste the reopen command → Return, one
-  tab per missing session, followed by mandatory auto-reconciliation. Keystroke paste is
-  timing-sensitive: an interruption between Cmd+T and the paste leaves an empty tab
-  whose command was silently lost. The auto-check exists to make
-  that visible; never skip it, and never declare success from paste return codes alone.
-- Before any paste, tell the user to leave keyboard and mouse untouched through
-  reconciliation. The script repeats this notice before its first GUI action.
-- Settle user-controlled external preconditions before the first paste. An in-flight
+- Settle user-controlled external preconditions before opening the first tab. An in-flight
   ChatGPT account switch is the common one: a reopened tab binds to whichever account
   is logged in when `codex resume` launches, so opening before the switch finishes
   means closing and restoring those tabs again. If switching accounts is the goal,
   use [the switch SOP](references/codex-account-switch.md) instead.
-- Requires **Accessibility permission** for `osascript` keystrokes (System Events).
-  If the current host denies Ghostty UI automation, do not switch channels to
-  bypass it: prepare the selected manifest and exact user-run restore command,
-  then reconcile after permitted execution. Reboot recovery uses read-only
-  `check --snapshot <manifest> --strict`; account switching uses
+- For reboot recovery, use [current-set reconciliation](references/restore_mechanics.md#reconcile-the-current-wanted-set).
+  Account switching uses
   [the mode-bound switch check](references/codex-account-switch.md#restore-and-resume-an-interrupted-batch).
-- With a captured single-window, one-terminal-per-session `windows` block, restore
-  orders missing sessions by recorded relative tab order, moves existing selected
-  tabs through native `move_tab` actions and reapplies tab-level `name override`
-  values through the current TTY/session join. It preserves unrelated live tabs
-  and independently reads back order and titles. It returns to the initiating tab
-  only while selection still shows the last restored session; an external selection
-  is left untouched. If one initiating tab cannot be captured before a pending
-  restore, it stops before the first paste. Unsupported or unknown layouts retain
-  session-list order and skip layout writes. Follow
-  [recorded tab layout restoration](references/restore_mechanics.md#restore-recorded-tab-order-and-titles).
-- The batch restore opens missing sessions as tabs in the active window; it does
-  not reconstruct multi-window placement, split geometry or readable history.
-  Process presence, layout readback and conversation readiness remain separate
-  acceptance layers. Do not infer a platform-wide AX limitation from this script
-  boundary; use the
-  [current native observations](references/restore_mechanics.md#current-native-observation-boundary).
-- Rollout files that codex itself cannot find anymore print `no-artifact`; restoring
-  them replays the same `codex resume <id>` and stays a best effort.
+- [Recorded tab layout restoration](references/restore_mechanics.md#restore-recorded-tab-order-and-titles)
+- [Current native observation boundary](references/restore_mechanics.md#current-native-observation-boundary)
 
 ## Profile environment mapping (optional)
 
@@ -291,16 +293,18 @@ user-local data outside the skill bundle; no default mapping ships.
 | Symptom | Cause / fix |
 |---|---|
 | `restore` reports `NOT OBSERVED` | reconcile the current wanted set first; retry only still-wanted IDs, excluding intentional closures |
+| `restore --new-window` leaves a created tab at an empty shell (`NOT OBSERVED`) | [Diagnose empty-shell tabs](references/restore_mechanics.md#diagnose-empty-shell-tabs-after-new-window-restore): inspect `ps -t <tty>`, use bound native in-place retry when the shell is idle, and capture bootstrap stderr instead of looping on deterministic resume errors |
+| Recovered sessions are hard to find in Ghostty | [Locate their current windows and tabs](references/restore_mechanics.md#locate-already-open-recovered-tabs) |
 | `no-artifact` on a Codex session | the verified indexed session has no usable rollout; resume remains best-effort |
 | `unknown` Codex liveness | reader/index unavailable or identity ambiguous; resolve the dependency/store instead of choosing the first filename match |
 | `dead-channel` sessions restored anyway | expected: history reopens, session stops at `/login`; re-auth or switch provider |
 | `check` says present but tab looks empty | another live process already claimed that session id (e.g. resumed in another tab) |
-| osascript refuses keystrokes | grant Accessibility (System Events) permission; verify with `osascript -e 'tell application "System Events" to get UI elements enabled'` |
+| Legacy restore cannot send keystrokes | [Restore protocol](references/restore_mechanics.md#the-working-protocol) |
 | a brand-new tab is missing from the session list | a fresh TUI has no argv UUID and its transcript file appears with its first message; until then it shows under unresolved live TUIs. A late first message can fall outside the upper window defined by `FIRST_WRITE_WINDOW_SECONDS` and the candidate filters in [the resolver](scripts/ghostty_session.py) |
-| an obviously active session still shows as unresolved | replay the resolver against the real inputs instead of guessing: `python3 -I` + importlib to load `scripts/ghostty_session.py`, then call `_claude_candidates(cwd, process_start_epoch)` (or `_codex_candidates`), or `_assign_agy_sessions` for `agy` (inspect open `brain/<UUID>` handles via `lsof` and `conversation_summaries.db` read-only indexing). Empty candidates for Claude/Codex point at the filter layer — birth window, or `_head_cwd` identity verification failing closed on its shared `MAX_IDENTITY_HEAD_BYTES` head budget or a foreign sessionId — not at multi-TUI assignment. `_head_cwd(path, expected_sid=sid)` returning None while `_head_cwd(path)` returns a cwd isolates expected-identity/bounded-head verification; inspect the head to distinguish budget overflow from a foreign, missing, or invalid sessionId |
+| an obviously active session still shows as unresolved | Inspect the actual inputs to the [identity resolver](scripts/ghostty_session.py). For Claude or Codex, check transcript birth time and the expected ID in the bounded transcript head before inspecting multi-TUI assignment. For Antigravity CLI, review the [recorded anchor rules](#what-manual-snapshot-records-per-session) and check the TUI's open handles and read-only index evidence. |
 | a long-open TUI stays unresolved with no transcript of its own | nothing born in its start window means no fresh-TUI anchor: either the tab was never used, or it resumed an older session inside the TUI whose rollout predates the process start (outside the fresh-TUI window by design). Both are correct unresolved behavior — establish which before treating it as a defect |
-| `osascript` targeting Ghostty hangs or pops an Automation TCC modal from a remote shell | unapproved remote terminal hosts (e.g., `uuyc-mux` or another remote-access shell) trigger a blocking macOS Automation consent prompt even on direct `tell application "Ghostty"`; use native Swift `CGWindowListCopyWindowInfo` + `AXUIElement` for read-only inspection and wrap required `osascript` calls with `timeout` (see [native observation boundary](references/restore_mechanics.md#current-native-observation-boundary)) |
-| remote desktop or synthetic Unicode input is silently dropped in some Ghostty tabs while sibling tabs work | a Ghostty tab with an active uncommitted CJK IME preedit (`markedText`) silently swallows `CGEventKeyboardSetUnicodeString` (`keyCode=0`) events while clean tabs keep accepting them; switch the macOS input source to `com.apple.keylayout.ABC` (or clear the tab's preedit) before remote/synthetic input and restore afterward. For AX readback after input, wait `>500 ms` to clear Ghostty's `AXValue` cache (see [native observation boundary](references/restore_mechanics.md#current-native-observation-boundary)) |
+| `osascript` targeting Ghostty hangs or pops an Automation TCC modal from a remote shell | Check Automation permission for the invoking app under the [restore protocol](references/restore_mechanics.md#the-working-protocol). Stop input while consent is blocked and use the [Ghostty observation channel](#ghostty-interaction-channel) to inspect the window. |
+| remote desktop or synthetic Unicode input is silently dropped in some Ghostty tabs while sibling tabs work | An uncommitted CJK IME preedit can swallow synthetic Unicode events. Switch to the ABC input source or clear the preedit before input, then restore the previous input source. Follow the [AX readback guidance](references/restore_mechanics.md#current-native-observation-boundary). |
 
 ## One-shot helper terminals and original sessions
 

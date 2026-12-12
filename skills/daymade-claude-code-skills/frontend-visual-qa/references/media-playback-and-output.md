@@ -42,6 +42,57 @@ expand the data import or release. A list of titles is not a media browsing resu
    relevant missing/error branch without manufacturing a bad review. The source
    may be unavailable while its historical business judgment remains valid.
 
+## Embedded-to-system browser downloads
+
+On the target device, open the exact item in the embedded browser and use its
+visible handoff to the system browser. Compare the destination with the
+selected object, version and clip or range. When sign-in intervenes, inspect the
+return target and verify the same selection after sign-in. A library landing
+page or a different version fails the handoff check.
+
+Exercise download in the receiving browser and inspect the file in its actual
+download destination. Keep the device's native download settings during this
+check. If a driver uses a custom download directory, report the result as a
+driver-controlled download until the native path is verified. Record the
+handoff and saved-file results separately for each browser and device exercised.
+
+## Multi-camera review
+
+For reference parity on a deployed review desk, fix the intended role,
+shoot or scene, playhead time, viewport, and crop. Open that state from the
+real entry with the available media. Capture after the expected views have
+decoded at the target time. Include role-dependent labels and controls in the
+comparison. Treat a local replay as evidence for that replay's own state.
+
+Time a cold seek from the visible action until all expected views show the
+target frame. Then play through a short shared interval. Compare the views on
+the common shoot clock after applying their recorded offsets, and note whether
+any measured gap occurs during steady playback or buffering and recovery.
+Check the selected audio in the same journey. Report visual parity, time to
+first correct frames, and playback drift separately.
+
+When narrow screens are in scope, open the busiest available multi-view state
+and click each camera control. Include access labels in this check. If opening
+the timeline pauses background prefetch, return to an in-progress media detail
+and verify that it can still finish loading.
+
+## Tabular and text exports (CSV / UTF-8 BOM)
+
+When a downloaded or fetched CSV export promises spreadsheet compatibility
+(such as a leading UTF-8 BOM for non-ASCII text) or exact encoding headers,
+inspect the raw bytes rather than decoded text:
+
+```js
+const bytes = new Uint8Array(await response.arrayBuffer());
+const hasUtf8Bom = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
+```
+
+`response.text()` and standard UTF-8 `TextDecoder` calls silently strip a
+leading `U+FEFF` BOM, producing false-negative BOM assertions on valid exports
+and masking missing BOMs when checks read strings alone. Pair the raw-byte
+header check with the saved browser file's row count and non-ASCII decoding
+whenever spreadsheet opening is part of the user contract.
+
 ## Known-answer controls
 
 Run the measurement/recipe against one healthy and the affected failing state.
@@ -57,6 +108,7 @@ controls, but are not a fresh audit of a later application build.
 | Original plus compatible preview | Preview is labeled original, or native download silently serves another role | Visible role and downloaded identity agree; original/proxy provenance stays distinct |
 | Long item | Duration cap misclassifies a valid file, or late seek stalls while start plays | Real duration is retained and late seek resumes playback |
 | Missing/error | Thumbnail/avatar or another object's video masks absence; source failure changes review verdict | Exact source gap is visible, original judgment and recovery/source action remain available |
+| CSV / spreadsheet export | Checks UTF-8 BOM via `response.text()` (which strips `U+FEFF`), or treats HTTP 200 as proof of valid encoding | Leading `arrayBuffer()` bytes equal `[0xEF, 0xBB, 0xBF]` and saved file decodes non-ASCII columns intact |
 
 For the tall-image case, measure the bottom of the image, top/bottom of the notice
 and top of the source action after image decode and text wrapping. The action may

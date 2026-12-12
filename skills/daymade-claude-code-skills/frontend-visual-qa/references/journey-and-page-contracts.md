@@ -659,6 +659,17 @@ For every real page, tab, workspace, or map view under review:
 5. Open the URL directly in a new tab or clean test context.
 6. Use browser back and forward and verify the visible state follows.
 
+When a product offers a share or copy-link control, open its actual output in a
+fresh browser context with an authorized recipient role. Compare the sender's
+visible selection and address bar with what the recipient opens. Check the
+workspace, object, and any version or source position the link promises.
+
+Start with a precise link to object A. Switch to B through each affected entry
+that can select it independently, such as search, related records, or batch
+results. Copy and reopen the link after each switch. If an entry can select an
+item whose position is unavailable, check that the address clears the previous
+position and the share control follows the current item's fallback behavior.
+
 When the product promises to retain a position in an ordered journey or history,
 visit the **same object at two different occurrences**. For example, follow
 `home → list → detail → list → home`, select the final home, then refresh,
@@ -812,6 +823,13 @@ For every relevant overlay, record:
 Use rendered geometry, not wrapper props, as evidence. Sticky headers, footers,
 notifications, and non-modal dialogs must not entirely hide focused controls.
 
+When an action in a modal with a fixed footer reveals the next control, replay the
+disclosure at a short viewport. The overlay can look correct before the click
+while the new control sits partly behind the footer. Inspect the post-click
+render, confirm the whole control is visible and reachable by keyboard, and
+verify that any scroll stays within the overlay while the underlying list keeps
+its position.
+
 ### Scoped Styles And Portal Content
 
 When shared controls or their help move into a portal, inspect that actual
@@ -919,6 +937,20 @@ Verify:
 
 Do not report a native-shell pass from DOM screenshots alone.
 
+### Remote Electron CDP and macOS locale verification
+
+- When SSH `screencapture` is blocked by macOS Screen Recording TCC, launch the
+  packaged Electron binary with an isolated `--user-data-dir` and
+  `--remote-debugging-port=<port>`, then capture `Page.captureScreenshot` PNGs
+  and assert DOM geometry (`scrollWidth <= innerWidth`, visible CTA bounding
+  rects inside viewport bounds, zero console/runtime errors) over loopback CDP.
+- When cold launch creates multiple windows (for example, an onboarding window
+  and a background workspace window), filter `/json/list` by the exact target
+  URL rather than attaching to the first `type === 'page'` entry.
+- On macOS, Electron resolves locale from Cocoa defaults rather than `LANG` or
+  `--lang`; pass `-AppleLanguages '(zh-Hans)'` (or the target language code) to
+  verify non-English onboarding and workspace screens.
+
 ## Landing, Deck, And Browser Tool/Game Artifacts
 
 Use the artifact's real job rather than dashboard conventions.
@@ -928,6 +960,15 @@ Use the artifact's real job rather than dashboard conventions.
   them.
 - Landing pages should make the value, identity, and primary action legible
   before decorative depth, and preserve that path on the intended phone width.
+- When a landing page passes mechanical checks yet still reads like an internal
+  manual, slide deck, or generic AI template, pair deterministic Track B checks
+  (including self-hosted font actual-load verification via
+  `silent_degradation_probe.mjs font` and asserting zero unintended third-party
+  or cross-border font requests) with an independent blind Track A critique
+  ([double-blind visual critique](history-derived-checklist.md#double-blind-visual-critique-and-convergence-stop-gate))
+  that inspects only full-page screenshots and the project's design contract
+  (`DESIGN.md` or equivalent) for brochure bloat, boilerplate copy, and
+  misplaced compliance or operational disclosures.
 - HTML decks/slides must be inspected page by page at the exact projection or
   delivery canvas; a clean first slide or a 1440 desktop screenshot cannot prove
   a 1920 by 1080 presentation.
@@ -1046,6 +1087,50 @@ Verify:
 
 Use a real device when gesture, performance, or device-specific map behavior is
 material. Chrome Device Mode is only an approximation.
+
+### Same-Page Scope Switches
+
+Use this recipe when one map switches between customers, organizations or other
+authorized data scopes. Keep the existing account and permissions; do not acquire
+a broader role to make the journey pass.
+
+1. Choose two permitted scopes, A and B, and identify one real selectable object
+   in each by its stable identity. Record its location and detail identity; do not
+   infer identity from a label, marker count or empty ID.
+2. Open A's object and detail, then switch to B through the ordinary same-page
+   control. Verify B's actual geography renders, its object is visible and
+   clickable, and the opened detail belongs to B. Confirm A's exact object and
+   detail disappear during loading as well as after B succeeds. Repeat B → A,
+   including the product's selection, return and camera behavior.
+3. Through an authorized test harness, hold an A response until after switching
+   to B, then release it while B remains current, without switching back to A.
+   Verify it cannot restore A's markers, density, detail
+   or actions. Exercise the affected failure exits: on denial or revoked access,
+   remove protected content for the denied scope; on an ordinary network failure,
+   retain only B content that remains authorized under the product's recovery
+   contract. Expose the failure and keep A's old objects and detail invisible and
+   inoperable in the current B view. Preserve normal return to A when A remains
+   authorized. Bind concurrent reads with the existing
+   [parallel response check](browser-driving-and-observation-traps.md#bind-parallel-responses-to-the-action);
+   do not equate the first completed request with the selected scope.
+4. When the product explicitly promises public basemap or renderer reuse, verify
+   that contract separately from private data replacement, using actual canvas
+   identity and relevant resource/render observations. Do not require reuse for
+   products that make no such promise, or treat a retained canvas as proof that
+   the new map rendered correctly.
+
+Use A's known exact object as the negative control. A cluster, coverage marker or
+marker without an entity ID is not evidence that A leaked into B: inspect its
+members or compare the known object's geographic position and opened identity.
+Likewise, a missing DOM marker alone does not prove old canvas geometry or click
+actions disappeared. Preserve an unknown result when the harness cannot observe
+the relevant layer safely.
+
+If switch latency is in scope, bind timings to the same action and target:
+selection → target data → visible target marker → successful detail click. Report
+complete-map readiness separately; an early marker does not prove the basemap was
+complete then. Use the project's timing contract and evidence owner rather than
+adding a universal threshold or a second performance SOP.
 
 ### Relationship Maps With Semantic Zoom
 

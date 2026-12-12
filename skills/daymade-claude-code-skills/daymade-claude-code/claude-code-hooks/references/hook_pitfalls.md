@@ -24,6 +24,10 @@ Every entry here is a bug that shipped. When a hook misbehaves, match the
   ```
   (Shipped in qlmanage-guard 2026-07-21; caught because the test table's block
   rows all read exit 0.)
+  This heredoc assumes the shell can write its temporary files when needed.
+  On a write-denying host, run a standalone Python helper that reads the event
+  from stdin and emit literal warnings with `printf`.
+  See [Pitfall 77](#77-bash-32-drops-hook-warnings-when-it-cannot-create-redirection-temp-files).
 
 ---
 
@@ -236,6 +240,9 @@ Every entry here is a bug that shipped. When a hook misbehaves, match the
   [hook_patterns.md](hook_patterns.md#json-event-contract) and
   [Pattern E](hook_patterns.md#pattern-e--stop-hook-react-to-claudes-own-output)
   for the full working shape.
+  The heredoc still needs any temporary files the shell uses for redirection.
+  On write-denying hosts, use a standalone Python helper and `printf` for
+  literal warnings. See [Pitfall 77](#77-bash-32-drops-hook-warnings-when-it-cannot-create-redirection-temp-files).
 - **Fix — if you're stuck with `-c "…"`:** every literal `"` and `` ` `` in
   the embedded source — code AND comments — must be backslash-escaped
   (`\"`, `` \` ``); for CJK prose comments, prefer corner brackets `「」` or
@@ -1253,6 +1260,9 @@ this list and describe defects you reach by asking a different question):
 - Does an injected message **come out with a passage missing**, stderr showing
   `command not found` and the exit code still 0? → an unquoted heredoc running
   the prose's markdown backticks as commands (#40).
+- Does Bash report **`cannot create temp file for here document`**, or does a hook
+  exit 0 with its warning missing in a read-only sandbox? →
+  [Pitfall 77](#77-bash-32-drops-hook-warnings-when-it-cannot-create-redirection-temp-files).
 - Does a "re-run when this file changes" scheduler **run its expensive check
   once and never again**? → `stat` without `-L` reading the symlink's mtime,
   not the file it points to (#41).
@@ -2209,6 +2219,9 @@ this list and describe defects you reach by asking a different question):
   ```
   An exit-code-only suite is structurally blind here — see the `says` rows in
   `scripts/test_hook.sh`, and the general statement of this gap in #14.
+  Quoted heredocs still require access to any temporary files the shell uses.
+  On write-denying hosts, use `printf` for literal warnings and a standalone
+  Python helper. See [Pitfall 77](#77-bash-32-drops-hook-warnings-when-it-cannot-create-redirection-temp-files).
 
 ---
 
@@ -2405,6 +2418,14 @@ this list and describe defects you reach by asking a different question):
   repair then found the newly added repository line unfolded — a directory name with
   embedded newlines forged three gate-looking lines — while the suite stood at
   154/154, because every content assertion was a substring match.
+- **Variant — a raw JSON dump is not an informed dialog.** A messaging gate showed
+  the complete `tool_input` as pretty-printed JSON; the operator declined because
+  the recipient and body were buried in syntax. Record that as a human decline,
+  not a mechanical block, timeout or transport failure. Use one labeled plain-text
+  renderer for every host entry, preserving all arguments and the recipient, body,
+  attachment and command fields. Capture the dialog `argv` through both the source
+  and installed-symlink entries, then restore the old renderer to prove the new
+  content assertions fail; green exit-code suites alone remain blind to the text.
 
 ---
 
@@ -3053,19 +3074,15 @@ this list and describe defects you reach by asking a different question):
   poisons everything after it; the error then surfaces at EOF or at a random
   later line. The same bytes at top level parse fine — identical body outside
   `$( )`, different verdict — which sends you hunting in the wrong place. The
-  fix is structural, not quote-whack-a-mole: **hoist the heredoc out of the
-  command substitution.** Read the program into a variable at top level (top-level
-  quoted heredocs are immune — verified against the failing bytes), then execute
-  it *through the environment*, not the command line:
+  fix on a host that supports heredoc redirection is to **hoist the heredoc out
+  of the command substitution.** Read the program into a variable at top level,
+  where the failing body parses, and pass it to Python:
   `IFS= read -rd '' PROG <<'EOF' … EOF || true`, then
-  `PROG="$PROG" python3 -c 'import os;exec(os.environ["PROG"])'` — env values are
-  never re-parsed by the shell, so `$`, backticks, and backslashes pass through
-  byte-exact. Do **not** reach for `python3 -c "$PROG"`: inside double quotes the
-  program text is re-expanded — a regex like `$((…))` in a comment becomes
-  arithmetic expansion and `$(…)` becomes command substitution, the same bug
-  class in a new costume (and a cousin of #9). Do not "fix" it by rebalancing
-  quotes in the comments either — the next comment re-breaks it; the hoisted
-  form makes the body permanently inert to the shell parser.
+  `PROG="$PROG" python3 -c 'import os;exec(os.environ["PROG"])'`.
+  `python3 -c "$PROG"` also passes the variable's contents literally, including
+  any `$()` or backticks. If the shell cannot write the temporary files the
+  heredoc needs, run a standalone Python helper and use `printf` for literal
+  warnings. See [Pitfall 77](#77-bash-32-drops-hook-warnings-when-it-cannot-create-redirection-temp-files).
 - **Real case (2026-10-03/04, a 61-hook guard fleet):** a routine commit edited
   four hook files whose Python bodies lived in `$(python3 - <<'EOF' …)` blocks.
   Comment edits left a stray backtick in one body and an escaped `\"` in another;
@@ -3641,3 +3658,367 @@ action, and a nonblocking fault must not be reported as a healthy no-match.
   fires and blocks/emits **exactly once** (no duplicate stdout/stderr blocks and
   no double cursor advance); pair with one healthy non-matching control that
   passes with exit 0.
+
+## 75. Antigravity Stop can continue without setting continuationActive
+
+- **Failure:** a `Stop` hook asks Antigravity to continue, then receives another
+  `Stop` callback with `continuationActive` missing or false. A guard that
+  relies on that flag can repeat the same continuation until the host stops it.
+  `PreInvocation` can likewise run several times in a single user turn.
+- **Fix:** scope the continuation marker to the latest `USER_INPUT`. For an
+  advisory that gets one attempt, recognize its own `SYSTEM_MESSAGE` marker
+  after that boundary before requesting another continuation. Repeated
+  `PreInvocation` reminders also need a turn-scoped check. Treat
+  `invocationNum` as an invocation counter. The writing adapter skips values
+  above one and checks the transcript marker on the remaining invocations,
+  including when the counter is missing.
+- **Transcript:** prefer `transcript_full.jsonl` next to the host-provided
+  transcript when available. Compact records can truncate response text and
+  JSON-quote tool path arguments a second time. Calibrate compact fallback
+  against those representations and preserve the guard's missing-evidence exit.
+- **Verification:** replay an unhandled matching turn, the same turn after
+  its marker with the flag absent or false, and a new matching turn. Include
+  a benign prompt and a compact-transcript fallback. Then use a fresh
+  `agy -p` process and read its transcript to verify the reminder, that the
+  continuation stops after one attempt, and that the command reaches a terminal
+  response. If model quota prevents a response, report the live check as blocked.
+
+## 76. An output-shape whitelist is only as safe as the complete runtime pipeline
+
+- **Failure:** a guard exempts a command because its regex appears to emit only
+  names, while the executable pipeline can still emit source values. In the
+  2026-12-02 sensitive-config repair, `rg -o '^[A-Z_0-9]+(?==)' -P .env` looked
+  name-only, but `RIPGREP_CONFIG_PATH` could inject `--json` and make the first
+  stage print a complete `NAME=value` line. Adding `--no-config` only to that
+  stage was still insufficient: a second `rg` in the pipeline inherited its own
+  injected `--regexp` and file operands, bypassed stdin, and read the source
+  directly. A `.env*` basename also did not prove a regular file—an
+  `.env`-named directory was searched recursively. These are runtime properties
+  of the whole command, not properties of the visible regex.
+- **Fix:** define the protected output first: no raw source value may appear on
+  stdout **or stderr** under any accepted shape. Prefer a structured,
+  condition-only probe that reads keys or explicitly selected fields and has a
+  fixed result/error schema; keep raw readers and fragile name-extraction
+  pipelines blocked. If a pipeline exemption is unavoidable, validate every
+  stage with the actual executables, implicit configuration, operand types and
+  both output streams. Include environment-injected options, downstream stages,
+  directory recursion, multiline values and diagnostics that can echo a regex
+  from a protected pattern file. When that proof is unavailable or a new stage
+  changes the shape, remove the exemption rather than adding another narrow
+  bypass. A blocked legitimate query must name the safe alternative.
+- **Bidirectional calibration:** use synthetic canaries only. The healthy control
+  must return the expected names and no value. Dangerous controls must cover
+  injected configuration in the first and a later pipeline stage, a directory
+  operand, a value containing newlines, and stderr from a malformed protected
+  pattern. Require the canary value to be absent from both streams and the raw
+  command to be refused; separately exercise the safe probe's success and error
+  paths. A green regex unit test or a clean `--no-config` invocation on one stage
+  does not establish pipeline safety. See also #35 for pipeline status and #63
+  for testing the actual allowed/degraded paths.
+
+## 77. Bash 3.2 drops hook warnings when it cannot create redirection temp files
+
+- **Symptom:** a warning disappears in a read-only sandbox such as macOS
+  Seatbelt. Bash reports a redirection error on stderr, and a script without
+  `-e` can continue to `exit 0` with no warning output. With `-e`, an unguarded
+  failure exits early.
+- **Cause:** stock macOS `/bin/bash` (3.2.57) uses `sh-thd-*` files in a
+  system temporary directory such as `/tmp` for both `<<'EOF'` and `<<<`.
+  These redirections can fail even with a writable `$TMPDIR` when the
+  sandbox blocks the system temporary directory.
+- **Fix:** emit safety-critical messages with `printf` and pass data to child
+  programs via arguments or environment variables. Add a regression test
+  using `/bin/bash` in a write-denying sandbox with `$TMPDIR` unavailable.
+  Block the system temporary directory and assert the exact warning output
+  and intended exit status.
+
+## 78. A consolidated dispatcher hides the hook target from top-level settings
+
+- **Failure:** the host registers `policy-dispatcher.py` in `settings.json` or
+  `~/.codex/hooks.json`. Searching those files for `hook-script.py` returns zero
+  hits even when the dispatcher invokes it. An updated source checkout and a
+  symlink pointing to it can both look correct while the dispatcher still runs
+  a versioned plugin cache copy.
+- **Fix:** start with the effective hook entry for the active profile, event
+  and matcher. Read the registered dispatcher and the state or snapshot
+  manifest it actually consumes. Follow its selection and resolve any symlinks
+  to identify the exact invoked target, whether it is a source checkout or a
+  versioned cache copy. Compare that file's bytes or SHA-256 digest with the
+  intended update. Open the configuration, dispatcher and manifest by path.
+  Avoid recursive scans of home directories, plugin caches or archive stores.
+- **Bidirectional calibration:** replay a realistic matching payload and a
+  healthy non-matching payload through the registered dispatcher with its
+  resolved target. Check the expected block or advisory on the matching case
+  and the expected pass or silence on the control. Before claiming live
+  deployment, observe the host use that entry on a matching event in a fresh
+  native session.
+
+## 79. Porting a Claude hook matcher and transcript parser verbatim to Codex leaves a trusted dead hook
+
+- **Failure:** copying a Claude `PreToolUse` matcher such as
+  `^(?:Write|Edit|MultiEdit)$` into `~/.codex/hooks.json` and parsing only
+  Claude's `message.content` `tool_use` blocks in a `Stop` hook passes
+  Codex `/hooks` trust (`trustStatus: "trusted"`) while firing zero times on
+  real Codex file edits. Codex writes files through `apply_patch` /
+  `functions.apply_patch` (payload in `tool_input.command`) and logs tool
+  history in rollout JSONL `event_msg` + `response_item` (`function_call` /
+  `custom_tool_call`) records rather than Claude's `message.content` array.
+- **Fix:** when registering a cross-host write guard or Stop verifier in
+  Codex, include `apply_patch|functions\.apply_patch` in the `PreToolUse`
+  matcher. Read canonical `tool_input.command` (do not fall back to legacy
+  `patch`/`input` keys when `command` is present with a non-string value),
+  parse `*** Add File:` / `*** Update File:` (respecting `*** Move to:`), and
+  inspect only newly added `+` lines so deleting or refactoring bad lines is
+  never blocked. In the `Stop` transcript observer, parse Codex `event_msg`
+  (`task_started` / `user_message`) and `response_item` (`function_call` /
+  `custom_tool_call`) alongside Claude's `message.content` schema.
+- **Bidirectional calibration:** replay both `apply_patch` and
+  `functions.apply_patch` payloads adding disallowed content (expect exit 2),
+  a patch deleting that same disallowed line (expect exit 0), a malformed
+  `{"command": null, "patch": "..."}` payload (expect no fallback), and Codex
+  rollout `Stop` fixtures covering unverified block, one-bite
+  `stop_hook_active: true` pass, and verified pass.
+
+## 80. Inline long CJK arguments can fail a guard's request parsing — route the payload through a file
+
+- **Symptom:** `git commit -m "<multi-line CJK message>"` containing full-width
+  parentheses and dashes was rejected in-session by a policy-layer hook with a
+  shlex-shaped `No closing quotation`, while the identical message committed via
+  `git commit -F <file>` passed every guard untouched. Note the reviewed rule
+  library itself fails OPEN on shlex parse errors (explicit convention comment
+  "引号不闭合 → fail-open" in `repo_policy_pure.py`), so a rejection carrying
+  this text indicates behavior outside that library's documented path.
+- **Cause (observed, mechanism unverified):** the hooks inspect the whole Bash
+  command string before deciding; something in the long multibyte payload breaks
+  that inspection and the parser never names the failing token. Treat a guard's
+  parse-shaped error as a property of the request format, not of the underlying
+  git operation.
+- **Fix:** write long or CJK-heavy commit messages to a file and commit with
+  `-F <file>`; route other guarded commands' long payloads the same way. On the
+  hook side, distinguish parse exceptions from real inspection failures before
+  fail-closing.
+
+## 81. An unverified Skill-tool launch can leave the editing gate unsatisfied until a full SKILL.md read
+
+- **Symptom:** the skill-creator editing gate rejects an edit with "load
+  skill-creator first" even though the Skill tool launched it earlier in the
+  session; its coverage tracker reported the SKILL.md as
+  "response-empty-or-unknown (0/N verified bytes)". Only a full Read of the
+  SKILL.md cleared the gate.
+- **Cause (observed, mechanism unverified):** the gate accepts either the Skill
+  tool or a full read, but its byte-coverage tracker did not attribute the
+  Skill-tool launch to a verified read, so the gate stayed unsatisfied.
+- **Fix:** when the gate names a skill you already launched, read its SKILL.md
+  in full once and retry — do not relaunch the Skill tool in a loop. If this
+  recurs across sessions, verify the tracker against the guard source and
+  calibrate both channels (Skill-tool launch and Read) before changing it.
+
+## 82. LLM-backed Stop judges loop on transcriptless fallback keys and Codex `response_item` system wrappers
+
+- **Failure:** a cross-host `Stop` judge that delegates ambiguous end-of-turn
+  decisions to a stateless helper model can enter an infinite continuation loop
+  or misfire across independent edge cases:
+  1. **Transcriptless fallback key drift:** when `transcript_path` is missing,
+     unreadable, or exceeds the hook's max-bytes cap, hashing
+     `last_assistant_message` as the per-turn deduplication key lets every
+     remediation turn (which edits the reply and resets Claude Code's
+     `stop_hook_active` via tool calls, see Pitfall #27) produce a brand-new key
+     and re-block indefinitely while judging blind without user intent or tool
+     errors.
+  2. **Codex `response_item` system wrappers:** real Codex rollout JSONL emits
+     `# AGENTS.md instructions`, `<environment_context>`, `<INSTRUCTIONS>`,
+     `<permissions instructions>`, `<collaboration_mode>`,
+     `<subagent_notification>`, and `<turn_aborted>` as `response_item`
+     `message` records with `role: "user"`. Treating every `role: "user"` item
+     as a human turn pollutes the judge prompt and — when a system wrapper lands
+     after `Stop` hook feedback — advances the turn boundary past the hook's own
+     marker, clearing one-bite protection.
+  3. **Post-block noise `USER_INPUT` on Antigravity:** if a periodic reanchor or
+     system-injected `USER_INPUT` arrives after the `Stop` hook's
+     `SYSTEM_MESSAGE` marker, scanning for the marker only after the raw latest
+     `USER_INPUT` clears the transcript-based one-bite guard.
+  4. **Standalone adapter fallback to a mutable checkout:** a host adapter
+     copied into an isolated hook install root (for example
+     `~/.gemini/config/hooks/`) that falls back to a mutable source checkout
+     when its sibling core module is absent silently breaks standalone isolation
+     (see Pitfalls #6 and #72).
+- **Fix:**
+  - Use a two-stage funnel: a local, zero-cost Stage 0 prefilter skips clean
+    completions, pure read-only Q&A, active async tasks, and already-fired
+    turns; only flagged candidates invoke the stateless Stage 1 judge with
+    recent real user messages, tool-error/blocker excerpts (preventing false
+    positives on genuine HTTP 503/403/concurrency blockers), and the final
+    reply, blocking only on explicit high-confidence verdicts and failing open
+    on any error, timeout, or malformed JSON.
+  - **Fail open when no real user turn is observable:** if `transcript_path` is
+    missing, unreadable, oversized, or contains no real human turn, return allow
+    immediately — never derive a per-turn ledger key from `last_assistant_message`.
+  - **Anchor Codex turns on `event_msg` (`user_message`)** and fold `turn_id`
+    into the ledger key; fall back to `response_item/message/user` only when no
+    `event_msg/user_message` exists, and filter all Codex system wrapper
+    prefixes. On Antigravity, scan `SYSTEM_MESSAGE` markers from the latest
+    *real* human `USER_INPUT` boundary rather than the raw last `USER_INPUT`.
+  - **Enforce strict sibling-only core loading** (`Path(__file__).resolve().parent / "<core>.py"`)
+    in standalone adapters with no fallback to a mutable checkout.
+- **Bidirectional calibration:** calibrate the full Stage 0 + Stage 1 pipeline
+  on balanced real historical positives (premature optional-menu punts) and real
+  negatives (hard gates, user-acceptance handoffs, read-only Q&A, proven
+  external tool blockers) before enabling `enforce` mode. Add deterministic
+  regression tests covering: (a) repeated missing-transcript `Stop` calls with
+  changing replies (all allow); (b) a Codex rollout with `# AGENTS.md
+  instructions` before the turn and `<environment_context>` after feedback
+  (blocks once, then allows); (c) a post-block noise `USER_INPUT` after an
+  Antigravity `SYSTEM_MESSAGE` marker (stays blocked-once); and (d) an isolated
+  copy of the standalone adapter without its sibling core (fails open without
+  importing the source repo). For headless native `agy -p` live verification,
+  place any test-only "stop early" instruction inside a scratch file the agent
+  reads rather than in the user prompt (so the clean judge sees natural user
+  authorization) and scope temporary permissions via `--settings` with `-p`
+  immediately preceding the prompt argument.
+
+## 83. LLM-backed Stop judges suffer rationalization capture, hot-path ReDoS, secret leaks, and silent copy or route drift
+
+- **Failure:** even after solving loop safety (#82), a two-stage LLM-backed `Stop`
+  judge degrades silently in four distinct ways observed in live deployments and
+  adversarial review:
+  1. **Rationalization capture and Stage 1 calibration blind spots:** passing a
+     long reply verbatim lets surrounding green test counts and polite excuse
+     prose ("minor change, covered by focused tests", "honest caveat: not
+     deployed to the managed host yet") sway a stateless judge into returning
+     `ALLOW` on doable, in-scope omissions. Worse, reporting only *overall* FPR
+     when Stage 0 skips most negative cases hides Stage 1's true false-positive
+     rate on risk-triggered negatives, and copying corpus examples verbatim into
+     the judge's system prompt turns calibration into memorization instead of
+     generalization.
+  2. **Hot-path regex ReDoS and outbound credential leaks before Stage 0:** a
+     transcript observer that summarizes shell commands or tool stderr runs on
+     *every* tool call before Stage 0 skips. An unanchored greedy scrubber such
+     as `[A-Z0-9_]*(?:KEY|TOKEN|SECRET)[A-Z0-9_]*=` exhibits cubic $O(N^3)$
+     backtracking on long tokens (hanging >10 s on a 9 KB repeated token and
+     blowing a 20 s `Stop` timeout), and `(?:^|\n)\s*` exhibits quadratic
+     $O(N^2)$ backtracking across blank lines. Meanwhile, scrubbing only simple
+     `KEY=val` assignments leaves HTTP auth headers (`Authorization: Basic`,
+     `x-api-key`), URL userinfo (`https://user:pass@`), `-u user:pass`,
+     space-separated CLI flags (`--token`, `--password`), quoted env values, and
+     raw tool stderr unredacted right before they leave the host to a remote
+     judge API.
+  3. **Zero-risk negation scrubbing and blank-line Markdown extraction traps:**
+     bare risk keywords trigger false Stage 0 LLM calls on clean declarations
+     ("uncovered risks: none"), wasting latency and quota. Naive negation
+     stripping fixes that at the cost of silently dropping double-negations
+     ("cannot guarantee no uncovered risks"), excused negatives ("none — only
+     ran subset tests"), and non-bullet continuation paragraphs after a `none`
+     line. Conversely, clearing a claim extractor's active section state on any
+     blank line drops every bullet under standard Markdown (`### Uncovered
+     risks\n\n- skipped E2E`).
+  4. **Silent standalone-copy drift, runtime config shadowing, and weak doctor
+     checks:** hosts using standalone copied hooks silently lag behind the
+     canonical repo; a runtime `config.json` that hardcodes `"routes"` shadows
+     updated code defaults and keeps hitting retired HTTP 404/400 routes until
+     the timeout budget fails open; `bool(cfg.get("allow_paygo"))` treats the
+     string `"false"` as `True`; and an offline health check that tests only
+     SHA-256 or raw substring membership in `json.dumps(hooks)` misses missing
+     `+x` execute bits, empty `{"hooks": []}` registration stubs, commands
+     pointing outside the standalone directory, or malformed/naive-timestamp
+     audit log rows.
+- **Fix:**
+  - **Extract claims deterministically and classify before verdict:** pull
+    deferral, caveat, skip, and ask lines (preserving standard Markdown blank
+    lines after headings and loose lists) into a dedicated prompt section, and
+    require per-claim structured classification (e.g. `DOABLE_SELF_EXCUSED`,
+    `DOABLE_PUNTED_MENU`, `HARD_GATE_OR_BLOCKED`, `LEGITIMATE_EXCLUSION`)
+    explicitly informed by standing authorizations *before* the judge emits its
+    final verdict. Keep prompt examples generalized, not copied from fixtures.
+  - **Bound and scrub every outbound string in linear time:** slice a bounded
+    prefix window before sanitizing command summaries, anchor secret patterns
+    with word boundaries and bounded quantifiers (and `[ \t]*` instead of `\s*`
+    after newlines), and pass *both* command summaries and tool error excerpts
+    through the same linear scrubber before constructing the judge prompt.
+  - **Guard zero-risk stripping tightly:** reject double-negation and
+    uncertainty prefixes via lookbehinds, refuse excuse-bearing parentheticals
+    after `none`, and protect any non-empty non-heading continuation line.
+  - **Ship an offline, zero-network `--doctor` and strict config normalization:**
+    parse booleans strictly (`val is True`, never `bool(str_val)`), avoid
+    hardcoding default routes inside mutable runtime `config.json`, verify
+    standalone SHA-256 *plus* `+x` permission, walk structured `type=="command"`
+    hook entries (verifying standalone directory containment), warn on
+    config-shadowed or recently 404-failing routes, and stream audit JSONL
+    defensively (normalizing naive timestamps and skipping malformed lines).
+- **Bidirectional calibration:** track `stage1_neg_total`, per-trigger negative
+  counts (especially risk-triggered negatives that actually enter Stage 1), and
+  `stage1_fpr` separately from overall FPR, and run `n >= 3` repeats on the
+  hardest boundary cases to rule out coin-flip variance. Add unit regressions
+  covering: (a) adversarial long inputs timing `<200 ms` across all scrub and
+  negation regexes; (b) credential redaction across headers, URL userinfo,
+  `-u`, CLI flags, quoted assignments, and tool stderr; (c) double-negations,
+  excused `none`, non-bullet continuations, numbered zero-risk headings, and
+  blank-line Markdown caveat lists; and (d) `--doctor` catching missing `+x`,
+  broken symlinks, empty `hooks: []` entries, out-of-directory commands,
+  non-dict `config.json`, string `"false"` booleans, and naive/malformed audit
+  lines without crashing.
+
+---
+
+## 84. SHA-based unpushed predicates false-positive on squash merges, batch-keyed acks churn, and the printed remedy doesn't match the repo
+
+- **Symptom:** a Stop hook that flags "unpushed" security commits degrades in
+  four ways observed in one production incident:
+  1. **Squash-merge false positives.** `git log --branches --not --remotes`
+     judges "unpushed" by commit identity. When the repo merges PRs by squash
+     (the default here), the branch's original commits never reach any remote —
+     the merge landed a single new-SHA commit on main — so a shipped fix's
+     original commit is flagged again at every session close, weeks after the
+     content went live.
+  2. **Ack churn from batch-level keys.** The remediation receipt key was the
+     hash of the whole flagged set. Pushing one member changes the surviving
+     members' key, so the ack written last round is invisible to the commit it
+     explained — same commit, new ack path, re-asked every round.
+  3. **A printed remedy that cannot execute.** The block message said
+     `git -C <repo> push` — which delivers only the checked-out branch. The
+     flagged commits sat on non-checked-out branches (the original 2026-08-04
+     incident shape), so following the manual verbatim pushed nothing, the
+     predicate stayed true, and the block re-fired next round.
+  4. **A manual verification instrument fabricating a bug.** While validating
+     the fix, a standalone patch-id probe against `--remotes` reported the
+     flagged commit itself as "equivalent to the remote side". The tester had
+     pushed that very commit mid-session, so the remote stream contained it;
+     the probe bypassed the pipeline's candidate-selection stage, which by
+     definition only passes commits reachable from no remote. Self-match is
+     structurally impossible inside the real pipeline — a probe that shows it
+     is instrument error, not a defect.
+
+- **Cause:** all four are identity/granularity mismatches. (1) judges delivery
+  by SHA instead of content; (2) keys the receipt on the batch instead of the
+  unit of remediation; (3) addresses the remedy to the repository instead of
+  the (remote, branch) that carries the commit; (4) replays one pipeline stage
+  in isolation instead of the whole predicate — the same discipline as the
+  calibration rule that the harness payload must match the host's exact shape.
+
+- **Fix:**
+  1. Before flagging, compare each candidate's `git patch-id --stable` against
+     a bounded remote stream: `git log --remotes --no-merges --since=<earliest
+     candidate committer date − 1d> -p --no-ext-diff --pretty=format:commit %H
+     | git patch-id --stable`. An equivalent patch on any remote ref means the
+     content shipped — exclude. Bound the `--since` window to control stream
+     size. Failure direction: an uncomputable patch-id (merge commits, timeouts)
+     keeps the flag, and a filter crash returns all candidates — this check may
+     only suppress when it holds evidence. Document the known limit: a squash
+     onto a drifted base shifts context lines and defeats patch-id equivalence
+     (same limit as `git cherry`); the residual is an extra reminder, never a
+     missed one.
+  2. Key each remediation receipt on the unit of remediation — the commit
+     (`security-unpushed-reminder.ack.<full-sha>` shape) — so pushing one
+     commit and deliberately holding another terminate independently; a new
+     commit is a new key, not a re-arm. This is rule 7's mechanism 2 per-key
+     receipt with the key chosen at remediation granularity.
+  3. Generate the printed remedy per (repo, branch): list the branches
+     containing each flagged commit, resolve each branch's remote from its
+     upstream config (fall back to the repo's sole remote, then to explicit
+     "no remote configured" guidance), and print `git push <remote> <branch>`.
+     Calibrate with two-polarity rows: the genuinely-unpushed commit must
+     appear and name its branch, the content-merged equivalent must be absent,
+     and disabling the filter must turn the suite red (measured — the mutant
+     was caught by the absence assertion).
+  4. When hand-verifying a stateful predicate, replay the full pipeline
+     including candidate selection; a stage run in isolation fabricates bugs
+     that the composed predicate structurally cannot have.

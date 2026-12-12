@@ -46,7 +46,7 @@ from _common.alpha import (add_alpha_args, audio_line, check_alpha_args, decoder
 from _common.probe import display_size, refuse_not_a_still, square_pixels, square_pixels_note
 from _common.drawtext import shaping_refusal
 from _common.wrap import wrap_text
-from _common import text_width_em, refuse_output_is_input
+from _common import text_width_em, refuse_output_is_input, refuse_unread
 from _common.fonts import font_choice, record_font_choice, require_font_file
 from _common import drawtext_fontfile  # noqa: E402
 
@@ -336,10 +336,6 @@ def main() -> int:
                      help="how emoji in --text are drawn. overlay.py draws through drawtext, which cannot load "
                           "a colour emoji font at all, so only 'mono'/'none' render here -- 'png'/'color' name "
                           "caption.py/graphics.py instead")
-    emo.add_argument("--emoji-assets", metavar="DIR", help="directory of emoji PNGs named by code point "
-                                                           "(used by caption.py/graphics.py; overlay.py has no PNG route)")
-    emo.add_argument("--emoji-scale", type=float, default=1.0, help="emoji box as a multiple of the font size")
-    emo.add_argument("--emoji-max", type=int, default=60, help="most emoji overlays one run may build")
     txt.add_argument("--box-color", default="black@0.5", help="colour of the --box behind the text, optionally @alpha (default black@0.5)")
     enc = ap.add_argument_group("encoding")
     enc.set_defaults(crf=18)  # --quality's default (the --crf alias was removed in 2.0)
@@ -348,6 +344,9 @@ def main() -> int:
     add_common(ap)
     args = ap.parse_args()
     apply_common(args)
+    refuse_unread(ap, args, [(d, args.text, "with --text") for d in ("font", "font_file", "font_size", "font_color", "border", "border_color",
+                                                                    "box", "box_color", "emoji")]
+                  + [(d, args.chromakey, "with --chromakey") for d in ("chromakey_similarity", "chromakey_blend")])
 
     brand = load_brand(args.brand)
     if args.logo:

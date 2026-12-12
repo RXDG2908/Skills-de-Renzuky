@@ -1,47 +1,17 @@
 ---
-name: yt-dlp
-description: Download YouTube videos, audio, and subtitles/transcripts using yt-dlp.
+name: gdoc
+description: Read publicly shared Google Docs using curl to download into a file.
 ---
 
-# yt-dlp
+# Google Docs Reader
 
-Download YouTube videos, audio, and subtitles/transcripts.
+To read a Google Doc:
 
-## Setup
-
-Check if yt-dlp is installed, and download it if not:
+1. Replace `/edit` (or any suffix after the doc ID) with `/mobilebasic`
+2. **ALWAYS use curl, NOT WebFetch.** WebFetch summarizes/truncates content. curl gets the full document:
 
 ```bash
-if ! command -v yt-dlp &>/dev/null && [ ! -f ~/yt-dlp ]; then
-  curl -sL https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp -o ~/yt-dlp && chmod +x ~/yt-dlp
-fi
+curl -sL 'https://docs.google.com/document/d/DOC_ID/mobilebasic' > /tmp/doc.txt
 ```
 
-Then use `~/yt-dlp` (or just `yt-dlp` if installed globally).
-
-## Examples
-
-Download subtitles/transcript:
-```bash
-~/yt-dlp --write-auto-sub --sub-lang en --skip-download -o "/tmp/%(id)s" <url>
-```
-
-Download audio only:
-```bash
-~/yt-dlp -x --audio-format mp3 -o "/tmp/%(title)s.%(ext)s" <url>
-```
-
-Download video:
-```bash
-~/yt-dlp -o "/tmp/%(title)s.%(ext)s" <url>
-```
-
-Get video info (title, duration, description):
-```bash
-~/yt-dlp --print title --print duration_string --print description --no-download <url>
-```
-
-## Notes
-
-- Subtitles are saved as `.vtt` files - read them to get the transcript
-- Use `/tmp/` for downloads to avoid cluttering the working directory
+3. Read the downloaded file with the Read tool

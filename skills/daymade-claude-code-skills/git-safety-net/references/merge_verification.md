@@ -16,6 +16,26 @@ The same applies to rebased branches: rebasing rewrites shas, so the pre-rebase 
 
 The only trustworthy question is: **is the branch's content already contained in the base?**
 
+## Squash containment after the branch ref is deleted
+
+The trial-merge recipe needs the branch ref. Once `--delete-branch` removed it, two
+surviving SHAs still prove containment: the PR head SHA (PR page, `gh pr view --json headRefOid`,
+or the reflog) and the squash commit on main. GitHub builds the squash commit from the PR
+head's tree, so when the base tip at merge time equals the head's parent, the two trees are
+identical:
+
+```bash
+git rev-parse <pr-head-sha>^{tree} <squash-sha>^{tree}   # equal trees ⇒ content identical
+```
+
+Equal tree hashes are a stronger equality than file-by-file comparison: one hash covers the
+whole tree including modes and deletions. If the trees differ, the base moved between review
+and merge (or a UI conflict resolution edited content): compare the trial-merge result tree
+against the **squash commit's** tree — equal ⇒ contained; never against the base tip, which
+lacks the branch content by construction. `scripts/git_verify_branch_merged.sh
+--merge-commit <squash-sha>` implements exactly this rung, and `git merge-tree` accepts
+raw SHAs without refs.
+
 ## The sound content check (a trial merge, not a heuristic)
 
 `scripts/git_verify_branch_merged.sh <branch> [base]` answers that question with Git's own merge
@@ -30,14 +50,7 @@ runs these checks in order:
 2. **Content-contained** — do a trial 3-way merge of the branch *into* the base, without checkout, and
    ask whether it changes anything. If merging the branch produces the base's exact tree, the
    branch adds nothing the base lacks — which is precisely the squash/rebase case where the count
-   says "ahead" but the content is already upstream:
-   ```bash
-   base_tree=$(git rev-parse "origin/main^{tree}")
-   if merge_output=$(git merge-tree --write-tree origin/main origin/<branch> 2>&1); then
-     merged_tree=$(printf '%s\n' "$merge_output" | head -1)
-     [ "$merged_tree" = "$base_tree" ] && echo "MERGED (content contained)"
-   fi
-   ```
+   says "ahead" but the content is already upstream.
 
 This is **sound**, not a heuristic, because it *is* Git's merge: a revert, an edit, or a new file
 the base lacks would change the merged tree and fail the equality — so it can never be silently
@@ -58,18 +71,151 @@ Three-dot is correct **here** — the question is "what did this branch contribu
 base's parallel work is the point. It is the wrong form for "what does the base lack"; see
 [Pick the diff FORM](#pick-the-diff-form-from-the-question-youre-asking-two-dot-vs-three-dot).
 
+### Run a trial merge without writing to the repository
+
+Reserve this recipe for inspecting a trial result tree before scratch cleanup. For a routine
+verdict on frozen commits, use the [bundled helper](#per-branch-verdict-procedure).
+
+Plain `git merge-tree --write-tree` can create trees and blobs in the live `.git/objects`,
+even when the merge conflicts. Use an empty temporary object directory for a read-only audit
+or while another writer or pack operation is active. Git writes new objects to
+`GIT_OBJECT_DIRECTORY` and reads existing objects through `GIT_ALTERNATE_OBJECT_DIRECTORIES`.
+Resolve the absolute object directory before replacing it. `--git-path objects` handles linked
+worktrees (whose objects live under the common Git directory) and existing object-store overrides.
+Disable optional locks and lazy fetching to leave the live object store and index untouched. The
+empty transport allowlist also blocks a lazy fetch on older Git versions.
+
+From the target checkout root, set `BASE_SHA` and `BRANCH_SHA` to the frozen full commit IDs
+and run in Bash. Use a `TMPDIR` outside the worktree, common Git directory, and every object
+store. Git enumerates alternates from `GIT_ALTERNATE_OBJECT_DIRECTORIES` relative to the
+checkout root and from each `info/alternates` file relative to its object directory. The
+bundled verifier also checks environment entries relative to the invocation directory when
+called from a subdirectory, and resolves relative `TMPDIR` there. The recipe rejects a
+protected scratch parent before creating it and preserves the merge status through cleanup.
+
+```bash
+(
+  canonical_dir() (
+    unset CDPATH
+    case "$1" in
+      /*) cd -P -- "$1" ;;
+      *) cd -P -- "./$1" ;;
+    esac && printf '%s/' "${PWD%/}"
+  )
+  scratch_is_within() {
+    local directory="${SCRATCH_PARENT%/}"
+    while :; do
+      [ "${directory:-/}" -ef "$1" ] && return 0
+      [ -n "$directory" ] || return 1
+      directory="${directory%/*}"
+    done
+  }
+  SCRATCH_CANDIDATE="${TMPDIR:-/tmp}"
+  unset TMPDIR
+  if ! WORKTREE_ROOT=$(git rev-parse --show-toplevel) ||
+     ! WORKTREE_ROOT=$(canonical_dir "$WORKTREE_ROOT") ||
+     ! COMMON_GIT_DIR=$(git rev-parse --git-common-dir) ||
+     ! COMMON_GIT_DIR=$(canonical_dir "$COMMON_GIT_DIR") ||
+     ! SOURCE_OBJECTS=$(git rev-parse --git-path objects) ||
+     ! SOURCE_OBJECTS=$(canonical_dir "$SOURCE_OBJECTS") ||
+     ! SCRATCH_PARENT=$(canonical_dir "$SCRATCH_CANDIDATE"); then
+    echo "ERROR: cannot resolve trial-merge source or TMPDIR." >&2
+    exit 2
+  fi
+  for PROTECTED_DIR in "$WORKTREE_ROOT" "$COMMON_GIT_DIR" "$SOURCE_OBJECTS"; do
+    if scratch_is_within "$PROTECTED_DIR"; then
+      echo "ERROR: TMPDIR must be outside the worktree, common Git directory, and object store." >&2
+      exit 2
+    fi
+  done
+  if [ -n "${GIT_ALTERNATE_OBJECT_DIRECTORIES:-}" ] || [ -r "${SOURCE_OBJECTS}info/alternates" ]; then
+    if ! inventory=$(GIT_OPTIONAL_LOCKS=0 GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL='' \
+      git count-objects -v); then
+      echo "ERROR: cannot enumerate alternate object stores for the TMPDIR check." >&2
+      exit 2
+    fi
+    printf '%s\n' "$inventory" | while IFS= read -r line; do
+      case "$line" in
+        'alternate: '*) alternate="${line#alternate: }" ;;
+        *) continue ;;
+      esac
+      if [[ "$alternate" == \"*\" ]]; then
+        alternate="${alternate:1:${#alternate}-2}"
+        # Decode Git's C quoting and preserve literal percent signs.
+        # shellcheck disable=SC2059
+        printf -v alternate "${alternate//%/%%}"
+      fi
+      if scratch_is_within "$alternate"; then
+        echo "ERROR: TMPDIR must be outside alternate object stores ('$alternate')." >&2
+        exit 2
+      fi
+    done || exit 2
+  fi
+  TMP_OBJ=$(mktemp -d "${SCRATCH_PARENT}git-trial-objects.XXXXXXXX") || exit 2
+  export TMPDIR="$SCRATCH_PARENT"
+  merge_status=0
+  trap '
+    merge_status=$?
+    rm -rf -- "$TMP_OBJ" >&2 ||
+      printf "warning: could not remove trial-merge object directory %s\n" "$TMP_OBJ" >&2 || :
+    exit "$merge_status"
+  ' EXIT
+  SOURCE_OBJECTS=${SOURCE_OBJECTS%/}
+  SOURCE_OBJECTS=${SOURCE_OBJECTS//\\/\\\\}
+  SOURCE_OBJECTS=${SOURCE_OBJECTS//\"/\\\"}
+  TRIAL_ALTERNATES="\"$SOURCE_OBJECTS\"${GIT_ALTERNATE_OBJECT_DIRECTORIES:+:$GIT_ALTERNATE_OBJECT_DIRECTORIES}"
+  trial_git() {
+    GIT_OBJECT_DIRECTORY="$TMP_OBJ" GIT_ALTERNATE_OBJECT_DIRECTORIES="$TRIAL_ALTERNATES" \
+    GIT_OPTIONAL_LOCKS=0 GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL='' \
+      git --no-optional-locks -c maintenance.auto=false "$@"
+  }
+  BASE_TREE=$(trial_git rev-parse --verify "${BASE_SHA}^{tree}") || exit 2
+  if MERGE_OUTPUT=$(trial_git merge-tree --write-tree "$BASE_SHA" "$BRANCH_SHA"); then
+    printf '%s\n' "$MERGE_OUTPUT"
+    RESULT_TREE="${MERGE_OUTPUT%%$'\n'*}"
+    if [ "$RESULT_TREE" != "$BASE_TREE" ]; then
+      CHANGED_PATHS=$(trial_git diff --no-renames --name-status "$BASE_TREE" "$RESULT_TREE" --) || exit 2
+      printf '%s\n' 'Base-to-result changed paths:'
+      printf '%s\n' "$CHANGED_PATHS"
+    fi
+  else
+    merge_status=$?
+    printf '%s\n' "$MERGE_OUTPUT"
+    exit "$merge_status"
+  fi
+)
+```
+
+Git exit `1` means a conflict. Exit codes above `1` mean a failed probe or inspection.
+For a clean changed tree, the recipe captures base-to-result paths before deleting the temporary
+objects. Add any other tree reads inside the isolated
+environment before cleanup. Use trusted repository configuration because custom merge drivers
+can have their own side effects. If objects become unavailable, recheck the snapshot before retrying.
+
 ## Per-branch verdict procedure
 
-For each branch, the script returns one of these outcomes:
+For routine comparisons of frozen commits, set `SKILL_DIR` to the loaded bundle's absolute
+path and run the helper from the target checkout. It isolates trial objects and skips the
+remote-tracking refresh:
+
+```bash
+"$SKILL_DIR"/scripts/git_verify_branch_merged.sh --no-fetch "$BRANCH_SHA" --base "$BASE_SHA"
+```
+
+Read the verdict alongside the exit code:
 
 - **MERGED (ancestor)** — in the base's history. Content containment is proven; deletion still
   requires an authorized Mode E target — authority per the authority definition in the SKILL
   Outcome contract — plus current ref equality and the preservation gate.
 - **MERGED (content contained)** — a trial merge into the base changes nothing; the "commits
   ahead" count is a squash/rebase artifact. This proves content containment, not deletion authority.
-- **UNMERGED / NEEDS REVIEW** — a trial merge *would* change the base, so the branch carries
-  content the base does not already have (a genuinely new/edited/reverted/deleted file). Review
-  the listed contribution before deleting.
+- **LANDED AT MERGE** — with `--merge-commit`, exit `0` proves containment at the historical
+  merge commit. The verdict reports the current-base shape. Follow
+  [the historical rung](#the-historical-merge-commit-rung--proving-containment-when-base-moved-past-a-landed-change)
+  to obtain the merge commit and interpret the result.
+- **UNMERGED / NEEDS REVIEW** — exit `1`. The current-base trial merge would change the base,
+  conflicted (Git exit `1`), or returned `probe-error (exit N)` (Git exit above `1`). Review the
+  listed contribution before deleting. A failed probe leaves current-base containment unknown.
 
 For a long-lived automation branch, distinguish **ref synchronization** from **content
 synchronization**. After its PR lands, the branch tip can differ from main only by the merge
@@ -157,8 +303,10 @@ whether base has it *right now*, this rung is not sufficient by itself — the c
 merge is still the authority for that question, and a NEEDS-REVIEW verdict from it, alongside a
 LANDED-AT-MERGE verdict from this rung, is not automatically a contradiction — but it is not
 automatically a loss either. Which one it is depends on the *shape* of the current-base
-NEEDS-REVIEW result: a conflict is routine (base moved the same lines forward again); a clean
-merge that would still change base is the actual fingerprint of lost content. See
+NEEDS-REVIEW result. A conflict is routine when base moved the same lines forward again. A
+clean merge that would still change base is the actual fingerprint of lost content. The single-branch
+verifier can still return `LANDED AT MERGE` with exit `0` if the historical probe proves containment
+after a current-base `probe-error (exit N)`. In that case current-base containment remains unknown. See
 "Landed, then lost" (below) for how to read that shape before concluding anything.
 
 **Where `M` comes from:** this rung never queries a hosting platform itself — both scripts stay
@@ -178,6 +326,14 @@ empty result would have been wrong. Use `gh pr view <number> --json headRefOid,s
 or the REST equivalent `gh api repos/<owner>/<repo>/pulls/<number>`, for the check. When the PR
 number itself is not yet known, REST search still beats `pr list`:
 `gh api "repos/<owner>/<repo>/pulls?state=all&head=<owner>:<branch>"`.
+
+**`--pr-map` pagination truncation in high-PR-count repos:** when building `--pr-map` with
+`gh pr list --state all --limit <N>`, any merged PR older than `<N>` drops out of the map and
+shows up as a false `NEEDS-REVIEW-CONFLICT` row in `git_classify_refs.sh`. For every ref still
+classified `NEEDS-REVIEW-CONFLICT` after a batch pass, run the targeted REST lookup above and
+`git log --oneline origin/main -- <touched-file>` — which also surfaces silently closed PRs
+whose changes landed under a newer same-title replacement PR — before treating the ref as
+unmerged.
 
 ## Landed, then lost — investigating content that provably merged but is missing from the current base
 
@@ -316,6 +472,22 @@ restoring it would be a regression, not a recovery. Judge supersession by escala
    had labeled "unfinished development — handle later" held a 1128-line renderer; the base's
    was 1151 lines — every function present *plus* a later-added `base_url` image-rendering
    parameter. The scary label was stale; the stash was an early draft of already-landed work.
+
+   **Pre-rebase local tips of merged PRs:** when a PR was rebased and pushed from another checkout
+   before merging (so `git_classify_refs.sh --pr-map` cannot match the stale local tip's
+   `headRefOid`, even though the PR is `MERGED` and upstream tracking shows `: gone`), a raw
+   `git diff <merge-commit> <local-tip>` mixes the branch's real delta with unrelated base commits
+   that landed before the rebase. Instead, extract only the lines the branch itself introduced
+   against its own fork point (`git -c core.quotePath=false diff -U0 "$(git merge-base <base> <local-tip>)" <local-tip> -- <path>`)
+   and verify every substantive added hunk is present in `<merge-commit>` (treating manifest or
+   changelog version bumps bumped during rebase separately) before retiring the stale local ref.
+
+   **Dirty linked worktrees whose uncommitted edits already landed:** when a linked worktree has
+   modified tracked files (`M`), do not stop at comparing its committed `HEAD` against `origin/main`.
+   Compare its live working tree (`git -C <worktree> diff origin/main -- <path>`) and check every
+   uncommitted added line (`git -C <worktree> diff -U0 -- <path>`) against `origin/main:<path>`.
+   Uncommitted polish copied into another checkout or PR before merging still appears dirty locally
+   even when every dirty line is already present (or superseded by newer prose) on `origin/main`.
 3. **Distinctive-marker candidate search** — grep the base for the leftover's unique additions (new
    function names, constants, error strings) only to locate candidate current code; search repo-wide,
    not just the original path. Then compare every affected hunk and behavior with the current base
@@ -413,8 +585,10 @@ Historical equality alone never proves current completeness or intent.
 
 This is manual supersession evidence, not a MERGED verdict or permission to delete. A published
 commit belonging to another ref must not be presented as this leftover's PR merge commit.
-Retirement still follows Mode E: explicit authority for the exact target, a verified narrow
-backup, current ref equality and occupancy checks, plus the worktree checks below when applicable.
+Retirement still follows Mode E: explicit authority for the exact target, the
+[Preservation before retirement](#preservation-before-retirement) decision (skipping unnecessary
+offline archive exports once content is proven delivered/superseded), current ref equality and
+occupancy checks, plus the worktree checks below when applicable.
 
 ## Converging many branches to one main through single-writer windows
 
@@ -423,7 +597,9 @@ keep every unique behavior, preserve current WIP, and leave exactly one maintain
 list is a moving snapshot while other sessions are alive, so the start-of-task audit cannot double
 as the deletion gate. Another active writer makes this sequence read-only: do not fetch, create
 objects, update refs, export bundles, push/open PRs, or delete until the repository's existing
-coordination proves quiescence and transfers exclusive writer ownership. Hold that ownership
+coordination proves quiescence and transfers exclusive writer ownership. A
+[trial merge isolated to a temporary object directory](#run-a-trial-merge-without-writing-to-the-repository)
+can still check frozen commit IDs. Hold writer ownership
 through commit and final readback. If it is lost, stop and restart from a fresh authority snapshot.
 
 The executing agent owns only the explicitly authorized slice of this sequence, not every object
@@ -469,6 +645,22 @@ Before interpreting the inventory, partition objects as follows:
 
 Generic phrases such as "take over", "continue", or "finish this" do not move an object between
 sets. The user must name the additional object or otherwise make the expansion unambiguous.
+
+For a discovery scope that includes independent task clones, run
+`DEPTH=12 <skill-dir>/scripts/git_find_all_checkouts.sh /path/to/task-root`. Depth defaults to 4
+and accepts integers from 1 to 1000. It counts the `.git` entry, so a checkout eight levels
+below the search root needs at least depth 9. For deeper layouts, choose a nearer explicit root
+or raise `DEPTH` within the supported range. State the roots and depth when reporting coverage.
+
+Use read-only status when an audit is authorized to inspect a sibling worktree that is excluded
+from retirement. Plain `git status` can refresh the index stat cache and change its mtime,
+creating a false active-writer signal.
+
+```bash
+GIT_OPTIONAL_LOCKS=0 git --no-optional-locks \
+  -c core.fsmonitor=false -c core.untrackedCache=false \
+  -C "$WORKTREE" status --porcelain=v1 --untracked-files=all --ignore-submodules=none
+```
 
 Before using an inherited restriction to withhold an otherwise authorized action, the executor
 reads its original user statement and adjacent exchange through the history owner. Bind the
@@ -577,9 +769,29 @@ content check, no `-D`, no supersession ladder — succeeds for every one of the
 ancestry. The squash-vs-merge choice for the convergence PR's own content is unaffected; this is
 specifically about *how the absorption itself lands*.
 
+**Plumbing batch merge when the primary checkout has unrelated live dirty paths:** when merging a
+batch of purely additive, conflict-free archive/review branches onto `main` while the primary
+checkout holds unrelated dirty data files or cold-storage symlinks that must not be disturbed,
+chain `git merge-tree --write-tree --merge-base` in the object store and construct one multi-parent
+`git commit-tree` with `origin/main` plus each branch tip as parents. Before pushing, assert that
+(a) `git -c core.quotePath=false diff --name-status origin/main "$MERGE_SHA"` contains only the
+expected additive paths inside the disjoint target subtree, and (b) every absorbed branch tip
+satisfies `git merge-base --is-ancestor <tip> "$MERGE_SHA"`. Push directly via
+`git push origin "${MERGE_SHA}:refs/heads/main"` (letting pre-push hooks run), then update the
+primary checkout with `git fetch origin main && git merge --ff-only origin/main`. If `--ff-only`
+exits nonzero because a concurrent session committed on local `main` in the meantime, stop and
+inspect `git log --oneline --left-right HEAD...origin/main` instead of resetting or rebasing out
+from under that active writer.
+
 ### 3. Preserve refs and dirty WIP through different channels
 
-This section creates refs, objects, external backups, or hosted state. Run it only while the
+This section creates refs, objects, external backups, or hosted state **only as a short-lived
+rollback guard around an active convergence/rewrite step** (for example, saving a colliding
+untracked file across a fast-forward and restoring it immediately after, or exporting a specific
+ref whose exact pre-squash commit identity the user asked to keep). **Never use this section to
+bundle multiple unreviewed branches or dirty worktrees into a single catch-all offline archive so
+you can delete the live Git objects** — complete per-item content disposition (`LAND` /
+`SUPERSEDED` / `DISCARD` / `KEEP`) first. Run it only while the
 exclusive writer window from Step 1 remains valid. If another writer resumes, stop before the next
 mutation; the frozen evidence remains useful, but it does not authorize continuing.
 
@@ -636,7 +848,10 @@ restore the complete verified WIP set after materializing the new base.
 
 While retaining exclusive writer ownership, fetch again, re-query hosting branches/PRs, and
 re-enumerate local refs. Compare each tip with the frozen ref manifest and, when present, the verified
-bundle heads. Recheck that the retained remote carrier still contains each exempted exact commit.
+bundle heads. Recheck each exemption according to its class: the retained remote carrier still
+contains each exact-object exempted commit, the verified `origin/main` base is at or ahead of the
+audited SHA for each content-contained / hunk-verified `SUPERSEDED` item (no bundle created), and
+explicit permanent-discard approval is on record for each audited `DISCARD` item.
 A new branch, changed tip, lost carrier, or late PR inside the change-authorized set is new evidence:
 stop and reclassify; rebuild a recovery export only when the new threatened state needs one. A newly discovered collaborator object
 does not silently join that set; record it as inspect-only or excluded and rebuild only if the next
@@ -647,25 +862,35 @@ Delete only refs whose current SHA still equals the verified snapshot. For remot
 query the exact hosted ref one last time; then delete it through the normal push/API route and prune
 stale local remote-tracking refs.
 
+Before pruning, compare the authorized local tracking refs with a fresh hosted
+branch list. For each ref whose hosted branch is absent, check whether its tip
+or reflog reaches commits that the surviving refs will no longer reach. Pin
+those commits under recovery refs before pruning. Recheck the hosted absence
+and frozen local ref/OID pairs immediately before removal. Reclassify a
+reappeared branch or changed tip, then verify that the pruned refs are gone and
+the preserved commits are still reachable.
+
 ### 5. Prove the user-visible terminal state
 
 If every local/hosted branch, associated PR head, and linked worktree path in the convergence set is
 explicitly change-authorized, the task is complete only when all are independently true. Before any
 terminal claim, reconcile every original inventory row and frozen path to an explicit outcome:
 content delivered and current-consumer behavior verified, intentionally superseded through the
-ladder, intentionally caller-retained, inspect-only/excluded and untouched, or unresolved. A
+ladder, explicitly user-approved permanent discard after per-item content audit, intentionally
+caller-retained, inspect-only/excluded and untouched, or unresolved. A
 preserved export is recovery evidence, not delivery; every unresolved item remains unfinished.
 
-- the hosting service lists only the intended maintained branch;
-- local `refs/heads/` contains only `main`, and `HEAD`, local `main`, and the refreshed
-  `origin/main` resolve to the intended commit;
-- `git worktree list --porcelain` registers only the primary worktree, and every authorized linked
-  worktree path is absent;
+- for local one-main, the primary checkout is attached to `main` and the entire current
+  `refs/heads/` set contains only `main` at the intended commit;
+- when hosted one-main is also in scope, the configured remote advertises only
+  `refs/heads/main` at that same commit;
+- every worktree designated for retirement is absent from both registration and disk. For a
+  worktree designated for retention, verify its agreed path, HEAD and preserved content;
 - the index has no staged residue from the convergence;
 - every pre-existing WIP path still byte-matches its frozen source/backup, even if Git now reports
   a different tracked/untracked classification;
-- until separately authorized artifact retirement completes, the recovery bundle still verifies
-  and lists the retired exact tips.
+- when a recovery bundle or artifact was created, it still verifies and lists the retired exact tips
+  until separately authorized artifact retirement completes.
 
 After establishing the semantic and publication evidence above, bind the requested resource readback
 to the first frozen manifest and its preparation-time hash:
@@ -690,13 +915,21 @@ the caller owns whole-primary closeout, `--expected-main <full-sha>` checks the 
 `HEAD` and `refs/heads/main`, not floating `origin/main`; add `--require-clean` only when a clean
 primary, including untracked files, is part of that authorized outcome.
 
+For a local one-main outcome add `--only-main --expected-main <full-sha>` to the manifest
+invocation. It also detects a branch another writer added after the inventory was frozen.
+If the user included hosted branches, add `--hosted-remote <configured-name>` to the same
+invocation. This queries the remote's advertised heads at closeout time. If a new branch
+appears, resolve its ownership and content under the original authorization, then read back
+the final state.
+
 Exit 0 means every requested resource postcondition holds, exit 1 reports observed unresolved,
 drift, presence, dirtiness, or mismatch, and exit 2 reports invalid input, Git failure, or unknown
 state. Treat Git diagnostics as unknown even when Git exits 0. Rely on the helper's per-command
 filesystem-monitor override to avoid invoking repository callbacks. Every JSON result retains
 `resource_postconditions_only=true` and
 `business_content_delivery=not_assessed`. The helper does not prove that the initial inventory was
-complete, semantic/business delivery, remote publication, or deletion authority. It rejects a
+complete, semantic/business delivery, or deletion authority. Hosted verification covers the
+advertised branches of the named remote at the time of the query. The helper rejects a
 manifest whose bytes differ from the first recorded hash; never supply a new hash for a reduced
 final subset and call that subset the original.
 
@@ -722,8 +955,16 @@ Classify every exact artifact path recorded by this task before proposing cleanu
 | Payload status | Terminal action |
 |---|---|
 | Every ref, diff, copied byte, and metadata item is on the maintained survivor or proven intentionally superseded | Eligible for separately authorized retirement after stating that deletion removes this recovery route |
-| Any content exists only in the backup | Keep it; the artifact is still the delivery copy, not temporary residue |
+| Any content exists only in the backup | Keep its only recovery copy. Check separately whether the user requested delivery and where they can use the content. |
 | Any content is unresolved, or one artifact mixes cleared and unresolved payloads | Keep the whole artifact; do not let the cleared entries authorize deletion of the unresolved ones |
+
+For example, a retired branch may contain a useful study, an obsolete roadmap and a prototype.
+When the user asked to deliver valuable work on `main`, compare each item with the current project.
+Publish the missing study and its supporting evidence through the project's research index. Follow
+the link on the published `main` and open the report. Keep today's roadmap in force. If the product
+already supports the prototype's workflow, identify the live entry and the check that demonstrates
+it before marking the prototype superseded. An inventory-only request ends with those findings
+and the recovery location.
 
 Use the same evidence that cleared the source: trial-merge or the supersession ladder for refs;
 blob/path comparison for committed content; byte hashes or symlink targets for copied dirty and
@@ -754,15 +995,91 @@ printf 'ABSENT %s\n' "$ARTIFACT_PATH"
 ```
 
 Choose the terminal claim from the user's current authorized outcome rather than treating these as
-interchangeable states. **Retain recovery:** a verified recovery set may remain by design once every
-original item has an explicit delivery, supersession, or retention outcome and the retained paths
-are named. **No leftovers in the authorized set:** that recovery set's continued presence is not a
-lawful terminal state. Every original retirement target must be delivered or proven intentionally
-superseded, no unresolved or backup-only payload may remain, and every separately authorized
+interchangeable states. **Retain recovery:** applies only to a pre-existing or explicitly
+user-requested recovery artifact once every original item already has an explicit delivery,
+supersession, discard, or live-retention outcome and the retained paths are named — never create a
+single catch-all offline backup of unreviewed branches or dirty worktrees and claim "Retain
+recovery" as closeout. **No leftovers in the authorized set:** that recovery set's continued presence is not a
+lawful terminal state. Every original retirement target must be delivered, proven intentionally
+superseded, or explicitly user-approved as permanent `DISCARD` after per-item content audit; no unresolved or backup-only payload may remain, and every separately authorized
 temporary artifact must be retired and independently proven absent. Name maintained or
 caller-retained refs explicitly instead of counting them as delivered. Inspect-only or excluded
 active collaborator WIP stays untouched and separately reported; neither outcome expands authority
 over it.
+
+### Worked example — prove preservation after closing a batch of PRs
+
+When asked whether a reconciliation lost work, start with the PR heads recorded
+before the operation and the current maintained branch from the remote. Read the
+original remote refs again and prove the reconciliation commits are ancestors of
+the current main. Use the original head and its frozen merge base to derive each
+PR's added paths. Check that union on main, including mode and blob IDs.
+
+In an archive reconciliation, two image paths may intentionally keep newer
+versions. Record those differences by path, resolve the old variants from the
+original refs, and verify both sets of LFS payloads against their SHA-256 and
+size. For links or historical filenames that must continue to work, check the
+exact referenced paths. Follow the same owned-path, trial-merge, or supersession
+checks above for modified or removed content.
+
+Report source reachability and delivery on main as separate observations. A Git
+blob match for an LFS pointer establishes the recorded object identity. An
+actual byte check establishes whether the object is available and intact.
+Document which payloads were checked. Investigate unexplained differences
+before retiring a recovery ref.
+
+## Production runtime WIP — land in batches before touching the runtime original
+
+Use this sequence when a live service or scheduled job's checkout contains WIP and the authorized
+outcome requires its unique content on `origin/main` before runtime cleanup. A runtime path is a
+writer even when no process holds a file between runs. Reuse the project's existing coordination to
+quiesce it and transfer exclusive ownership before any shared-checkout mutation. Without that
+ownership, continue read-only classification and work in an independent tree; leave the runtime
+original untouched.
+
+1. **Classify against `origin/main`.** Freeze the runtime path, branch, full `HEAD`, tracked,
+   untracked and ignored inventories, scheduler identity, and an exact path/type/hash manifest.
+   Refresh the base only inside the authorized writer window; an offline cached base must be labeled
+   provisional. Classify each path as an already-landed projection, unique WIP, stale older copy,
+   or unresolved. Use current-base content and the supersession ladder, not filenames, age, or a
+   dirty-status label. Ignored runtime output is not disposable merely because Git omits it.
+2. **Copy into an independent task tree; do not move the runtime original.** Create the task tree
+   from the frozen base and copy only the authorized unique payload, preserving relative paths,
+   regular-file modes, symlink targets and other supported entry types. Verify source and copy
+   against the manifest. Keep the runtime service and its files in place. Do not use stash,
+   checkout, reset, clean, or a shared-index commit as transport.
+3. **Review and merge the smallest complete behavior.** In the task tree, inspect the exact diff,
+   run the affected tests and normal hooks, stage only the owned paths, and publish through the
+   repository's normal review flow. Merge the exact reviewed SHA. Verify the fresh `origin/main`
+   and current consumer contain every payload; a merged PR or preserved patch alone is not landing
+   evidence.
+4. **Only after landing, verify writer quiescence and the owning guarded synchronizer before touching runtime originals.**
+   Recheck writer quiescence and file hashes against the Step 1 manifest, and confirm the owning
+   guarded synchronizer is present and supports the target transition before mutating the runtime
+   checkout (if unavailable, stop with runtime files untouched and report the gap). When cleanup is
+   separately authorized, preserve the landed runtime payloads in a non-overwriting external hold
+   (preserving structure and metadata) and verify hold hashes against Step 1's manifest: move
+   colliding untracked files to hold and prove old-path absence, while handling tracked modified
+   files according to the guarded synchronizer's contract (copying to hold rather than leaving
+   unmanaged unstaged deletions if the synchronizer rejects missing tracked paths). If any payload
+   is unresolved, leave it in the runtime tree and continue only independent authorized batches.
+   Moving or copying to hold is retention, not deletion.
+5. **Reconcile tracked runtime files to the verified target commit through the owning guarded synchronizer.**
+   State the exact target commit up front: advance branch/`HEAD` to freshly verified `origin/main`
+   when the runtime should move onto the landed commit, or reconcile to the frozen pre-existing
+   `HEAD` only when the checkout is intentionally pinned. The project's synchronizer must reconcile
+   branch/`HEAD`, real index, and working tree as one transaction. `git_align_checkout.sh` can
+   materialize only working-tree files already proven reproducible; it does not advance `HEAD`,
+   repair the real index, or authorize cleanup. Never substitute `git reset --hard`, `git clean`,
+   or a broad restore. Independently read back `HEAD`, affected index entries, and disk bytes, and
+   prove unrelated WIP and the hold survived.
+
+Completion requires every original runtime path to be landed, intentionally superseded, or
+explicitly retained; the runtime original must remain unchanged through the review-and-merge step;
+hold copies and surviving unrelated WIP must match Step 1's frozen WIP manifest; and the resulting
+`HEAD`, affected index entries, and reconciled tracked files must match the verified target commit.
+Retain the hold until its separate retirement authority and content-level postconditions are
+satisfied.
 
 ## Independent clone retirement — preserve refs, metadata, and borrowed objects
 
@@ -779,7 +1096,8 @@ the clone; `git repack -a` is the documented way to break that dependency when t
 kept. For retirement, an empty local object directory is therefore **not** evidence that the clone
 contains nothing — its refs remain unique state even while their objects live elsewhere.
 
-Use this READ-DO sequence for one explicitly authorized clone:
+Apply the [checkout retirement hazard checks](#checkout-retirement-hazards), then use this
+READ-DO sequence for one explicitly authorized clone:
 
 1. **Name the survivor, clone, and external evidence directory.** The directory must be a fresh absolute
    path outside both repositories; reusing an existing directory can mix two audits while looking
@@ -900,7 +1218,11 @@ that is a different outcome from clone retirement and should not be smuggled int
 ## Preservation before retirement
 
 Use this decision for named branch/worktree retirement, including the convergence procedure above.
-Apply the preceding clone procedure's complete survivor proof to independent clones; branch-tip
+**Never create a single/blanket offline backup archive (`git bundle` + diff + untracked dump) to
+retire unreviewed branches or dirty worktrees without per-item disposition.** First audit every
+unresolved branch and dirty worktree against fresh `origin/main` into `LAND`, `SUPERSEDED`,
+`DISCARD`, or `KEEP` (leave unresolved/active items in place as real Git objects rather than
+parking them in an offline graveyard). Apply the preceding clone procedure's complete survivor proof to independent clones; branch-tip
 ancestry alone cannot exempt their metadata, reflogs or unreachable objects. Submodule repositories,
 stashes and unique uncommitted bytes retain their own preservation procedures.
 
@@ -909,15 +1231,22 @@ stashes and unique uncommitted bytes retain their own preservation procedures.
    retained carrier. To use remote main as the exact-object carrier, require
    `git merge-base --is-ancestor <tip> <verified-main-sha>` to exit 0.
    Check command errors separately from a genuine non-ancestor result.
-2. When that exact commit remains reachable through the retained remote main, and the checkout's
+2. When that exact commit remains reachable through the retained remote main, or every change has
+   already been proven content-contained / hunk-verified superseded on `origin/main` (and the user
+   does not specifically require retaining pre-squash commit OIDs), and the checkout's
    tracked, untracked and ignored inventories contain no unique bytes threatened by removal, skip
-   the redundant history bundle. Record the refs and SHAs in the existing task manifest instead.
-   This is exact-object preservation: squash/content-only containment does not establish it.
-3. Otherwise preserve the unique state through its existing recovery procedure. Prefer an existing
+   any offline history bundle. Record the refs, SHAs, and per-item content verdicts in the task
+   manifest instead. Keep exact-object vs. content-only containment distinct: squash/content-only
+   containment does not preserve the pre-squash commit SHA, so create a targeted export only if the
+   user explicitly needs that historical SHA preserved.
+3. Otherwise — only for a genuinely threatened single-target rollback guard around an active
+   destructive step, or an explicit user-requested export of a named item — preserve the unique
+   state through its existing recovery procedure. Prefer an existing
    durable carrier before choosing a history export. A content-contained squash tip whose exact
-   identity is still required needs a durable ref or verified export; do not
-   infer that the replacement commit preserves every original object. Preserve dirty/ignored bytes
-   separately because a Git bundle cannot capture them.
+   identity is explicitly required needs a durable ref or verified export; do not
+   infer that the replacement commit preserves every original object. Preserve unique ignored/dirty
+   bytes separately only when needed for an authorized single-target step, never to sweep-delete
+   unreviewed dirty worktrees into an offline graveyard.
 4. `git_export_before_drop.sh --branch <ref>` includes all reachable ancestors, even for a tiny
    branch diff. Before a required export, inspect the selected revision/object set and its size
    (for example `git rev-list --disk-usage --objects <full-ref>`; this is an estimate of selected
@@ -926,9 +1255,16 @@ stashes and unique uncommitted bytes retain their own preservation procedures.
    objects at restore time; verify that recovery before relying on it. Do not silently change the
    existing helper's self-contained export contract.
 5. Immediately before deletion, require the current authorized tip to equal the frozen SHA and
-   independently recheck the retained carrier. A moved ref or lost carrier reopens classification;
-   the absence of a bundle does not remove this final gate. After removal, verify the commit still
-   resolves through its retained carrier or required recovery artifact.
+   independently recheck its pre-removal precondition by disposition class: (a) for an exact-object
+   carrier exemption, recheck the retained remote carrier still contains `<tip>`; (b) for a
+   content-contained / hunk-verified `SUPERSEDED` item with no bundle, recheck `origin/main` still
+   resolves at or ahead of the audited SHA without regression; (c) for an audited `DISCARD` item,
+   confirm the per-item content summary and explicit user permanent-discard approval are recorded.
+   A moved ref, lost carrier, or reverted base reopens classification; the absence of a bundle does
+   not remove this final gate. After removal, verify the matching postcondition: the commit still
+   resolves through its retained carrier or required recovery artifact for (a), the audited
+   `origin/main` base still resolves at or ahead of the audited SHA (pre-squash OID intentionally
+   waived) for (b), or the retired ref is absent for (c).
 6. When the retained carrier is an annotated archive tag, independently read back both remote
    identities before deleting the branch: `refs/tags/<tag>` must equal the local annotated tag
    object, and `refs/tags/<tag>^{}` must equal the frozen branch tip. A read with both exact patterns,
@@ -938,11 +1274,33 @@ stashes and unique uncommitted bytes retain their own preservation procedures.
    archive object was retained. After branch deletion, verify that the branch is absent and both
    tag identities still resolve.
 
+### Checkout retirement hazards
+
+- **Shared worktree admin directory.** Read the candidate checkout's `.git` file and resolve its
+  `gitdir:` target. Read `<admin>/gitdir` and resolve its back-pointer to the registered checkout's
+  `.git` file. Resolve relative paths against the directory containing each pointer. If a copied
+  or orphaned checkout points to the same `.git/worktrees/<name>` as an active linked worktree,
+  never run `git worktree remove` on the orphan. That would remove the active worktree's admin
+  metadata. Leave the shared admin directory intact and resolve ownership before touching either path.
+- **Child worktrees and external symlinks.** Run `git worktree list --porcelain` on an independent
+  clone before retiring it. Retire authorized child worktrees before the parent clone and check
+  dependent `gitdir` and `objects/info/alternates` paths. Keep the parent while a retained checkout
+  still depends on it. Enumerate symlinks without following them,
+  starting with `find "$TARGET" -maxdepth 3 -type l` and extending the scan if cleanup reaches
+  deeper. Resolve links such as `node_modules` or build directories. After preservation, unlink
+  authorized external links by their link paths before recursive cleanup, leaving their targets intact.
+- **Temporary path drift.** OS temp cleaners can remove or partially empty a checkout under `/tmp`
+  or `/private/tmp` between audit and retirement. Immediately before retirement, recheck existence,
+  the resolved Git directory, HEAD and [read-only status](#1-freeze-the-outcome-and-the-first-ref-snapshot)
+  as part of the final verification. If a path vanished or changed, refresh the evidence before
+  acting. Keep long-lived working copies and isolation worktrees in persistent directories.
+
 ## Worktree retirement — prove the checkout is disposable before removal
 
 A linked worktree is both a checkout and a ref boundary. A clean branch elsewhere does not prove
 the worktree itself has no uncommitted files, and a detached worktree HEAD is absent from ordinary
-`--branches` checks. Retire one only after this sequence:
+`--branches` checks. Apply the [checkout retirement hazard checks](#checkout-retirement-hazards)
+before this sequence:
 
 1. **Inventory and identify the primary checkout:** run `git worktree list --porcelain`. Keep the
    first/primary checkout; select only the exact linked path the user intends to retire. Record
@@ -958,6 +1316,14 @@ the worktree itself has no uncommitted files, and a detached worktree HEAD is ab
    equality: a plist often pins a parent task root (such as `~/.local/share/<task-dir>/`) while linked
    worktrees live two or three directories deeper (for example `.../<subtask>/artifacts/source`), so
    a match holds whenever a scheduled path is an ancestor prefix of the worktree path or vice versa.
+   Exclude generic container roots (`$HOME`, `~/.local`, `~/.local/share`, `~/.local/state`,
+   `~/workspace`, `/tmp`, `/Volumes`) from matching as scheduler ancestor prefixes so a job pointing
+   under a shared parent directory does not falsely lock unrelated worktrees.
+   Also trace one hop through wrapper scripts: a launchd plist or cron entry often runs a driver
+   script whose body — not the plist itself — pins the linked worktree path (for example
+   `MIRROR_REPO="$HOME/workspace/.../<worktree>"`). Search the scripts referenced in scheduler
+   `ProgramArguments`/cron commands (and the user's automation script directory) for the worktree
+   basename and branch name before concluding an idle worktree is unreferenced.
    Real case: a detached "deploy" worktree with no open handles and no file change in ten days was
    the working copy of a LaunchAgent that ran every 30 minutes.
    When batch-retiring a large set of verified-landed local branches (`ANCESTOR` / `LANDED-AT-MERGE`
@@ -1001,7 +1367,14 @@ the worktree itself has no uncommitted files, and a detached worktree HEAD is ab
      `HEAD` or touching the working tree.
 2. **Inspect tracked and untracked state in the linked checkout itself:** run
    `git -C <worktree-path> status --porcelain=v1 --untracked-files=all --ignore-submodules=none`.
-   The output must be empty. Do not substitute the primary checkout's status. Enumerate the
+   The output must be empty. Do not substitute the primary checkout's status. Before declaring a
+   non-empty status genuinely dirty or reaching for `--force`, classify verified false-dirty
+   patterns separately from real WIP: (a) pure ` D`/`D ` deletions in an authorized sparse checkout
+   where zero modified, untracked, or non-disposable ignored entries exist, and (b) transient SQLite
+   `-shm`/`-wal` sidecar files adjacent to a tracked test fixture database when `lsof` reports no
+   open handles and no other dirty paths exist. Only after proving every non-clean line falls
+   strictly into these verified classes — and completing Step 3's ignored-file inventory — is a
+   targeted `git worktree remove --force` appropriate. Enumerate the
    gitlinks and `git submodule status --recursive`; inspect each initialized nested checkout with
    the same status command. Record each module's HEAD, gitlink SHA, resolved Git/common directory,
    local refs, symbolic refs, reflogs, and local object inventory. An uninitialized gitlink is not
@@ -1032,9 +1405,12 @@ the worktree itself has no uncommitted files, and a detached worktree HEAD is ab
    `git -C <worktree-path> branch --show-current`. An empty branch means detached HEAD, not "no
    work". Confirm the recorded HEAD resolves as a commit; when a branch is present, require that
    branch to resolve to the same SHA. Step 6 selects the carrier for this exact identity.
-5. **Prove containment against a fresh base:** fetch the maintained repository, then run
-   `scripts/git_verify_branch_merged.sh <recorded-head> <base>`. An
-   ancestor/content-contained verdict proves the committed state is on the base; NEEDS REVIEW
+5. **Prove containment against a fresh base:** after the authorized fetch in the maintained
+   repository, pin the fetched base as a full commit ID in `BASE_SHA` and use the full commit
+   ID from step 4 as `RECORDED_HEAD`. Run
+   `"$SKILL_DIR"/scripts/git_verify_branch_merged.sh --no-fetch "$RECORDED_HEAD" --base "$BASE_SHA"`
+   from the maintained checkout. An ancestor/content-contained verdict proves the committed
+   state is on the base. NEEDS REVIEW
    requires manual supersession triage or preserving the commit under a branch/ref.
    Finish preliminary ownership, scheduler and occupancy checks and any metadata-changing
    preparation before step 6 freezes its checkpoint. Do not fetch,
@@ -1118,12 +1494,94 @@ the worktree itself has no uncommitted files, and a detached worktree HEAD is ab
    When preparation used the helper, run `verify-recovery --out <evidence-directory>` as well.
    Separately prove the kept checkout's recorded HEAD and index/worktree state are unchanged.
 9. **Retire its branch separately:** prefer `git branch -d <branch>`. Worktree-removal authority
-   does not authorize branch deletion. If Git refuses after a
-   proven squash/supersession case, require the verified backup and explicit deletion authority
+   does not authorize branch deletion. `git branch -d` judges containment against the branch's
+   configured upstream, or the current `HEAD` when no upstream is configured; it does not
+   necessarily test the freshly fetched maintained base. A shared checkout left on another branch
+   can therefore refuse a branch whose content is already on `origin/main`. Do not answer that
+   refusal with `-D`. Instead, after obtaining branch-deletion authority, fetch and resolve the
+   maintained base to a full SHA, prove containment against that exact base (an ancestor check is
+   sufficient; otherwise use the existing content-level trial merge and require that merging the
+   branch adds no tree delta to the base), and immediately re-read the target branch. If it still
+   equals the frozen full SHA and no worktree holds it, delete with compare-and-delete:
+   `git update-ref -d refs/heads/<branch> <full-sha>`. A moved ref, failed proof or missing deletion
+   authority stops the operation. This is a baseline-corrected alternative to the refusal, not a
+   force-delete shortcut. If Git refuses after a
+   proven squash/supersession case, require the [Supersession triage](#supersession-triage--is-this-leftover-a-live-wip-or-a-superseded-draft-mode-es-method) content proof, the
+   [Preservation before retirement](#preservation-before-retirement) decision (creating a targeted
+   export only when exact pre-squash identity is explicitly needed), and explicit deletion authority
    before `-D`. A worktree removal does not itself prove a remote branch may be deleted.
 
 The recovery artifacts created in step 6 may later follow § Retire task-owned temporary recovery
 artifacts. A copied ignored path that exists only in that backup keeps the artifact ineligible.
+
+### Release a non-main branch while keeping its worktree at the same path
+
+Use this when the owner explicitly wants to keep a particular linked worktree, including
+its evidence or unfinished edits, at its original path and permits detaching its non-main
+branch. Record the path, reason for retention, owner and what depends on the directory.
+The procedure ends with a registered worktree at the same commit. Retiring its former branch
+requires the separate branch disposition and recovery checks.
+
+1. Match the canonical absolute path to its record in `git worktree list --porcelain -z`.
+   From that path, resolve `--show-toplevel`, `--absolute-git-dir` and
+   `--path-format=absolute --git-common-dir` with `git rev-parse`. Match the linked
+   administrative directory and its `gitdir` backlink to the target, and the common directory
+   to the kept checkout. Freeze the full symbolic `HEAD` (`refs/heads/…`) and commit OID.
+   Verify the branch resolves to that OID and a durable recovery ref resolves to the same
+   commit, or restore and resolve it in an independent repository from the retained bundle.
+   Preserve unique working and staged bytes separately wherever recovery must cover them.
+2. Obtain an exclusive window for the target worktree, its branch and recovery carrier through
+   the final readback. Apply retirement steps 1, 2 and 7 to ownership, scheduler definitions,
+   processes and locks. Stop if a live consumer needs the branch binding, a writer can resume,
+   the worktree or index is locked, or Git shows a pending merge, rebase, cherry-pick, revert,
+   bisect or sequencer operation. A momentary empty process list cannot ensure exclusivity.
+3. Outside the checkout, save the following independent byte snapshots before and after the
+   change. Run read probes with `git -C "$wt" --no-optional-locks -c core.fsmonitor=false`.
+   Abort on any command error, even when its output file exists.
+
+   | Snapshot | Source |
+   |---|---|
+   | Raw index | Copy the file resolved by `rev-parse --path-format=absolute --git-path index`. Record presence, path and bytes of any shared index from `rev-parse --path-format=absolute --shared-index-path`. |
+   | Staged patch | `diff --cached --binary --no-ext-diff --no-textconv --ignore-submodules=none "$oid" --` |
+   | Unstaged patch | `diff --binary --no-ext-diff --no-textconv --ignore-submodules=none --` |
+   | Plain status | `status --porcelain=v1 -z --untracked-files=all --ignore-submodules=none` |
+   | Untracked and ignored names, separately | `ls-files --others --exclude-standard -z` and `ls-files --others --ignored --exclude-standard -z` |
+
+   NUL-delimited lists establish which names were present. For a content-preservation claim,
+   also compare the retained files' byte hashes, modes and symlink targets, including any
+   nested repository state needed for replay. Record the primary checkout's branch, OID and
+   independent snapshots so changes there remain visible.
+4. Use the frozen `wt`, `ref` and `oid` below. Inside the exclusive window recheck the
+   registered identity, branch, OID and recovery carrier. The first command verifies the
+   symbolic target and requires Git support for `symref-verify`. The second replaces only
+   this worktree's `HEAD` and compares its old OID. Another branch can name the same OID,
+   which is why the exclusive window must cover both calls.
+
+   ```bash
+   printf 'symref-verify HEAD %s\n' "$ref" | git -C "$wt" update-ref --no-deref --stdin &&
+     git -C "$wt" update-ref --no-deref -m 'retain checkout at recorded commit' HEAD "$oid" "$oid"
+   ```
+
+5. Independently verify that `git -C "$wt" symbolic-ref --quiet HEAD` exits **1**, that
+   the target's `HEAD`, its former branch and the recovery carrier still identify the frozen
+   commit, and that its original registered path now shows `detached`. Compare every snapshot
+   byte-for-byte, along with the primary checkout's original identity and state. Report the
+   retained path, detached OID and separate disposition of its former branch. A resumed editor
+   needs to establish a branch before continuing branch-based work.
+6. If a postcheck fails, stop branch retirement, keep both sets of snapshots and keep the
+   original branch, carrier and files. If identity and exclusivity still hold, the target
+   still has a detached `HEAD` at the exact OID, and the branch remains at that OID, restore
+   the original binding in one guarded transaction.
+
+   ```bash
+   printf 'verify %s %s\nsymref-update HEAD %s oid %s\n' "$ref" "$oid" "$ref" "$oid" |
+     git -C "$wt" update-ref --no-deref --stdin
+   ```
+
+   Recheck the symbolic target, OID and all snapshots after restoring the binding. Preserve
+   and report any remaining file or index differences for the owner. If a writer appeared or
+   the guarded transaction refused, retain the observed state for recovery. A reset or checkout
+   could overwrite the original working or staged bytes.
 
 ### Archive a retained worktree without deleting it
 
@@ -1250,49 +1708,42 @@ existing explicit-path workflow and re-establish empty status before returning h
 
 ## Adversarial multi-agent verification (for a whole repo of branches)
 
-A single reviewer scanning a dozen branches reliably misses one real gap (it happened in the
-session this skill was distilled from: a solo pass mis-judged a genuine 2-line fix as "already
-merged" by matching the wrong call site; a fan-out of independent agents caught it). For a
-high-stakes "is *everything* merged?" verdict, fan out:
-
-Before fan-out, the coordinated sole writer produces trial-merge classifications against the
-frozen snapshot. Supply that report and its exact input OIDs to the read-only reviewers;
-`merge-tree --write-tree` is not a read-only reviewer command. Missing trial-merge evidence
-leaves containment unverified until the sole writer supplies it.
+Use this procedure for a high-stakes repository-wide containment verdict when delegation is
+authorized. Apply the [reviewer preflight](#rules-for-the-verification-agents) before dispatch.
 
 1. **Partition** the branches across N agents (e.g. large feature-adding branches, small fix
    branches, local-only-history branches, plus one agent that independently reviews the supplied
    scoped loss inventory and re-derives the "should this old branch be merged?" verdict from content).
-2. **Frame each agent adversarially**: "Default to the assumption that these branches still have
-   unmerged unique content, and try to *prove* it. Judge by content using the supplied trial-merge
-   report and immutable objects,
-   never by commit count. Report per branch: MERGED / **UNMERGED / NEEDS REVIEW (with the file(s)
-   the trial merge would change)**."
-3. **Lock them read-only** (see rules below) so concurrent agents don't corrupt each other's tree.
-   The sole writer refreshes authority first and hands them frozen SHAs and trial-merge evidence;
-   reviewers never fetch or run trial merges in that shared repository.
-4. **Counter-review every finding yourself.** An agent's "UNMERGED" is a *hypothesis*: re-run the
+2. **Frame each agent adversarially.** Ask reviewers to look for unique content using the supplied
+   trial-merge report and immutable objects. Include the structured verdict requirements below.
+3. **Counter-review every finding yourself.** An agent's "UNMERGED" is a *hypothesis*: re-run the
    trial merge as the sole writer, or inspect the specific immutable files before believing it
    (agents produce false positives too). An agent's "all merged" is only as good as its method — spot-check that it judged by
    content, not counts.
-5. **Converge**: everything merged across all agents = strong confirmation; any single
-   content-backed UNMERGED finding = a real gap to land.
+4. **Converge.** Land confirmed missing work and resolve open findings before declaring full
+   containment.
 
 This is inline orchestration (the skill spawns the agents), so `git-safety-net` must run inline —
 a subagent cannot spawn subagents.
 
 ## Rules for the verification agents
 
-Put these in every agent's prompt — they are what make parallel verification safe and correct:
+**Preflight:** Have the coordinated sole writer refresh authority once, freeze the exact input
+OIDs, and run the batch classifier, which writes to the shared object store. Give every read-only
+reviewer those immutable OIDs, the classification report, and the following rules:
 
-- **Read-only, always.** Only `merge-base`, `diff`, `log`, `show`, `cat-file`,
-  `rev-list`, `rev-parse`, `ls-tree`, `for-each-ref`, `branch -r --contains`. **Never** `fetch`,
-  `checkout`, `switch`, `reset`, `rebase`, `commit`, `push`, `update-ref`, or `gc`. The sole writer
-  refreshes once before fan-out and supplies immutable SHAs; a reviewer does not move even a
-  remote-tracking ref or create trial-merge objects. Trial merges belong to the sole writer.
+- **Read-only, always.** Use only `merge-base`, `diff`, `log`, `show`, `cat-file`, `rev-list`,
+  `rev-parse`, `ls-tree`, `for-each-ref`, `branch -r --contains`,
+  `git count-objects -v` for the isolated trial-merge recipe's alternate-store inventory, and
+  [`merge-tree --write-tree` with isolated objects and no fetch](#run-a-trial-merge-without-writing-to-the-repository).
+  **Never** `fetch`, `checkout`, `switch`, `reset`, `rebase`, `commit`, `push`, `update-ref`, or `gc`.
 - **Explicit frozen SHAs first.** Use the supplied immutable object IDs for conclusions. Named refs
   (`origin/main`, `origin/<branch>`) may be displayed for attribution but are not merge authority.
 - **Judge by content via the supplied trial-merge evidence, not by counts** — restate the
   check and its evidence source in the prompt.
-- **Return structured per-branch verdicts with the file(s) the trial merge would change for any
-  UNMERGED**, not prose.
+- **Return a structured verdict per branch.** Record the current-base result and any historical
+  verdict. For a clean changed tree, include actual base-to-result changed paths from the isolated
+  store before scratch cleanup. For a conflict or `probe-error`, report that shape (and the exit
+  code for a probe error) and include the three-dot branch contribution (`git diff --no-renames
+  --name-status <base>...<branch> --`), labeled as branch contribution rather than base-to-result
+  paths; if the three-dot diff fails, report it explicitly as unavailable.

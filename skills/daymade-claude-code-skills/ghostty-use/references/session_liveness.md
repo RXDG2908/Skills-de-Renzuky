@@ -24,6 +24,13 @@ A parent selector is not proof of the child's identity; use the
 resolver's verified assignment. Preserve unresolved rows when no unique identity
 can be established, and do not treat them as replayable commands.
 
+A recovery manifest records each conversation ID once. When triaging live tabs,
+use `list_sessions(preserve_duplicates=True)` from the shared inventory and join
+each row to the window tree by TTY. Match repeated IDs to their separate
+surfaces. A `session: null` in the deduplicated tree can be another live copy,
+an unresolved process, or an ordinary shell. Use the process attached to the
+exact TTY to resolve any unmatched surface before deciding how to handle its tab.
+
 ## Classification
 
 Read the implementation above when diagnosing an emitted grade or changing its
@@ -55,6 +62,9 @@ candidate.
    If no activity cutoff was requested, use the recovery context to bound lookup,
    not to declare older tabs closed. Inspect known snapshot/retained IDs separately
    from time-window additions; early last activity does not exclude those IDs.
+   For a remote-access client restart, apply the
+   [host and interruption checks](https://github.com/daymade/claude-code-skills/blob/main/daymade-claude-code/read-codex-history/references/terminal-session-recovery.md#bind-the-affected-surface)
+   before querying history.
 2. Report automatic backup coverage separately: recorded IDs, identified at
    capture, retained-unverified IDs, and unresolved TUIs. A retained row is neither
    confirmed live nor confirmed closed. Use the
@@ -93,8 +103,15 @@ candidate.
    membership evidence. Separate past-snapshot rows from additional verified
    terminal-origin candidates: terminal origin does not prove Ghostty membership
    or that the tab remained open at shutdown. Do not infer either from a matching cwd.
-7. Once the user selects the wanted IDs, freeze that exact set with the existing
-   `reconstruct --only ... --out ...` route and carry the same manifest through
-   preview, restore and reconciliation. Keep the original snapshot unchanged.
+   After a remote-client restart,
+   [correlate the interrupted set and exclude live IDs](https://github.com/daymade/claude-code-skills/blob/main/daymade-claude-code/read-codex-history/references/terminal-session-recovery.md#correlate-the-interrupted-set)
+   before freezing the restore manifest.
+7. Freeze selected snapshot and Codex rows with `reconstruct --only ... --out ...`.
+   For explicit Antigravity (`agy`) conversation IDs, including full UUIDs absent
+   from the snapshot, use `reconstruct --agy-id <uuid>... [--agy-cmd <alias>] --out ...`.
+   Pass the requested shell alias with `--agy-cmd`, for example `--agy-cmd a`.
+   For a mixed set, pass `--agy-id` alongside `--only` and include the chosen
+   Antigravity IDs in the filter. Carry the same manifest through preview,
+   restore and reconciliation. Keep the original snapshot unchanged.
    Do not automatically discard waiting or older sessions when no time filter was
    requested. Stop selection when the requested set and coverage gaps are clear.

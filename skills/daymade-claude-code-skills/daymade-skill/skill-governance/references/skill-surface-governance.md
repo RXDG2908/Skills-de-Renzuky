@@ -58,6 +58,17 @@ Mutation rules:
 - Never infer that a short, old, duplicated, or hidden Skill has no value. Read
   its scripts, references, assets, and unique behavior first.
 - Prefer reversible moves with a manifest over deletion.
+- Do not add names to `exclude_skills` as a workaround for foreign or worktree
+  symlink refusals; excluding a conflicted entry silently freezes it at a stale
+  revision. If a temporary worktree pin is intentionally required during an
+  experiment, track it in a separate drift-checker allowlist with an explicit
+  ISO-8601 expiry (`expires_at`) — not inside `codex-active-skills.json`, whose
+  v3 schema rejects unknown keys — so scheduled drift checks flag expired pins
+  automatically.
+- Inspect `~/.agents/skills` and `~/.claude/skills` for non-symlink real
+  directories that collide with managed canonical Skill names; stale copies
+  silently shadow canonical updates and can keep a Skill active even after its
+  Claude plugin is explicitly disabled.
 - Do not hand-edit Claude plugin cache content as a sync mechanism.
 - Do not normalize Claude's cache to one version. Current Claude Code keeps
   versioned entries during its orphan grace period so running sessions can
@@ -75,12 +86,14 @@ claude plugin list --json
 git -C <canonical-source> status -sb
 ```
 
-For Codex source-backed activation, inspect the explicit manifest and direct
-links rather than counting all directories recursively:
+For source-backed activation, inspect the explicit manifest plus direct
+symlinks and non-symlink real directories across user Skill roots rather than
+counting directories recursively:
 
 ```bash
 jq . ~/.config/claude-switch-models-setup/codex-active-skills.json
-find ~/.agents/skills -mindepth 1 -maxdepth 1 -type l -print
+find ~/.agents/skills ~/.claude/skills -mindepth 1 -maxdepth 1 -type l -print 2>/dev/null
+find ~/.agents/skills ~/.claude/skills -mindepth 1 -maxdepth 1 -type d -print 2>/dev/null
 ```
 
 Record:
@@ -160,8 +173,10 @@ Use this workflow for owned source repos managed by
    source collisions from unresolved Skill names. Keep unresolved requested
    targets in the expected set; do not remove them to obtain a passing audit.
 4. Apply only after the requested active set is explicit.
-5. Read back every selected `~/.agents/skills/<name>` link and verify it resolves
-   into the declared canonical source.
+5. Run `test -L` on each installed directory declared as source-backed (for
+   example, `~/.agents/skills/<name>`) before resolving it. Inspect the link with
+   `readlink` and verify its resolved target matches the declared canonical source
+   directory. Report a physical copy as drift even if its files currently match.
 6. Run the real Codex surface audit. A correct symlink set with a wrong prompt
    catalog is not complete.
 
@@ -171,6 +186,13 @@ Keep the host-specific policy in the source owner's manifest; do not add
 third-party cold bundles merely to explain why they exist on disk.
 
 ### Case: stale deployment-worktree symlinks or a worktree holding `main`
+
+If a newly merged Skill is missing from `~/.agents/skills/` or `~/.claude/skills/`
+after the source updates, first check
+`~/Library/Logs/claude-switch-models-setup/source-sync.failures.log` (or the active
+source-sync error log). Check whether a foreign or worktree symlink refusal for
+another Skill aborted or flagged the pass before investigating Git pull state or
+host caches. Preserve active feature-worktree symlinks until their owners reconcile them.
 
 When a PR has merged to `origin/main` yet `~/.agents/skills/<name>` or
 `~/.claude/skills/<name>` still serves older content, check for two common
@@ -759,7 +781,7 @@ pattern without running steps 1–5 on each member.
 ### Host-specific enforcement boundaries (verified)
 
 - **Claude Code `2.1.x` plugin boundary**: `skillOverrides` (`"user-invocable-only"` / `"off"`) only governs personal (`~/.claude/skills`), project, built-in, and `anthropic-skills:*` Skills. Skills bundled inside enabled non-Anthropic marketplace plugins bypass `skillOverrides` and remain `"on"`. To hide a standalone cold plugin from Claude's model prompt, disable it in `enabledPlugins` (keeping `~/.agents/skills/<name>` intact for on-demand lookup via `skills-search`). Suite plugins that bundle a hot Router alongside cold children stay enabled in `enabledPlugins` unless split at source.
-- **Antigravity (`agy`) projection & transcript collection**: Antigravity has no `user-invocable-only` mode and enforces a strict `<skills>` context budget (~144 items). Project the Hot Set into `~/.gemini/config/skills.json` using `include_only` (non-destructively preserving sibling entries/keys) and keep cold Skills discoverable via Agent-native `local-skills-search` MCP browsing. When parsing Antigravity `transcript.jsonl`, unwrap JSON-quoted `Path` strings in `read_file`, count only installed paths (`/.agents/skills/`, `/.claude/skills/`, `/.codex/skills/`) to avoid workspace dev/audit pollution, and do not double-count `call_mcp_tool(ToolName="get_local_skill")` calls already logged in `telemetry.jsonl`.
+- **Antigravity (`agy`) projection & transcript collection**: Project the Hot Set into `~/.gemini/config/skills.json` using `include_only` (preserving sibling entries and keys). Follow [the discovery boundary and fresh catalog check](adaptive-hot-cold-evolution.md#workflow) before claiming catalog visibility. When parsing Antigravity `transcript.jsonl`, unwrap JSON-quoted `Path` strings in `read_file`, count only installed paths (`/.agents/skills/`, `/.claude/skills/`, `/.codex/skills/`) to avoid workspace dev/audit pollution, and do not double-count `call_mcp_tool(ToolName="get_local_skill")` calls already logged in `telemetry.jsonl`.
 
 
 ## 16. Audit an explicit delivery contract

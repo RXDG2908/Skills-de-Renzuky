@@ -83,6 +83,10 @@ printf 'curl_exit=%s\n' "$?"
 邮箱、账号 ID、事件 ID 与时间，不把不同身份折叠成一个“当前账号”。用户最新明确的使用
 范围作为当前事实；历史原句未找到时单独标明，不因漏检推翻当前说明。
 
+监测轮的锚点判据随当前登录账号转移：用户或宿主切号后，旧账号的锚点不再作落地判据，
+落地确认主判据回退到官方完成帖 + 当前登录账号的新基线（切号后先读一次建立基线再比较）。
+2026-12-03 实测：切号后 31 分钟内两账号先后翻新，旧锚点判据若不转移会把「已落地」误读成「未落地」。
+
 GitHub 写入主体检查由 `github-ops` 执行；本 SOP 不以 `gh` 身份替连接器身份背书。
 
 在技能源码目录执行；依赖与参数以脚本帮助为准：
@@ -119,6 +123,20 @@ Windows 未实测。请求、认证文件默认位置、参数和退出行为的
 | `rate_limit_reset_credits.applicable_available_count` | 此刻可适用的数量；不替代保存总数 |
 | `credits.balance` / `has_credits` | 购买的额外 credits；不能据此判断备用重置 |
 
+带 `--output-dir` 时的白名单落盘文件 `usage.json` 字段形状（2026-12-03 实测；与上表 stdout
+原始字段不同名，照抄上表键名解析落盘文件会扑空）：
+
+```json
+{"status":"ok","checked_at_utc":"...","source":"https://chatgpt.com/backend-api/wham/usage","account_ref":"<8位哈希>",
+ "windows":[{"window_seconds":604800,"used_percent":34,"remaining_percent":66,"reset_at_utc":"2026-12-09T04:36:14+00:00"}],
+ "banked_resets_available":1,"banked_resets_applicable_now":0,
+ "notes":[],"plan_type":null,"purchased_credits_balance":"0"}
+```
+
+共 10 个顶层键（含上例的 `source` 与 `notes`，容易漏抄）。窗口在 `windows[]`，banked 计数在
+顶层 `banked_resets_available` / `banked_resets_applicable_now`；
+上表的 `rate_limit.*` 键在落盘文件里不存在。
+
 **分母变化：百分比变多不等于 reset。**
 
 剩余比例按 `(限额 − 已用绝对量) / 限额` 理解；具体结果从本轮原始读数现算。
@@ -132,10 +150,11 @@ Windows 未实测。请求、认证文件默认位置、参数和退出行为的
 改写成“没有备用重置”。API 计数未提供类型和逐笔到期明细时，不把它擅自命名为 Full reset；
 到官网逐条读 `Full reset` 与到期时间。
 
-**`applicable_available_count` 的语义 2026-10-11 双向读数一致：备用重置只在周窗口耗尽后才能兑现。**
-窗口有余量时 `=0`，窗口耗尽（`used_percent=100`）后 `=available_count`。同一账号与周期的观测：
-98% 余量时 0 → 耗尽后 2（=库存）→ global 回满后回 0。判断「备用现在能不能用」直接看这个字段；
-官网兑现按钮与该字段的联动为字段语义推断，按钮行为未实测。
+**`applicable_available_count` 以目标账号的当前读数为准。**
+2026-10-11 同一账号与周期的现场观测是余量 98% 时可用 0，耗尽后可用 2（等于库存），global 回满后恢复为 0。
+2026-12-03 第二次观测同一形状：92% used 时 applicable=0，100% used（0% 剩余）时 applicable=1——
+阈值在剩余极低处。可兑状态是瞬时态，跨切号/落地会翻转，兑换决策要当场核。
+这是当时的账号状态。执行兑换前另核对同一账号的官网操作入口和资格，API 字段和官网按钮任一未核清时保留其各自状态。
 
 **`credits.balance` 在窗口见底前后持续下降，与「耗尽后 credits 接管用量」一致**（2026-10-11 实测：
 同一周期读数 47424→46676→46615，扣减跨越 98%→100% 耗尽边界与落地时刻，
@@ -160,8 +179,8 @@ banked 到账写「未核实」。判断该账号上次读数之后是否兑现�
 脚本的状态判定覆盖用量窗口与备用重置读数；可选的套餐或购买余额仍可能缺失，不能把 `ok`
 解释为这些字段已核实。字段未知时保留空值并按需要转官网，不补零、不把其他窗口当周额度。
 
-单次调用失败（脚本内部 3 次重试后仍 network/JSON failure）不构成「接口不可用」：立即重跑
-一次再下结论（2026-09-24 实测：首次失败、秒级重试成功）。`reset_at` 可与 `scan_rollouts`
+脚本返回 `usage_unavailable` 时，重新发起一次同账号只读查询再判断可用性
+（2026-09-24 实测：首次失败、秒级重试成功）。`reset_at` 可与 `scan_rollouts`
 的最新锚点对拍，但一致只说明窗口时刻相符；快照不含账号身份，不能据此把序列尾部归给
 当前 CLI 账号。该账号的现值以已核对认证身份的 API 或产品页读数为准。
 
@@ -179,6 +198,37 @@ uv run python -m unittest discover -s tests -v
 当前 API 只提供**当前已核验账号的现值**；rollout 只提供**无身份的用量/锚点形状**。二者没有可把
 匿名历史绑定到当前账号的连接键。`reset_at - window_seconds` 只能叫 `implied_window_start_at`；
 没有独立事件证据时，不能把它写成 `reset_landed_at`。
+
+**最小合法 bundle（2026-12-03 按源码实测定型；字段枚举与报错行为以脚本源码为准）**。
+硬性要求：`transitions` 非空、verified 观测须带 `account_ref` 与带时区的 `checked_at_utc`、
+`events[].kind` 在枚举内、时间戳为合法零填充 ISO、`window_seconds` 若给须为正整数；
+`used_percent` / `reset_at_utc` / `banked_available` 可空：
+
+```json
+{
+  "transitions": [{
+    "before": {"identity": "verified", "account_ref": "<8位哈希>", "checked_at_utc": "2026-12-03T07:30:27Z",
+               "used_percent": 100.0, "reset_at_utc": "2026-12-09T04:36:14Z", "banked_available": 1,
+               "source": "usage-read-...", "source_ref": "finding-短id"},
+    "after":  {"identity": "verified", "account_ref": "同一8位哈希", "checked_at_utc": "2026-12-03T07:58:30Z",
+               "used_percent": 0.0, "reset_at_utc": "2026-12-10T07:58:11Z", "banked_available": 1,
+               "source": "usage-read-...", "source_ref": "finding-短id"},
+    "source_ref": "transition-短id"
+  }],
+  "events": [{
+    "kind": "official_global_reset",
+    "interval_start_utc": "2026-12-03T07:47:17Z", "interval_end_utc": "2026-12-03T07:47:17Z",
+    "scope": "global",
+    "source": "https://x.com/thsottiaux/status/<id>", "source_ref": "event-短id"
+  }]
+}
+```
+
+- `events[].kind` 只接受 `account_reset_observed` / `banked_redeem` / `official_global_reset` / `tier_upgrade`
+  （另加结构性的 `account_switch`）。`timing_evidence` 要么整个省略（显式 `null` 等同省略），
+  要么给正数 `max_span_seconds` + `source_ref`——只有非对象且非 null 的值（如字符串）会被拒。
+  时间戳必须零填充 ISO（`2026-12-03T07:30:27Z` 合法，`2026-12-3T...` 非法）。`scope` 逐字映射官方措辞，
+  见 SKILL.md 输出合同节。实测直接构造要试错数轮；构造失败先读本脚本的 bundle 解析段源码再改。
 
 - 同一 `account_ref` 的前后读数出现用量下降且 `reset_at` 改变，只能证明**两个观测点之间窗口发生变化**。
   端点身份相同不能排除中间 A→B→A；`last_refresh` 接近、远离或缺失都不改变这个判据。
@@ -235,7 +285,7 @@ python3 scripts/reset_attribution.py --input /tmp/tibo-attribution.json
 
 ## 浪费与新增容量
 
-用户问浪费、收益或未利用机会时，执行者先逐账号区分四项，再决定能算什么：
+用户问浪费、收益或未利用机会时，按下表逐账号确定能核算的指标：
 
 | 项目 | 可报告范围 |
 |---|---|
@@ -258,18 +308,20 @@ python3 scripts/reset_attribution.py --input /tmp/tibo-attribution.json
 多少」。归因脚本只检查事件证据，不计算这笔损失；这些核算前提由执行者核对，当前没有
 自动核算器保证它们成立。证据不足时停止精确结算，不以继续刷新当前余额代替缺失的历史。
 
-**banked 兑现时机（避免浪费的两条时机判断，2026-10-31 实战）**：banked 兑现回满的是当前
-登录账号的周窗口并把窗口重新起算，兑现本身不产生新容量，只在「当前账号有急用」时才有价值：
+**banked 兑现时机**：兑现回满当前登录账号的周窗口并重新起算。根据真实用量需求和卡片期限安排：
 
-- **满格不兑**：当前账号已 100% 时兑换只重算窗口、白白消耗一张卡。
-- **急用先兑，官宣在途不构成等待理由**：额度耗尽需要继续工作时直接兑现；官方已预告新
-  banked 在途时机会成本≈0（新卡到账回补库存），「等新卡」= 停工等待，banked 的价值就在急用。
-  预告 banked 在途 ≠ 周额度全员回满（banked 是库存 +1，不自动消耗）——不要把 banked 预告
-  当成「额度马上恢复」。
+- **满格不兑**：当前周窗口剩余 100% 时，保留卡片给后续有用量需求的窗口。
+- **按即时资格兑现**：额度耗尽需要继续工作时，先核实该账号此刻可兑、官网资格、该卡到期状态和用户授权。可兑状态未知或 API 与官网冲突时，先核清再操作。新卡预告作为待核线索，排期使用已到账库存。新卡到账只增加备用库存，周额度变化另查原窗口。
+
+### 续费前使用备用重置
+
+1. 对同一已核验账号读回周余量和自然重置时间、备用库存与此刻可适用数量、逐张到期时间，以及账单页的下次续费时间、续费套餐和已安排变更的有效时间。购买额度如有需要单列。所有时刻带时区。按账单和卡片各自的期限排期。影响安排的时间缺失时只给条件估算，待账单生效时间核实后再确认降档排期。
+2. 分别写清要在期限内完成的兑换与用量目标。逐张核对当时可用条件。若要求每轮兑换前先用完周额度、各轮限额相同且期间无自然重置，用当前周余量加上最后一次兑换前各次恢复的整轮额度，现算最后一次兑换前所需用量。目标若包括用完最后一次恢复的额度，再计入这一轮。排期用真实任务、近期实测用量速度和可用执行渠道校验，条件变化后重算。
+3. 兑换和账单变更按用户已授权的目标与顺序执行。用量目标与续费截止冲突时，依据用户已选优先级，优先级未定时及时报告取舍。每次兑换保留带时间的同账号产品确认，并读回新周窗口的 `reset_at_utc`。若目标包括用完最后一张恢复的额度，在用量目标截止与对应窗口结束两者较早前，读回同账号、同 `reset_at_utc` 的周窗口余量为 0%。每次兑换也按各自期限核对确认时间，缺少能证明按时完成的读回时保留未核实。每次套餐变更读回目标套餐、已安排或已生效状态及其有效时间。
 
 ## 消耗归因（机械判据）
 
-把额度消耗归到某个进程/会话之前，必须附下面三项探针中至少一项的实测读数；**「进程存活」
+把额度消耗归到某个进程/会话之前，至少附下列一项探针的实测读数；**「进程存活」
 不是消耗证据**——挂着不动的进程不产生计量。
 
 1. **lifetime CPU 显著增长**：同一 pid 间隔 ≥60 秒取两次 `ps -o pid=,time= -p <pid>`，
@@ -281,7 +333,7 @@ python3 scripts/reset_attribution.py --input /tmp/tibo-attribution.json
    rollout 在归因窗口内继续追加 `rate_limits` 快照；rollout mtime 停在窗口之前 = 窗口内
    无活动。
 
-三项全阴性的进程不是消耗者；拿「它活着」当烧额度证据的归因一律保持 `unknown`。
+无正向探针证据时，消耗归属保持 `unknown`。
 
 **进程→会话归属用 `lsof -p <pid>` 打开的 rollout 文件定，不用 argv 匹配**——从选择器
 resume 出来的进程 argv 不带会话 ID，argv 比对会把多个会话错并成一个。

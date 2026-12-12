@@ -121,6 +121,20 @@ python3 scripts/codex_wrapper.py exec \
   300
 ```
 
+#### Suppress MCP servers and external plugins in headless runs
+
+Pass `-c features.apps=false` to `codex exec` or `codex exec resume`. Pass
+`-c mcp_servers.<name>.enabled=false` for each enabled MCP server and
+`-c plugins.<name>.enabled=false` for each enabled external plugin, for example
+`-c plugins.ext-plugin@vendor.enabled=false`. Keep bundled runtime plugins out of
+the override list.
+
+Keep the key path unquoted, as in `-c mcp_servers.my-server.enabled=false`.
+`-c 'mcp_servers."my-server".enabled=false'` exits 1 with
+`Error loading config.toml: invalid transport`. The empty-table override
+`-c 'mcp_servers={}'` leaves individually declared `[mcp_servers.<name>]` tables
+from `~/.codex/config.toml` in effect.
+
 ### 2. Code review
 
 ```bash
@@ -159,6 +173,10 @@ rather than a second parameter or output-field table.
 - `sandbox=danger-full-access` only when explicitly needed (full system access)
 - Always use `--skip-git-repo-check` when running outside git repos
 - Use `--ephemeral` for one-off tasks (no session persistence)
+- Inspect `~/.codex/config.toml` or `~/.codex/hooks.json` directly. Use `tomllib`
+  or `json` to select specific fields. Avoid recursive `grep` of `~/.codex/`.
+  Large plugin caches (`~/.codex/plugins*`) or memory-extension archives can stall
+  the scan or flood its output.
 
 ## Session Management
 
@@ -170,6 +188,9 @@ and recovery checks on the original SID.
 
 For a local Codex upgrade, follow
 [the coordinated CLI and App Server upgrade](references/shared-daemon-maintenance.md#upgrade-the-cli-and-shared-app-server-together).
+
+After local verification, apply the [fleet parity check](references/shared-daemon-maintenance.md#verify-managed-fleet-parity)
+before closing the upgrade.
 
 For native automatic-update eligibility, an authorized shared-daemon restart
 or package replacement, or fault recovery when Codex hooks or spawns fail with
@@ -200,5 +221,6 @@ SID+cwd+unique-runtime gate above before any account or process claim about it.
 
 - Remote login can use device authorization with a browser on another machine; follow the OAuth guide instead of requiring a desktop app on the remote host.
 - Inspect the selected binary's `doctor --help` before using its diagnostics; when supported, use the full report for endpoint/remedy details rather than `--summary`. Interpret the failed check, not only the aggregate exit code, and read the emitted JSON schema instead of assuming an older build's keys.
+- For large thread-history databases, run `codex doctor --json` once. Back-to-back `--all` and `--json` runs can each repeat full SQLite integrity scans across multi-gigabyte databases.
 - Shell environment inheritance follows the selected build's `shell_environment_policy`; inspect the effective configuration. Keep credentials out of prompts.
 - Large file operations may need increased timeout

@@ -46,6 +46,11 @@ an actual version-counter collision or changed source requires reconciliation
 and a binding for the resulting exact candidate. Review only the changed delta
 and reuse unaffected evidence.
 
+When assigning parallel work for a public Skill release, cover the paths
+typically required by the repository's version-progression checker in the
+workers' `owned_paths`: the Skill directory, `.claude-plugin/marketplace.json`,
+and root `CHANGELOG.md` when the checker requires a changelog entry.
+
 ### Case: two releases share a plugin version
 
 The release executor checks the owning plugin, not just the edited Skill name,
@@ -116,14 +121,20 @@ with a separate poller or bypass checks to shorten a concurrent release cycle.
 
 ## External-archive helper and dispatcher
 
-This marketplace's existing pre-push dispatcher checks changed shipped Skill roots
-against the exact pushed commit. Both branch and tag pushes are checked; annotated
-tags bind to their target commit. Tags pointing to a commit already reachable from
-current main introduce no new Skill content and need no new receipt. Root documentation and excluded test/eval-only
-changes do not need a release receipt. Branch pushes retain the version guard;
-the shared PII guard still receives the original update set. CI does not have
-access to the private archive and does not run this
-local evidence check.
+This marketplace's existing pre-push dispatcher separates shipped content from
+review-required content. An ordinary regular-file `.md` addition, edit or deletion
+needs no release receipt. Any accompanying non-Markdown file, executable/symlink or
+file-type/mode change, or malformed/unknown change keeps the exact-candidate review
+requirement for that Skill root; a Markdown file cannot hide a mixed code change.
+Both branch and tag pushes use the same classification; annotated tags bind to their
+target commit. Tags pointing to a commit already reachable from current main
+introduce no new Skill content and need no new receipt. Root documentation and
+excluded test/eval-only changes do not need a release receipt. A documentation-only
+candidate also needs no new receipt after integrating an unrelated main advance:
+the remaining two-point delta is still documentation-only. Branch pushes retain the
+version guard; the shared PII guard still receives the original update set. CI does
+not have access to the private archive and does not run this local evidence check.
+This exemption does not replace semantic verification, sanitization or required CI.
 
 A historical receipt or tag does not establish that a candidate can merge into
 today's base; a projected PR merge does not replace an actual snapshot's checks.
@@ -146,16 +157,16 @@ required only when local availability is part of the authorized delivery.
 |---|---|---|
 | Candidate and base | Full candidate SHA, full fetched base SHA, clean or declared WIP state | Base moved into a version collision or conflict |
 | Version progression | Repository checker passes for the exact index/commit and projected merge | Any regression, missing bump or stale suite version |
-| Review block | Private review contains `<!-- skill-release-review ... -->` with the exact candidate and every shipped Skill root | Missing, malformed, stale or narrowed block |
-| Review source | Review path is committed and unchanged at the recorded review commit; a temporary review worktree is clean | Dirty, replaced, uncommitted or ambiguous review path |
-| Receipt binding | `release_readiness.py attest` succeeds for the exact candidate and review commit | Missing receipt, wrong scope or candidate changed after attestation |
+| Review block | For each review-required root, private review contains the [multiline JSON comment](#commit-the-current-review-first) with the exact candidate and every such shipped Skill root. Declare the zero-extra-dependency [rebind scope](#rebind-an-unchanged-distribution-after-main-integration) in the standard template; add the complete actual dependency scope before the first attestation when extra dependencies exist. Ordinary documentation-only roots need no block. | Missing, malformed, stale or narrowed required block |
+| Review source | When required, the review path is committed and unchanged at the recorded review commit; a temporary review worktree is clean | Dirty, replaced, uncommitted or ambiguous review path |
+| Receipt binding | When required, `release_readiness.py attest` succeeds for the exact candidate and review commit | Missing required receipt, wrong scope or candidate changed after attestation |
 | Sparse hook closure | Materialize every repository-managed pre-commit/pre-push dependency before invoking hooks | Missing module, validator or helper; never bypass the hook |
 | Publication audit | PII/sanitization and repository-required checks pass for the exact pushed range | New blocking finding, missing required scanner or unavailable evidence |
 | LFS audit context | For an LFS-bearing repository, the publication worktree uses the registered source's LFS storage and the exact base evidence is prepared there | Independent clone has an empty/different LFS store, required objects are absent, or `GIT_LFS_SKIP_SMUDGE` would be needed to make the audit run |
 
 For an LFS-bearing repository, prefer a sparse linked worktree of the registered source over an ordinary independent clone for publication. Linked worktrees share the repository's LFS object storage; clones do not. Do not bulk-copy `.git/lfs/objects`, disable smudge with `GIT_LFS_SKIP_SMUDGE`, or treat an empty clone store as acceptable audit evidence. Check free space before any explicit object materialization.
 
-When the normal push reports `rebuild-required` with `base_evidence_unavailable`, prepare the exact full base OID through the guard's existing background entry from the registered publication worktree, then retry the same normal push:
+When the normal push reports `rebuild-required` with `base_evidence_unavailable` or `archive_manifest_unavailable`, follow the installed guard's recovery instructions and its exact-base preparation SOP. For an existing branch with a stale archive manifest, the guard may direct you to prepare the verified destination default commit first and the exact remote branch commit second. Run preparation from the registered publication worktree, then retry the same normal push:
 
 ```bash
 python3 <git-pii-guard>/prepare-base.py --repo <registered-publication-worktree> --ref <full-base-oid>
@@ -170,6 +181,47 @@ includes `$REPO_ROOT/scripts/git-mainline-guard.mjs`,
 `$REPO_ROOT/scripts/ci/check_skill_release.py`, plus the repository's `.githooks`
 dispatcher and the Skill Creator scripts used by the release checker. Treat this
 list as a current observation, not a substitute for reading the live hook imports.
+
+Before validating a Skill in a multi-skill suite plugin, materialize the edited
+Skill and hook closure, then use `git sparse-checkout add` to include each sibling
+Skill directory its tests import or load. Missing siblings can cause false test
+failures when tests resolve them by relative path.
+
+In a sparse linked worktree:
+
+- Before `git add`, include the new Skill directory with
+  `git sparse-checkout add <new-skill-dir>` in cone mode or
+  `git sparse-checkout add /<new-skill-dir>` in non-cone mode.
+- Before running `quick_validate.py` on an edited Skill, hydrate its complete
+  directory so relative reference checks can resolve their targets.
+- Run repository marketplace manifest checks against the committed tree to include
+  unhydrated sibling plugins. Use `--target-ref HEAD` when supported, or run the
+  checker in a fully populated checkout of the same commit.
+
+### Preflight the local installation target
+
+When the authorized result includes local availability, check the actual
+consumer entry before preparing the release candidate. For a source-backed
+entry, resolve it to the canonical checkout using
+[`source_contract`](source-location-and-activation.md), then record the
+checkout serving the entry and its state. Use that checkout, not the release
+worktree, for these read-only commands:
+
+```bash
+python3 "<skill-creator>/scripts/source_contract.py" audit "<canonical Skill directory>" \
+  --repo "<canonical checkout>" --install-path "<actual installed entry>"
+git --no-optional-locks -C "<checkout serving the installed entry>" symbolic-ref --quiet --short HEAD
+git --no-optional-locks -C "<checkout serving the installed entry>" rev-parse HEAD
+git --no-optional-locks -C "<checkout serving the installed entry>" status --porcelain=v1 --untracked-files=all
+```
+
+A symbolic-ref exit of 1 with a readable HEAD indicates a detached checkout. A feature
+branch or changes in the adoption scope require an ownership check before
+planning local adoption, even if the release worktree is clean. Use the source
+owner's adoption route for shared work. For a versioned cache, record the
+actual active cache path and version and use its owner's normal update path.
+An unresolved local handoff can remain pending while independently authorized
+publication proceeds. Repeat the consumer check after publication.
 
 ### Post-publication local adoption
 
@@ -206,26 +258,50 @@ or review-evidence change.
 
 ## Commit the current review first
 
-Keep the review in the private knowledge repository's permitted directory. Preserve
-the reviewer prompt verbatim, findings/dispositions and limits required by
-[independent review](independent-review-protocol.md). Add one JSON comment block:
+Finalize and commit the candidate, including any manifest version bump and
+CHANGELOG entry required for public release. Capture its full 40-character
+commit SHA with `git rev-parse HEAD`.
+Before requesting review, generate the draft for that SHA and the selected review
+base with `review-template`.
 
-```text
-<!-- skill-release-review
-{"schema":1,"candidate":"<full 40-hex reviewed commit>","skill_paths":["<repository-relative Skill root>"],"result":"passed"}
--->
+```bash
+python3 <skill-creator-path>/scripts/release_readiness.py review-template \
+  --repo <source-worktree> --candidate <candidate-full-sha> \
+  --base <base-revision> --skill-path <skill-root> \
+  --rebind-dependency daymade-skill/skill-creator/scripts/packaging_policy.py \
+  --output <new-private-review-path>
 ```
 
-List every changed shipped Skill root. Include the exact commit under review;
-resolve it with `git rev-parse HEAD`. Commit the archive and inspect that command's
-exit status before any dependent action. If committing and landing are combined,
-classify the result using that tool's exit-code contract: a nonzero result can
-report completed landing with a concurrent-state notice. Independently verify
+Repeat `--skill-path` for each review-required root; each value is repository-relative
+(e.g. `ghostty-use`), never absolute — an absolute path fails `attest` with
+`unsafe repository-relative path` even though the review evidence itself is fine. The standard procedure passes
+`--rebind-dependency daymade-skill/skill-creator/scripts/packaging_policy.py` to declare
+zero additional repository dependencies beyond the packaging-policy owner that the
+distribution already binds. When actual additional dependencies exist, repeat
+`--rebind-dependency` for each one in the
+[rebind scope](#rebind-an-unchanged-distribution-after-main-integration) (omitting
+unconsumed release bookkeeping) instead of using the zero-extra declaration. Supply
+`--reviewer` to replace the reviewer placeholder, or omit `--output` to print the draft.
+Have the [independent reviewer](independent-review-protocol.md) verify the exact
+candidate and the completeness of the draft's dependency declaration in the same pass.
+
+Record the verbatim reviewer prompt, findings, dispositions and limits, with author
+checks in their own section. Preserve the template's single multiline
+`<!-- skill-release-review` JSON comment block with each delimiter on its own line.
+A single-line comment yields `0 parseable block(s)`. Set `"result": "passed"` only
+after the review passes. Record `failed` if it fails. `attest` accepts only `passed`.
+
+Commit the review file in the private archive's permitted directory and inspect the
+commit's exit status. When the task edits both the public Skill and its private
+archive, land the review through the archive's normal workflow and use that landed
+commit for attestation. If committing and landing are combined, classify the result
+using that tool's exit-code contract: a nonzero result can report completed landing
+with a concurrent-state notice. Independently verify
 the exact archive path is committed at current HEAD, unchanged on disk, and bound
 to the reviewed candidate before proceeding. A failed or unverified commit stops
 publication; do not recreate a commit merely because landing reported a notice.
-Resolve the archive's full commit only after that readback. Never send private archive content
-into the public Skill repository.
+After readback, use the archive commit's full SHA as `--review-commit`. Keep
+private archive content out of the public Skill repository.
 
 ```bash
 python3 <skill-creator-path>/scripts/release_readiness.py attest \
@@ -242,6 +318,7 @@ archive commits are allowed. A missing, dirty, replaced, stale or non-passed rev
 blocks push. A new candidate commit needs a new review binding. A nonzero or
 ambiguous result pauses dependent mutations until its documented meaning and
 the required readback establish readiness; do not batch unchecked mutations.
+Push the public branch after attestation and the required publication checks pass.
 
 ## Retire a temporary review checkout
 
@@ -308,12 +385,13 @@ checkout `durable` does not remove its consumers and is not a closeout state.
 ## Rebind an unchanged distribution after main integration
 
 The release executor may use `rebind` only when the original committed review
-declares its complete additional repository dependency scope. Add a nonempty
-`rebind_dependencies` list to that review's JSON block **before its original
-attestation**, and have the independent reviewer check its completeness. Name
-whole cross-plugin dependency roots, not only the one helper called in a sample.
-For a package with no additional repository dependency, list the packaging-policy
-owner itself: `"rebind_dependencies":["daymade-skill/skill-creator/scripts/packaging_policy.py"]`.
+declares its complete additional repository dependency scope. The standard template
+command includes the zero-extra-dependency declaration
+`--rebind-dependency daymade-skill/skill-creator/scripts/packaging_policy.py`;
+have the independent reviewer check its completeness before the original attestation.
+When actual additional dependencies exist, name those complete roots with repeated
+`--rebind-dependency` flags instead of retaining the zero-extra declaration. Name whole
+cross-plugin dependency roots, not only the one helper called in a sample.
 Missing, empty, null, duplicate or malformed declarations cannot enable reuse.
 Legacy reviews without this declaration retain normal `attest`/`verify`; obtain
 a normal reviewed binding before using rebind rather than retrofitting an old
@@ -338,7 +416,9 @@ The machine check prevents a later caller from narrowing or expanding the
 original exact Skill/dependency scope; it does not certify the original
 declaration's semantic completeness.
 
-After fetching and integrating `origin/main`, run:
+Fetch current `origin/main` and integrate it with `git merge origin/main` so the
+original reviewed commit remains an ancestor of the candidate. A rebase or rewrite
+that drops that ancestry requires a new review. Then run:
 
 ```bash
 python3 <skill-creator-path>/scripts/release_readiness.py rebind \
@@ -350,9 +430,9 @@ python3 <skill-creator-path>/scripts/release_readiness.py verify \
   --skill-path <same-skill-root>
 ```
 
-Repeat every original `--skill-path`; changed or omitted scope fails. The original
-candidate must remain an ancestor and the new candidate must include current
-fetched main. Rebased or rewritten ancestry needs a normal reviewed binding.
+Repeat every original `--skill-path`; changed or omitted scope fails.
+When distribution equivalence fails, use the changed paths printed by the helper
+to scope the next normal review and reuse evidence for unaffected inputs.
 Rebind writes a schema-2 local receipt and leaves both the original receipt and
 committed review untouched. The verifier reopens the original archive, checks its
 current committed clean path, original receipt digest, source identity, complete

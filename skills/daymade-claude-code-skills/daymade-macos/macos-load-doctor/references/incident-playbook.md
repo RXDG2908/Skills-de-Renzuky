@@ -165,6 +165,68 @@ to be noticed. Only the cumulative-TIME reading finds it. The app's own
 periodic-scan feature was the loop; disabling that feature (owner's call)
 ended the burn without touching the app.
 
+## Case 5 — Idle background leaks across browser, SSH transport, and container layers
+
+**Symptom:** an otherwise idle Mac stays warm or holds elevated RAM; `WindowServer`,
+browser helpers, or a local VM runtime sit near the top of the census with no active
+foreground task.
+
+**Three cross-layer culprits to inspect before chasing host-level symptoms:**
+1. **Leaked automated browser spaces playing media:** a forgotten agent-created browser
+   tab or isolated task space still playing video drives both the browser renderer and
+   `WindowServer` continuously. Inspect open automation spaces/tabs and retire verified
+   leaks through the browser's own lifecycle rather than blaming `WindowServer`.
+2. **Unmultiplexed SSH `ProxyCommand` relays:** recurring background SSH probes or
+   tunnels routed through a userspace VPN/relay `ProxyCommand` without SSH
+   `ControlMaster` multiplexing pin multiple redundant relay processes in RAM and multiply
+   connection-setup forks. Enable `ControlMaster` reuse (or direct routing where safe)
+   and verify port listeners after cleanup.
+3. **Idle local container stacks:** leftover dev/UAT containers (for example local
+   database or staging stacks) inside a container VM retain gigabytes of RAM and idle
+   healthcheck loops long after their task ended. Inventory running containers against
+   active work, stop verified idle stacks with owner authorization, and bound VM memory
+   limits to match real workload needs.
+
+## Case 6 — CoreSpotlight and SpotlightKnowledge sawtooth burn (even with `mdutil` off)
+
+**Symptom:** `corespotlightd` ranks near the top by cumulative CPU time (hundreds of
+CPU-minutes) with periodic multi-core spikes every 15–35 minutes, paired with steady
+`spotlightknowledged.updater` activity, even though `mdutil -a -s` reports
+`Indexing disabled.` on every volume.
+
+**Diagnostic traps to avoid:**
+- **Spotlight Privacy / `mdutil -i off` only governs filesystem `mds`**, not
+  app-pushed `CSSearchableIndex` donations handled by `corespotlightd`. Adding
+  high-churn cache or AI-tool directories to Spotlight Privacy and `tmutil` stops
+  filesystem/backup churn (Layer 1) but will not stop `corespotlightd` by itself.
+- **Do not declare victory on a single quiet 60s `%CPU` sample:** a wedged
+  `corespotlightd` idles near `0%` between 15–35 minute flush bursts. Verify
+  underlying error rates, FD trend, and store size across multiple windows.
+
+**Check four root-cause signals directly (read-only):**
+1. **FD & RSS creep:** `lsof -n -P -p <pid> | wc -l` against
+   `HardResourceLimits.NumberOfFiles` (typically 1024) and RSS growth; monotonic FD
+   growth signals a wedged index segment loop.
+2. **Wedged Class C store (`kMDStoreProperties rc:7`):** run a bounded
+   `log show --last 5m --style compact --predicate 'process == "corespotlightd" OR process == "spotlightknowledged.updater"'`.
+   Recurring `Failed to add field "kMDStoreProperties" ... rc:7` (>16 KB property
+   overflow) or multi-GB bloat under
+   `~/Library/Metadata/CoreSpotlight/NSFileProtectionCompleteUntilFirstUserAuthentication/index.spotlightV3`
+   causes every sync flush to fail and re-trigger `spotlightknowledged.updater`.
+3. **AppKit window/tab donation storms & Spotlight extensions:** inspect top
+   `Enqueue work for <bundle>` and `Linked timestamp chain broken` callers. On modern
+   macOS, `AppKit.WindowTabIndexer` injects window/tab donations from active GUI apps
+   (controlled by `defaults write -g NSEnableWindowTabIndexing -bool false`, read at
+   app launch), while unused Spotlight search rules (`com.apple.Spotlight`
+   `EnabledPreferenceRules`), `com.apple.corespotlightui` receiver states, and
+   `pluginkit` `SpotlightIndexExtension` plugins feed Mail/Contacts/Notes churn.
+4. **SIP boundary on `spotlightknowledged.updater`:** `launchctl disable gui/<uid>/com.apple.spotlightknowledged{.updater,,.importer}`
+   persists cleanly, but SIP blocks `launchctl bootout` in the already-bootstrapped
+   login session. Atomically quarantining a verified wedged Class C `index.spotlightV3`
+   (with a backup/restore script) and restarting `corespotlightd` via `SIGTERM`
+   reduces live CPU immediately; one normal logout/login or reboot finishes converging
+   already-running GUI apps and `spotlightknowledged.updater` without bypassing SIP.
+
 ## Measurement controls
 
 For a confirmed hot preservation or verification script, scope inspection to
@@ -203,6 +265,47 @@ decided; these controls do not require a new monitor or a fleet-wide replay.
   lifetimes shorter than its cadence; only a complete, appropriately authorized
   event trace can support a complete event count. Do not dump argv or environment
   contents to attribute a process.
+
+### Bounded targeted lookup after full enumeration times out
+
+Use this when a full `ps`/`top` command exceeds its deadline. Preserve the
+original command, observed deadline and timeout result. Mark that census
+**unknown**, not "no matching process", and do not restart the same full
+enumeration.
+
+1. Start with a PID already supplied by an alert, log or earlier observation and
+   query only that identity. Otherwise, use an exact process name; when the
+   identifying token exists only in argv, use the standalone bracketed form:
+
+   ```bash
+   ps -o pid=,ppid=,lstart=,etime=,time=,%cpu=,rss=,vsz=,comm= -p <pid>[,<pid>...]
+   pgrep -x -l -- '<exact-process-name>'
+   # Retain the character class; run this as a standalone command:
+   pgrep -f -- '[s]ome-worker'
+   ```
+
+   In the argv form, replace `some-worker` with a distinctive token and bracket
+   its first character. Keep the literal token out of the rest of that shell
+   command so the invoking shell does not match itself. The argv `pgrep` prints
+   only PIDs; do not add `-l` or otherwise dump full argv. If the match set is
+   broad, narrow the name/token before running `ps`; do not truncate the list
+   and call the result exhaustive.
+
+2. Pass only the selected PIDs to the displayed `ps -p` command. Record the
+   actual candidate count, examined PID count, exit status and observation time.
+   Give each lookup one bounded deadline. A targeted no-match applies only to
+   that query at that instant; a timeout or error remains unknown. Neither makes
+   the original full census empty.
+
+3. Treat `vsz` as virtual address space, not physical memory. Use `rss` together
+   with the Skill's memory-pressure and footprint procedure before making a
+   physical-memory claim.
+
+4. Treat a new PID or later `lstart` as evidence of a new process identity/start
+   time only. It does not by itself prove a respawn, watchdog or other revival
+   mechanism. Before naming one, obtain repeated exit/start observations and
+   corroborating parent or service records; otherwise leave the mechanism
+   unknown.
 
 ### A profiler's cleanup must preserve the application
 

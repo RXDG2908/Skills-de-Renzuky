@@ -18,7 +18,7 @@ description: Use when the user wants a whole book (usually a VoiceDrop 书架 bo
 | 步 | 做什么 | 命令 / 产物 | 在哪跑 |
 |---|---|---|---|
 | 1 取书 | VoiceDrop MCP `list_books` → `read_book`：slug、章名（写成一行一个的文件）、听书章节 stem（缺省 01…NN） | 章名.txt | 任意 |
-| 2 选画风 | `references/选画风.md`：内容画像 → 先语法后画风 → 3 候选同句主镜头、独立评委 7 维打分；新画风先做成 `kits/<名>/`。**探索期**：候选用 `node $S/pick_styles.mjs` 抽，必须真出三张主镜头＋独立评委，打分偏向新画风（见选画风.md 第 0 节） | `三方向/评审.md`、`选型结果.jpg`（发给用户，不等回复） | 出主镜头要 Chromium（做书机有；只有 1GB 的 Tokyo VPS 本机没有，别在那上面做书） |
+| 2 选画风 | `references/选画风.md`：内容画像 → `node $S/list_kits.mjs` → 挑 `fits` 最贴题的一个已有套件（同样贴合挑用得少的），理由写进 `稿/README.md`。**探索期 2026-11-29 已结束**（35/35 画风都做成了套件），不再出三方向主镜头、不派评委 | `稿/README.md` 里的选型理由 | 任意 |
 | 3 建工程 | 复制引擎、装套件和字体、写 book.json 与章节制作规范 | `node $S/new_book.mjs <项目> --slug … --title … --kit … --chapters 章名.txt` | 任意 |
 | 4 取口播 | 听书 mp3（缓存优先）→ ASR 出时间；稿＝听书朗读原文（`<stem>.txt`，对不上才退回 ASR 文本）→ 句时间 | `node $S/narrate.mjs <项目>` | 任意 |
 | 5 分章制作 | 章节 agent 并行，每个 1–2 章，brief＝`<项目>/制作规范.md`＋章号；贯穿物先写进 `scenes/book/props.js` | `scenes/book/chNN.js`、`音频/chNN.shots.json`、`镜头表/chNN.md` | 自查静帧要 Chromium；VPS 上用 `node $S/smoke.mjs <项目> --film chNN` 查报错和框景 |
@@ -33,21 +33,21 @@ description: Use when the user wants a whole book (usually a VoiceDrop 书架 bo
 
 只改了几镜：改 `chNN.js` → 重跑步 9（HTML 不到 1 秒）；MP4 删掉 `成片_vN_chunks/chNN.mp4` 重跑步 10，其余章复用。
 
-## 云端制作（Tokyo VPS 本机的做书账号 mb，一次一本）
+## 云端一次性机器（Tokyo VPS 上一条命令，做完销毁）
 
-`bash cloud/run_book.sh <slug> [--only ch01,ch02,ch03]`（Tokyo VPS，root 或 claude-agent）：等 engine-router 租到账号 → 拿 `worker.lock`（一次只做一本，后来的排队）→ `ssh -i $MB_ROOT/worker_id mb@127.0.0.1` 复位做书账号（skill 副本对齐 GitHub、清上一单的套件和会话）→ 无人值守 `claude -p` 按本 skill 从取书做到 HTML → 拉回 `$MB_ROOT/books/<slug>/` → `scripts/publish_video.mjs` 发到书架 **voicedrop.cn/books/<slug>/video/** → 杀掉 mb 名下残留进程、删工作目录（`--keep` 保留）。`--dry` 只验环境不派 Claude。2026-11-10 起不再开一次性 Vultr 机器（Vultr reaper 误删过常驻 VPS），也没有 reaper 了：残留进程由下一单开工时清，Claude 进程自带 `timeout <时限>h`。
+`bash cloud/run_book.sh <slug> [--only ch01,ch02,ch03]`（Tokyo VPS root）：Vultr 开一台 `vhp-8c-16gb-amd`（$0.132/时，东京）→ `cloud/cloud-init.sh` 装 Node 22 / uv / Chromium / Claude Code / 引擎 / 本 skill → 无人值守 `claude -p` 按本 skill 从取书做到 HTML → 拉回 `/root/motion-book/books/<slug>/` → `scripts/publish_video.mjs` 发到书架 **voicedrop.cn/books/<slug>/video/** → 销毁。退出必销毁（`--keep` 除外）；`cloud/reaper.sh` 每 30 分钟删掉开了超过 6 小时的 motion-book 机器。`--dry` 只验环境不派 Claude。
 
-- 做书账号用 `cloud/setup_worker.sh`（root，幂等）装：Node 22 只装在 mb 家目录（系统 Node 20 给 lab/paint/router，不动）、uv、Playwright Chromium、Claude Code、引擎、本 skill；**mb 的 user slice 限 MemoryMax 2.8G / CPUQuota 150%**，做书吃爆也只杀自己，公众号中转和 lab 不受影响。机器是 2 核 4G：`RENDER_SLOTS=1`、子 agent 一批不超过 4 个，一本约 3 小时。MP4 仍由家里 pro 渲（`video-book-sync`）。
-- 凭据只读不复制：火山 ASR 与各账号令牌在 `$MB_ROOT/secrets.env`；缺省 Claude 令牌用写书引擎 `/opt/claude-agent/.env` 的 `CLAUDE_CODE_OAUTH_TOKEN`；书架发布用 `/opt/claude-agent/.config/voicedrop/credentials`。每单开工时写进 mb 的 `~/code/.env`（600）。
-- **无人值守（`claude -p`）时子 agent 只能前台并行**：同一条消息发多个 Agent 调用、等这批全部返回再派下一批；绝不用后台 agent、绝不「等通知」就结束回合——`-p` 一结束回合进程就退出，后台 agent 全被杀（2026-10-25 第一单 20 个 agent 做到一半全没了）。`run_book.sh` 的提示词已写死这条；Claude 退出却没做出网页版时，用 `claude -p --continue` 接着同一会话续跑，最多 3 轮；重做时会先把上一轮拉回的半成品传上去接着做。
-- 云端没有 VoiceDrop MCP：取书用 `node $S/fetch_book.mjs <slug> 章名.txt`（读书架公开的 `_src/book.json`，要做的章没写完就退出，不开工）。
-- **线上入口（像听书）**：任何人打开 `voicedrop.cn/books/<slug>/video/`，没做过就自动下单；lab 服务 `GET|POST https://lab.jianshuo.dev/api/video-book?slug=`（下单）/ `…/status?slug=`（只查）用 systemd-run 起 `video-<slug>` 单元跑 `run_book.sh`（`MB_ROOT=/opt/claude-agent/motion-book`）。闸：只做写完的书、同时最多 1 本（做书账号只有一个，run_book.sh 另有 worker.lock 兜底）、24 小时内最多开工 5 本（`/opt/claude-agent/.env` 的 `VIDEO_MAX_CONCURRENT` / `VIDEO_MAX_PER_DAY`，代码缺省 1 / 2；实现在 jianshuo.dev 仓库 `claude-agent/src/video-book.ts`）。书架已有 `video/` 时接口答 done，不会重做——要重做整本先删 R2 `books/<slug>/video/`。
+- 凭据只读不复制：Vultr key 与火山 ASR 在 `/root/motion-book/secrets.env`；Claude 用写书引擎 `/opt/claude-agent/.env` 的 `CLAUDE_CODE_OAUTH_TOKEN`（setup-token 长期令牌，不轮换，多机共用不互踢；但和写书引擎的 Claude 腿共用订阅额度）；书架发布用 `/opt/claude-agent/.config/voicedrop/credentials`。
+- **无人值守（`claude -p`）时子 agent 只能前台并行**：同一条消息发多个 Agent 调用、等这批全部返回再派下一批；绝不用后台 agent、绝不「等通知」就结束回合——`-p` 一结束回合进程就退出，后台 agent 全被杀（2026-10-25 第一单 20 个 agent 做到一半全没了）。`run_book.sh` 的提示词已写死这条；Claude 退出却没做出网页版时，用 `claude -p --continue` 接着同一会话续跑，最多 3 轮；重开的机器会先把上一轮拉回的半成品传上去接着做。
+- 云端没有 VoiceDrop MCP：取书用 `node $S/fetch_book.mjs <slug> 章名.txt`（读书架公开的 `_src/book.json`，要做的章没写完就退出，不开机）。
+- Vultr API key 有 IP 白名单：Tokyo VPS 的 IPv4 要在控制台 Account → API → Access Control 里放行，curl 用 `-4`。
+- **线上入口（像听书）**：任何人打开 `voicedrop.cn/books/<slug>/video/`，没做过就自动下单；lab 服务 `GET|POST https://lab.jianshuo.dev/api/video-book?slug=`（下单）/ `…/status?slug=`（只查）用 systemd-run 起 `video-<slug>` 单元跑 `run_book.sh`（`MB_ROOT=/opt/claude-agent/motion-book`）。闸：只做写完的书、同时最多 2 本、24 小时内最多开工 5 本（`/opt/claude-agent/.env` 的 `VIDEO_MAX_CONCURRENT` / `VIDEO_MAX_PER_DAY`，代码缺省 1 / 2；实现在 jianshuo.dev 仓库 `claude-agent/src/video-book.ts`）。书架已有 `video/` 时接口答 done，不会重做——要重做整本先删 R2 `books/<slug>/video/`。
 - **书架标志**：`publish_video.mjs` 发布成功后往线上 `_src/book.json` 合并 `video: {url, publishedAt, duration, chapters}`（chapters 少于全书章数＝试看版）；写书的 build.mjs 每次整份发布会把它从线上接回来，修书不会抹掉。
 
 ## 省时间的关键
 
 - **口播零成本复用**：听书缓存命中就不花 TTS 的钱；ASR 推 mp3 约 40 倍速，几章并发一两分钟完。
-- **套件复用与探索**：探索期（选画风.md 第 0 节）偏向没用过的画风，分差 ≤5 选新画风；探索期结束后恢复「已有套件分差 ≤2 就用它」。现有：`kurzgesagt`（科学/医学/技术机制）、`banknote`（货币/央行/金融制度，字体是随套件分发的思源宋体 OFL）、`flat2026`（当代扁平插画：浅暖纸底、颗粒点彩、有表情的成人比例人物；身心/人文，2026-10-27 建，还没做过整本书）。用量流水在 `kits/USAGE.tsv`。
+- **套件复用**：37 个套件（`node $S/list_kits.mjs` 列全），每本直接挑一个，几分钟定完；只有全都不贴题才建新套件（选画风.md 第 6 节）。用量流水在 `kits/USAGE.tsv`，同样贴合时挑用得少的，别老落在 kurzgesagt / banknote。
 - **套件不丢**：云上新建的 `kits/<名>/` 由编排机 `cloud/harvest_kits.sh` 收回 → 提交进 claude-skills 仓库 → 用部署钥匙推 GitHub（推不出去就留在 VPS 本地提交，下次一起推）；Mac 上的同步钩子先把仓库里多出来的套件拉回本地再镜像，不会删掉它们。
 - **默认 HTML**：长片渲 MP4 要几小时，HTML 打包不到 1 秒；画面一样，改一镜即时生效。
 - **章节并行**：步 5 一次派齐；每章用章内局部时间，互不依赖，总装最后做。
