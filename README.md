@@ -25,7 +25,7 @@ Two ways to find a skill:
 - **[`TEMAS.md`](TEMAS.md)** — topic map by *purpose* (code, web, design, video, audio,
   animation, 2D characters, image, content/social, ads, docs, automation, reference).
   Start here when you know *what you want to do*.
-- **[`CATALOG.md`](CATALOG.md)** — flat one-line index of all 6285 entries (skills +
+- **[`CATALOG.md`](CATALOG.md)** — flat one-line index of all 6308 entries (skills +
   design-systems + templates). Grep it by keyword, then open the `SKILL.md` / `DESIGN.md`
   at the path shown. Regenerate with `python .catalog/build_catalog.py`.
 
@@ -138,12 +138,19 @@ skill was extracted, and using it for real may require that tool installed/runni
 | [`minecraft-mod-builder/`](skills/minecraft-mod-builder/) | Skill | Step-by-step first-mod guide, Fabric or NeoForge (Riloox) | 1 | 75K |
 | [`sourcepawn-l4d2/`](skills/sourcepawn-l4d2/) | Skill | Left 4 Dead 2 SourceMod plugins: write/review/debug/compile, Left4DHooks refs (Mart-User, GPL-3.0) — pairs with the `l4d2` MCP for live server testing | 1 | 5.7M |
 | [`awesome-gamedev-agent-skills/`](skills/awesome-gamedev-agent-skills/) | Skill | Game dev by engine: Godot (15), Unity (8), Roblox/Luau, more (gamedev-skills, Apache-2.0) | 78 | 4.2M |
-| [`rodesigner-roblox-skills/`](skills/rodesigner-roblox-skills/) | Skill | Roblox: `roblox-combat-tools`, `roblox-feel-audio-vfx`, `roblox-fun-effects`, `roblox-character-motion`, `roblox-audio` — 5 of 27, the rest overlapped (RoDesignerAI, MIT) | 5 | 4.9M |
-| [`studio-kits-roblox-skills/`](skills/studio-kits-roblox-skills/) | Skill | Roblox with ready scripts: `roblox-ragdoll`, `roblox-hit-check`, `roblox-anim-check`, `roblox-sound-effects` — 4 of 39 (studio-kits, MIT) | 4 | 73K |
+| [`roblox-get-started/`](skills/roblox-get-started/) | Tool+Skill | **Official Roblox**: install/open Studio and connect its MCP server to Claude (MIT) | 1 | 32K |
+| [`rodesigner-roblox-skills/`](skills/rodesigner-roblox-skills/) | Skill | Roblox: combat tools, feel/audio/VFX, fun effects, character motion, audio, cinematics, match flow, bots/NPCs, mobile UI, game pipeline, engine 2026, pitfalls, store art — 13 of 27 (RoDesignerAI, MIT) | 13 | 7.8M |
+| [`studio-kits-roblox-skills/`](skills/studio-kits-roblox-skills/) | Skill | Roblox with ready scripts: ragdoll, hit check, anim check, sound effects, rounds, NPC senses, placement, road vehicles, loot balance, play test, remote fuzz, leak hunt — 12 of 39 (studio-kits, MIT) | 12 | 209K |
 | [`xyzin-r6-animation/`](skills/xyzin-r6-animation/) | Skill | Roblox R6 animation: M1 chains, kicks, dashes, slams, weapon sets, locomotion; Python/Blender toolkit (XyzinNyan, MIT) | 1 | 1.4M |
 | [`animate-roblox-characters/`](skills/animate-roblox-characters/) | Tool+Skill | Full Roblox character animation in Blender — **needs Blender + Blender MCP**; its add-on zip is not in git (dillydog580, MIT) | 1 | 531K |
 | [`roblox-game-feel/`](skills/roblox-game-feel/) | Skill | Roblox hit feedback, camera shake, sound cues, accessibility review (guus6457, MIT) | 1 | 20K |
 | [`roblox-blood-fx/`](skills/roblox-blood-fx/) | Skill (authored) | Stylized Roblox blood: bursts, fading splats, off switch, mobile limits, maturity-label table | 1 | 20K |
+| [`roblox-blender-creature/`](skills/roblox-blender-creature/) | Tool+Skill | Reference image → Roblox-ready 3D model — **needs Blender MCP + Hunyuan3D-2 (NVIDIA GPU)** (VynoxGames, MIT) | 1 | 44K |
+| [`roblox-kitbash/`](skills/roblox-kitbash/) | Skill | Roblox weapons, turrets, vehicles, props from a reusable parts kit, not boxy (IloveCreatingSkills, MIT) | 1 | 100K |
+| [`stud-ui-clean-roblox/`](skills/stud-ui-clean-roblox/) | Skill | Stud/simulator-style Roblox UI kit with tested Luau: shop, HUD, rebirth, daily rewards (TemporaryLooker22, MIT) | 1 | 4.9M |
+| [`roblox-thumbnails/`](skills/roblox-thumbnails/) | Skill | Roblox thumbnails and icons from what top games do — external Intelfy API, Gemini key to generate (Intelfy, MIT) | 1 | 61K |
+| [`roblox-gfx/`](skills/roblox-gfx/) | Tool+Skill | Roblox avatar GFX renders — **needs Blender + Studio** (Temicide, MIT) | 1 | 226K |
+| [`roblox-game-score/`](skills/roblox-game-score/) | Tool+Skill | Custom Roblox soundtrack, seamless loops — **needs ACE-Step** (zriptic, MIT) | 1 | 12K |
 | [`claude-video/`](skills/claude-video/) | Skill | `watch`: download a video (yt-dlp), extract frames + transcript so Claude can analyze it (bradautomates, MIT) — needs yt-dlp + ffmpeg | 1 | 557K |
 | [`ykdojo-yt-dlp/`](skills/ykdojo-yt-dlp/) | Skill | yt-dlp: video, audio, subtitles from YouTube and 1000+ sites (ykdojo/safeclaw) | 1 | 4K |
 | [`daymade-claude-code-skills/`](skills/daymade-claude-code-skills/) | Skill | 121 mixed skills incl. `youtube-downloader` (HLS, transcripts), `video-comparer` (daymade, MIT) | 121 | 34M |

@@ -599,10 +599,11 @@ for repo in ["jakubkrehel-skills", "refero-design", "superfuture-design-review",
 total += len(rows); out.append("\n".join(rows) + "\n")
 
 # 50. roblox batch [2026-12-21]
-section("Roblox: combate, animación, VFX, ragdoll, audio, sangre (batch 2026-12-21)",
-        "rodesigner-roblox-skills (5 de 27, MIT), studio-kits-roblox-skills (4 de 39, MIT, con scripts), xyzin-r6-animation (MIT), animate-roblox-characters (Blender MCP, MIT), roblox-game-feel (MIT), roblox-blood-fx (autorada). Más Roblox en scenario-skills y awesome-gamedev-agent-skills.")
+section("Roblox: combate, animación, VFX, audio, sangre, NPC, partidas, cinemáticas, modelos 3D, UI, miniaturas (batch 2026-12-21)",
+        "roblox-get-started (oficial de Roblox: conecta Studio por MCP). rodesigner-roblox-skills (13 de 27, MIT), studio-kits-roblox-skills (12 de 39, MIT, con scripts), xyzin-r6-animation (MIT), animate-roblox-characters (Blender MCP, MIT), roblox-game-feel (MIT), roblox-blood-fx (autorada). Modelos/arte: roblox-blender-creature, roblox-kitbash, roblox-gfx, roblox-thumbnails (API Intelfy + Gemini). UI: stud-ui-clean-roblox. Música: roblox-game-score (MIT). Más Roblox en scenario-skills y awesome-gamedev-agent-skills.")
 rows = []
-for repo in ["rodesigner-roblox-skills", "studio-kits-roblox-skills", "xyzin-r6-animation", "animate-roblox-characters", "roblox-game-feel", "roblox-blood-fx"]:
+for repo in ["roblox-get-started", "rodesigner-roblox-skills", "studio-kits-roblox-skills", "xyzin-r6-animation", "animate-roblox-characters", "roblox-game-feel", "roblox-blood-fx",
+             "roblox-blender-creature", "roblox-kitbash", "stud-ui-clean-roblox", "roblox-thumbnails", "roblox-gfx", "roblox-game-score"]:
     for f in sorted(glob.glob(f"{BASE}/{repo}/**/SKILL.md", recursive=True)):
         fm = frontmatter(read(f))
         rows.append(entry(fm.get("name", os.path.basename(os.path.dirname(f))), clean(fm.get("description",""), 260), os.path.dirname(f), repo))

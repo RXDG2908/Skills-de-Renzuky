@@ -4,7 +4,7 @@ Dos formas de buscar una skill:
 
 1. **Este archivo (`TEMAS.md`)** — mapa por *propósito*: ¿qué quieres hacer? (code, web,
    diseño, vídeo, audio, animación, contenido…). Te lleva a la carpeta/skill correcta.
-2. **[`CATALOG.md`](CATALOG.md)** — índice plano de las 6285 entradas. Haz Ctrl-F por
+2. **[`CATALOG.md`](CATALOG.md)** — índice plano de las 6308 entradas. Haz Ctrl-F por
    palabra clave y abre el `SKILL.md`/`DESIGN.md` de la ruta indicada.
 
 Y en cualquier proyecto, di **"usa skills"** para que se elija y aplique la mejor
@@ -144,16 +144,23 @@ Principios, tipografía cinética, Lottie, Motion.dev, GSAP, animación web/UI.
 ---
 
 ## 🎮 Juegos: Roblox
-Pelea, animación, efectos, físicas, sonido y sangre en Roblox Studio.
+Pelea, animación, efectos, físicas, sonido, sangre, NPC, partidas, modelos 3D, UI y miniaturas en Roblox Studio.
 
 | Carpeta | Tipo | Qué | Nº |
 |---|---|---|---|
-| [`rodesigner-roblox-skills/`](skills/rodesigner-roblox-skills/) | Skill | Combate y armas, game feel (audio + VFX), efectos divertidos, movimiento de personajes, audio | 5 |
-| [`studio-kits-roblox-skills/`](skills/studio-kits-roblox-skills/) | Skill | Con scripts listos: ragdoll, validar golpes, revisar animaciones, efectos de sonido | 4 |
+| [`roblox-get-started/`](skills/roblox-get-started/) | Tool+Skill | **Empieza aquí**: skill oficial de Roblox que conecta Studio con Claude (MCP) | 1 |
+| [`rodesigner-roblox-skills/`](skills/rodesigner-roblox-skills/) | Skill | Combate, game feel, efectos, movimiento, audio, cinemáticas, partidas y lobbies, NPC, UI móvil, flujo de trabajo completo, errores comunes, arte de tienda | 13 |
+| [`studio-kits-roblox-skills/`](skills/studio-kits-roblox-skills/) | Skill | Con scripts listos: ragdoll, golpes, animaciones, sonidos, rondas, vista/oído de NPC, colocar objetos, vehículos con ruta, loot, y pruebas (play test, fuzz de remotes, fugas de memoria) | 12 |
 | [`xyzin-r6-animation/`](skills/xyzin-r6-animation/) | Skill | Animación R6: combos M1, patadas, dashes, slams, armas | 1 |
 | [`animate-roblox-characters/`](skills/animate-roblox-characters/) | Tool+Skill | Animar personajes en Blender (necesita Blender MCP) | 1 |
 | [`roblox-game-feel/`](skills/roblox-game-feel/) | Skill | Sensación de impacto: golpes, cámara, sonido | 1 |
 | [`roblox-blood-fx/`](skills/roblox-blood-fx/) | Skill (propia) | Sangre estilizada: ráfagas, manchas que se borran, opción de apagarla, límites y etiquetas de madurez | 1 |
+| [`roblox-blender-creature/`](skills/roblox-blender-creature/) | Tool+Skill | Imagen → modelo 3D listo para Roblox (Blender MCP + Hunyuan3D-2) | 1 |
+| [`roblox-kitbash/`](skills/roblox-kitbash/) | Skill | Armas, torretas, vehículos y props por piezas, sin aspecto de cajas | 1 |
+| [`stud-ui-clean-roblox/`](skills/stud-ui-clean-roblox/) | Skill | UI estilo simulador con studs: tienda, HUD, rebirth, recompensas | 1 |
+| [`roblox-thumbnails/`](skills/roblox-thumbnails/) | Skill | Miniaturas e iconos según los juegos top (API Intelfy; Gemini para generar) | 1 |
+| [`roblox-gfx/`](skills/roblox-gfx/) | Tool+Skill | Renders GFX de avatares en Blender | 1 |
+| [`roblox-game-score/`](skills/roblox-game-score/) | Tool+Skill | Banda sonora propia en loops (necesita ACE-Step) | 1 |
 | [`scenario-skills/`](skills/scenario-skills/skills/game-engines/roblox/) | Skill | 14 `scenario-roblox-*`: gameplay, animación, VFX/audio, UI, datos, redes, rendimiento… | 14 |
 | [`awesome-gamedev-agent-skills/`](skills/awesome-gamedev-agent-skills/) | Skill | `roblox-physics`, `roblox-characters`, `roblox-networking`, `roblox-luau` y más | 8 |
 

@@ -1,0 +1,223 @@
+{
+  "kit_name": "crate_turret_kit",
+  "version": 2,
+  "_comment": "Illustrative template. It is the kit used in worked_example.md, so part names match that file. All numbers are starting defaults and examples, not measured values; change them for your game.",
+  "units": "studs",
+  "scale_note": "1 unit = 1 stud. A Roblox character is about 5 studs tall.",
+  "materials": {
+    "crate_wood": "SmoothPlastic, wood colour, used on crate-like bases",
+    "dark_metal": "Metal or DiamondPlate, dark grey, used on joints, heads, barrels and small parts",
+    "accent": "Neon, orange, used in one small place only"
+  },
+  "model_size_class": "small_prop",
+  "budget_table": {
+    "_comment": "One table for every size class. Same numbers as the budget table in SKILL.md and METHOD.md. Starting defaults the user may change, not measured laws. If the user's brief gives its own budget, the brief overrides this table; say so in the report.",
+    "small_prop": { "size_hint": "longest side under about 8 studs", "studio_parts": [5, 20], "mesh_triangles": [0, 1000] },
+    "medium": { "size_hint": "about 8 to 20 studs (turret, weapon, machine)", "studio_parts": [20, 60], "mesh_triangles": [1000, 5000] },
+    "large": { "size_hint": "over about 20 studs (vehicle, hero piece)", "studio_parts": [60, 150], "mesh_triangles": [5000, 15000] },
+    "character_organic": { "size_hint": "character, animal or other organic shape, any size (classed by type, not by length)", "studio_parts": [20, 60], "mesh_triangles": [1500, 5000] }
+  },
+  "budgets": {
+    "planned_model_parts": 12,
+    "class_max_parts": 20,
+    "distribution_hint": "about half on the focal part (barrel and head), a third on the mid body, the rest on the base",
+    "_comment": "planned_model_parts is what you tell the user before building. class_max_parts comes from budget_table. Report both and the number really used."
+  },
+  "parts": [
+    {
+      "name": "base_crate",
+      "role": "base",
+      "shape": "box",
+      "size": [3.0, 2.0, 3.0],
+      "origin": "bottom center",
+      "sockets": [
+        { "name": "top_mount", "position": [0, 2.0, 0], "accepts": ["swivel_ring"] }
+      ],
+      "budget": { "parts": 1, "triangles": 12 },
+      "material": "crate_wood",
+      "notes": "Wide, low, crate-like. Corner straps (strap_band) go on the four vertical corners."
+    },
+    {
+      "name": "base_drum",
+      "role": "base",
+      "shape": "upright cylinder",
+      "size": [2.8, 2.2, 2.8],
+      "origin": "bottom center",
+      "sockets": [
+        { "name": "top_mount", "position": [0, 2.2, 0], "accepts": ["swivel_ring"] }
+      ],
+      "budget": { "parts": 1, "triangles": 96 },
+      "material": "dark_metal",
+      "notes": "Second base shape. A Roblox cylinder lies along X by default, so rotate it to stand upright."
+    },
+    {
+      "name": "base_wedge",
+      "role": "base",
+      "shape": "block with sloped front",
+      "size": [3.4, 1.4, 3.4],
+      "origin": "bottom center",
+      "sockets": [
+        { "name": "top_mount", "position": [0, 1.4, 0], "accepts": ["swivel_ring"] }
+      ],
+      "budget": { "parts": 2, "triangles": 20 },
+      "material": "dark_metal",
+      "notes": "Third base shape: one Part plus one WedgePart for the sloped front. Gives a low, aggressive silhouette."
+    },
+    {
+      "name": "swivel_ring",
+      "role": "joint",
+      "shape": "flat cylinder",
+      "size": [1.6, 0.3, 1.6],
+      "origin": "bottom center, on the rotation axis",
+      "sockets": [
+        { "name": "bottom", "position": [0, 0, 0], "accepts": ["base_crate", "base_drum", "base_wedge"] },
+        { "name": "top_mount", "position": [0, 0.3, 0], "accepts": ["head_box"] }
+      ],
+      "budget": { "parts": 1, "triangles": 96 },
+      "material": "dark_metal",
+      "pivot_axis": "Y",
+      "notes": "Rotates with the head. Origin sits on the rotation axis."
+    },
+    {
+      "name": "head_box",
+      "role": "head",
+      "shape": "box",
+      "size": [1.8, 1.6, 2.4],
+      "origin": "bottom center, on the yaw axis",
+      "sockets": [
+        { "name": "bottom", "position": [0, 0, 0], "accepts": ["swivel_ring"] },
+        { "name": "barrel_mount", "position": [0, 0.8, -1.2], "accepts": ["barrel_thin", "barrel_twin", "nozzle_flare"] },
+        { "name": "light_mount", "position": [0, 1.6, 0.4], "accepts": ["accent_light"] },
+        { "name": "vent_mount", "position": [0, 0.8, 1.2], "accepts": ["vent_panel"] }
+      ],
+      "budget": { "parts": 1, "triangles": 12 },
+      "material": "dark_metal",
+      "notes": "Compact, narrower than the base. The back gets a vent so it is not a large flat face."
+    },
+    {
+      "name": "barrel_thin",
+      "role": "focal",
+      "shape": "long thin cylinder",
+      "size": [0.4, 0.4, 4.8],
+      "origin": "rear end center",
+      "sockets": [
+        { "name": "rear", "position": [0, 0, 0], "accepts": ["head_box"] },
+        { "name": "collar_1", "position": [0, 0, -1.2], "accepts": ["barrel_collar"] },
+        { "name": "collar_2", "position": [0, 0, -3.6], "accepts": ["barrel_collar"] },
+        { "name": "muzzle", "position": [0, 0, -4.8], "accepts": [] }
+      ],
+      "budget": { "parts": 1, "triangles": 96 },
+      "material": "dark_metal",
+      "notes": "Business end 1. Thin and long. Add collars instead of leaving one smooth tube."
+    },
+    {
+      "name": "barrel_twin",
+      "role": "focal",
+      "shape": "two thin cylinders with a spacer",
+      "size": [1.4, 0.4, 4.2],
+      "origin": "rear end center",
+      "sockets": [
+        { "name": "rear", "position": [0, 0, 0], "accepts": ["head_box"] },
+        { "name": "muzzle", "position": [0, 0, -4.2], "accepts": [] }
+      ],
+      "budget": { "parts": 3, "triangles": 204 },
+      "material": "dark_metal",
+      "notes": "Business end 2. Two tubes plus one spacer bar. Not used in worked_example.md."
+    },
+    {
+      "name": "nozzle_flare",
+      "role": "focal",
+      "shape": "flared nozzle",
+      "size": [1.0, 1.0, 2.0],
+      "origin": "rear end center",
+      "sockets": [
+        { "name": "rear", "position": [0, 0, 0], "accepts": ["head_box"] }
+      ],
+      "budget": { "parts": 2, "triangles": 192 },
+      "material": "dark_metal",
+      "notes": "Business end 3. A narrow cylinder plus a wider short cylinder at the tip. Not used in worked_example.md."
+    },
+    {
+      "name": "strap_band",
+      "role": "detail",
+      "shape": "thin plate",
+      "size": [0.15, 1.9, 0.4],
+      "origin": "bottom center",
+      "sockets": [],
+      "budget": { "parts": 1, "triangles": 12 },
+      "material": "dark_metal",
+      "notes": "Corner strap for crates, 0.1 studs shorter than the crate so its top and bottom faces are not coplanar with the crate. Use 4 on base_crate, one per vertical corner."
+    },
+    {
+      "name": "barrel_collar",
+      "role": "detail",
+      "shape": "short ring",
+      "size": [0.6, 0.6, 0.3],
+      "origin": "center",
+      "sockets": [],
+      "budget": { "parts": 1, "triangles": 96 },
+      "material": "dark_metal",
+      "notes": "Slightly wider than the barrel. Use 2 on barrel_thin at collar_1 and collar_2."
+    },
+    {
+      "name": "vent_panel",
+      "role": "detail",
+      "shape": "thin slotted plate",
+      "size": [0.9, 0.6, 0.1],
+      "origin": "center",
+      "sockets": [],
+      "budget": { "parts": 1, "triangles": 12 },
+      "material": "dark_metal",
+      "notes": "Breaks up the flat back of the head."
+    },
+    {
+      "name": "accent_light",
+      "role": "detail",
+      "shape": "small block",
+      "size": [0.35, 0.35, 0.35],
+      "origin": "bottom center",
+      "sockets": [],
+      "budget": { "parts": 1, "triangles": 12 },
+      "material": "accent",
+      "notes": "The one accent area. Only one per model."
+    }
+  ],
+  "assembly_order": [
+    "base_crate",
+    "swivel_ring",
+    "head_box",
+    "barrel_thin",
+    "strap_band",
+    "barrel_collar",
+    "vent_panel",
+    "accent_light"
+  ],
+  "example_model": {
+    "name": "CrateTurret",
+    "size_class": "small_prop",
+    "uses": {
+      "base_crate": 1,
+      "swivel_ring": 1,
+      "head_box": 1,
+      "barrel_thin": 1,
+      "strap_band": 4,
+      "barrel_collar": 2,
+      "vent_panel": 1,
+      "accent_light": 1
+    },
+    "parts_planned": 12,
+    "parts_used": 12,
+    "_comment": "Sum of uses times budget.parts. The three unused focal and base parts stay in the kit for the next models."
+  },
+  "blender_note": "In Blender a kit part is a named mesh object with its origin at its pivot and the custom property KitPart set to the kit part name; a socket is an Empty named socket_<partname>_<n> parented to the part. parts_used = the number of objects whose KitPart property is set.",
+  "checks": {
+    "overlap_at_sockets_studs": [0.05, 0.2],
+    "max_floating_parts": 0,
+    "pass_score": 4,
+    "max_fix_rounds": 3,
+    "max_fix_rounds_comment": "Round 0 = the first comparison and score (free). Each subsequent fix + re-score is one fix round. Max 3 fix rounds, counted in total for the whole model: blockout fix rounds and detail fix rounds share the same limit of 3.",
+    "approval_mode": "ask",
+    "approval_mode_allowed": ["ask", "no_questions"],
+    "approval_mode_comment": "ask = propose a missing part, show it, continue only after the user says OK (the default). no_questions = the user said 'no questions' or 'go ahead, no approvals': add the part, show it, and list it as new in the report. Set this from what the user said, never switch it yourself."
+  }
+}
