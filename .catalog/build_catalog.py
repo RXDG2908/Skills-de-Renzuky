@@ -598,6 +598,16 @@ for repo in ["jakubkrehel-skills", "refero-design", "superfuture-design-review",
         rows.append(entry(fm.get("name", os.path.basename(os.path.dirname(f))), clean(fm.get("description",""), 220), os.path.dirname(f), repo))
 total += len(rows); out.append("\n".join(rows) + "\n")
 
+# 50. roblox batch [2026-12-21]
+section("Roblox: combate, animación, VFX, ragdoll, audio, sangre (batch 2026-12-21)",
+        "rodesigner-roblox-skills (5 de 27, MIT), studio-kits-roblox-skills (4 de 39, MIT, con scripts), xyzin-r6-animation (MIT), animate-roblox-characters (Blender MCP, MIT), roblox-game-feel (MIT), roblox-blood-fx (autorada). Más Roblox en scenario-skills y awesome-gamedev-agent-skills.")
+rows = []
+for repo in ["rodesigner-roblox-skills", "studio-kits-roblox-skills", "xyzin-r6-animation", "animate-roblox-characters", "roblox-game-feel", "roblox-blood-fx"]:
+    for f in sorted(glob.glob(f"{BASE}/{repo}/**/SKILL.md", recursive=True)):
+        fm = frontmatter(read(f))
+        rows.append(entry(fm.get("name", os.path.basename(os.path.dirname(f))), clean(fm.get("description",""), 260), os.path.dirname(f), repo))
+total += len(rows); out.append("\n".join(rows) + "\n")
+
 out.insert(3,f"\n**Total: {total} entradas.**\n")
 
 io.open(f"{ROOT}/CATALOG.md", "w", encoding="utf-8").write("\n".join(out))

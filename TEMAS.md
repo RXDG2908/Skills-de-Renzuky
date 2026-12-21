@@ -4,7 +4,7 @@ Dos formas de buscar una skill:
 
 1. **Este archivo (`TEMAS.md`)** — mapa por *propósito*: ¿qué quieres hacer? (code, web,
    diseño, vídeo, audio, animación, contenido…). Te lleva a la carpeta/skill correcta.
-2. **[`CATALOG.md`](CATALOG.md)** — índice plano de las 5613 entradas. Haz Ctrl-F por
+2. **[`CATALOG.md`](CATALOG.md)** — índice plano de las 6285 entradas. Haz Ctrl-F por
    palabra clave y abre el `SKILL.md`/`DESIGN.md` de la ruta indicada.
 
 Y en cualquier proyecto, di **"usa skills"** para que se elija y aplique la mejor
@@ -140,6 +140,22 @@ Principios, tipografía cinética, Lottie, Motion.dev, GSAP, animación web/UI.
 | [`emilkowalski-skills/`](skills/emilkowalski-skills/) | Skill | Craft de animación/UI (Vercel, Sonner/Vaul, animations.dev) — `emil-design-eng`, `ask-emil` elige la skill | 20 |
 | [`motion-design-skill/`](skills/motion-design-skill/) | Skill | Animación consciente de Lottie/dotLottie (LottieFiles) | 1 |
 | [`motion-dev-animations-skill/`](skills/motion-dev-animations-skill/) | Skill | Motion.dev (sucesor de Framer Motion): React/Next/Svelte/Astro, 120fps GPU | 1 |
+
+---
+
+## 🎮 Juegos: Roblox
+Pelea, animación, efectos, físicas, sonido y sangre en Roblox Studio.
+
+| Carpeta | Tipo | Qué | Nº |
+|---|---|---|---|
+| [`rodesigner-roblox-skills/`](skills/rodesigner-roblox-skills/) | Skill | Combate y armas, game feel (audio + VFX), efectos divertidos, movimiento de personajes, audio | 5 |
+| [`studio-kits-roblox-skills/`](skills/studio-kits-roblox-skills/) | Skill | Con scripts listos: ragdoll, validar golpes, revisar animaciones, efectos de sonido | 4 |
+| [`xyzin-r6-animation/`](skills/xyzin-r6-animation/) | Skill | Animación R6: combos M1, patadas, dashes, slams, armas | 1 |
+| [`animate-roblox-characters/`](skills/animate-roblox-characters/) | Tool+Skill | Animar personajes en Blender (necesita Blender MCP) | 1 |
+| [`roblox-game-feel/`](skills/roblox-game-feel/) | Skill | Sensación de impacto: golpes, cámara, sonido | 1 |
+| [`roblox-blood-fx/`](skills/roblox-blood-fx/) | Skill (propia) | Sangre estilizada: ráfagas, manchas que se borran, opción de apagarla, límites y etiquetas de madurez | 1 |
+| [`scenario-skills/`](skills/scenario-skills/skills/game-engines/roblox/) | Skill | 14 `scenario-roblox-*`: gameplay, animación, VFX/audio, UI, datos, redes, rendimiento… | 14 |
+| [`awesome-gamedev-agent-skills/`](skills/awesome-gamedev-agent-skills/) | Skill | `roblox-physics`, `roblox-characters`, `roblox-networking`, `roblox-luau` y más | 8 |
 
 ---
 

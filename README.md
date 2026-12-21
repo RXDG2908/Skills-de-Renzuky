@@ -25,7 +25,7 @@ Two ways to find a skill:
 - **[`TEMAS.md`](TEMAS.md)** — topic map by *purpose* (code, web, design, video, audio,
   animation, 2D characters, image, content/social, ads, docs, automation, reference).
   Start here when you know *what you want to do*.
-- **[`CATALOG.md`](CATALOG.md)** — flat one-line index of all 6272 entries (skills +
+- **[`CATALOG.md`](CATALOG.md)** — flat one-line index of all 6285 entries (skills +
   design-systems + templates). Grep it by keyword, then open the `SKILL.md` / `DESIGN.md`
   at the path shown. Regenerate with `python .catalog/build_catalog.py`.
 
@@ -138,6 +138,12 @@ skill was extracted, and using it for real may require that tool installed/runni
 | [`minecraft-mod-builder/`](skills/minecraft-mod-builder/) | Skill | Step-by-step first-mod guide, Fabric or NeoForge (Riloox) | 1 | 75K |
 | [`sourcepawn-l4d2/`](skills/sourcepawn-l4d2/) | Skill | Left 4 Dead 2 SourceMod plugins: write/review/debug/compile, Left4DHooks refs (Mart-User, GPL-3.0) — pairs with the `l4d2` MCP for live server testing | 1 | 5.7M |
 | [`awesome-gamedev-agent-skills/`](skills/awesome-gamedev-agent-skills/) | Skill | Game dev by engine: Godot (15), Unity (8), Roblox/Luau, more (gamedev-skills, Apache-2.0) | 78 | 4.2M |
+| [`rodesigner-roblox-skills/`](skills/rodesigner-roblox-skills/) | Skill | Roblox: `roblox-combat-tools`, `roblox-feel-audio-vfx`, `roblox-fun-effects`, `roblox-character-motion`, `roblox-audio` — 5 of 27, the rest overlapped (RoDesignerAI, MIT) | 5 | 4.9M |
+| [`studio-kits-roblox-skills/`](skills/studio-kits-roblox-skills/) | Skill | Roblox with ready scripts: `roblox-ragdoll`, `roblox-hit-check`, `roblox-anim-check`, `roblox-sound-effects` — 4 of 39 (studio-kits, MIT) | 4 | 73K |
+| [`xyzin-r6-animation/`](skills/xyzin-r6-animation/) | Skill | Roblox R6 animation: M1 chains, kicks, dashes, slams, weapon sets, locomotion; Python/Blender toolkit (XyzinNyan, MIT) | 1 | 1.4M |
+| [`animate-roblox-characters/`](skills/animate-roblox-characters/) | Tool+Skill | Full Roblox character animation in Blender — **needs Blender + Blender MCP**; its add-on zip is not in git (dillydog580, MIT) | 1 | 531K |
+| [`roblox-game-feel/`](skills/roblox-game-feel/) | Skill | Roblox hit feedback, camera shake, sound cues, accessibility review (guus6457, MIT) | 1 | 20K |
+| [`roblox-blood-fx/`](skills/roblox-blood-fx/) | Skill (authored) | Stylized Roblox blood: bursts, fading splats, off switch, mobile limits, maturity-label table | 1 | 20K |
 | [`claude-video/`](skills/claude-video/) | Skill | `watch`: download a video (yt-dlp), extract frames + transcript so Claude can analyze it (bradautomates, MIT) — needs yt-dlp + ffmpeg | 1 | 557K |
 | [`ykdojo-yt-dlp/`](skills/ykdojo-yt-dlp/) | Skill | yt-dlp: video, audio, subtitles from YouTube and 1000+ sites (ykdojo/safeclaw) | 1 | 4K |
 | [`daymade-claude-code-skills/`](skills/daymade-claude-code-skills/) | Skill | 121 mixed skills incl. `youtube-downloader` (HLS, transcripts), `video-comparer` (daymade, MIT) | 121 | 34M |
