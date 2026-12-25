@@ -1,0 +1,445 @@
+{
+ "fps": 30,
+ "duration": 0.8,
+ "w": 900,
+ "h": 760,
+ "margin": 1.12,
+ "plain": true,
+ "preview": false,
+ "views": {
+  "left": [
+   -1.0,
+   0.0,
+   0.08
+  ]
+ },
+ "properties": {
+  "ARM_IK_FK.L": 0.0,
+  "ARM_IK_FK.R": 0.0,
+  "LEG_IK_FK.L": 0.0,
+  "LEG_IK_FK.R": 0.0
+ },
+ "name": "roundhouse - pass 1 (first draft)",
+ "keyframes": [
+  {
+   "t": 0.0,
+   "ease": "linear",
+   "_note": "guard",
+   "bones": {
+    "TORSO": {
+     "rot": [
+      0,
+      -12,
+      0
+     ]
+    },
+    "UpTorso": {
+     "rot": [
+      0,
+      -14,
+      0
+     ]
+    },
+    "HEAD": {
+     "rot": [
+      0,
+      16,
+      0
+     ]
+    },
+    "ROOT": {
+     "loc": [
+      0,
+      0,
+      0
+     ]
+    },
+    "FK_UpperLeg.R": {
+     "rot": [
+      12,
+      0,
+      8
+     ]
+    },
+    "FK_LowerLeg.R": {
+     "rot": [
+      -6,
+      0,
+      0
+     ]
+    },
+    "FK_Foot.R": {
+     "rot": [
+      -6,
+      0,
+      0
+     ]
+    },
+    "FK_UpperLeg.L": {
+     "rot": [
+      -10,
+      0,
+      -6
+     ]
+    },
+    "FK_LowerLeg.L": {
+     "rot": [
+      8,
+      0,
+      0
+     ]
+    },
+    "FK_Foot.L": {
+     "rot": [
+      2,
+      0,
+      0
+     ]
+    },
+    "FK_UpperArm.R": {
+     "rot": [
+      -40,
+      0,
+      -20
+     ]
+    },
+    "FK_LowerArm.R": {
+     "rot": [
+      -70,
+      0,
+      0
+     ]
+    },
+    "FK_UpperArm.L": {
+     "rot": [
+      -34,
+      0,
+      18
+     ]
+    },
+    "FK_LowerArm.L": {
+     "rot": [
+      -72,
+      0,
+      0
+     ]
+    }
+   }
+  },
+  {
+   "t": 0.4,
+   "ease": "linear",
+   "_note": "chamber, no coil before it: body turns as one block, arms dropped, support leg locked",
+   "bones": {
+    "TORSO": {
+     "rot": [
+      0,
+      6,
+      0
+     ]
+    },
+    "UpTorso": {
+     "rot": [
+      0,
+      0,
+      0
+     ]
+    },
+    "HEAD": {
+     "rot": [
+      0,
+      0,
+      0
+     ]
+    },
+    "ROOT": {
+     "loc": [
+      0,
+      0,
+      0
+     ]
+    },
+    "FK_UpperArm.R": {
+     "rot": [
+      -6,
+      0,
+      -10
+     ]
+    },
+    "FK_LowerArm.R": {
+     "rot": [
+      -8,
+      0,
+      0
+     ]
+    },
+    "FK_UpperArm.L": {
+     "rot": [
+      -6,
+      0,
+      10
+     ]
+    },
+    "FK_LowerArm.L": {
+     "rot": [
+      -8,
+      0,
+      0
+     ]
+    },
+    "FK_UpperLeg.L": {
+     "rot": [
+      0,
+      0,
+      -6
+     ]
+    },
+    "FK_LowerLeg.L": {
+     "rot": [
+      0,
+      0,
+      0
+     ]
+    },
+    "FK_Foot.L": {
+     "rot": [
+      0,
+      0,
+      0
+     ]
+    },
+    "FK_UpperLeg.R": {
+     "rot": [
+      -108,
+      0,
+      14
+     ]
+    },
+    "FK_LowerLeg.R": {
+     "rot": [
+      110,
+      0,
+      0
+     ]
+    },
+    "FK_Foot.R": {
+     "rot": [
+      -34,
+      0,
+      0
+     ]
+    }
+   }
+  },
+  {
+   "t": 0.733,
+   "ease": "linear",
+   "_note": "contact arrives late at constant speed, no lean back",
+   "bones": {
+    "TORSO": {
+     "rot": [
+      0,
+      26,
+      0
+     ]
+    },
+    "UpTorso": {
+     "rot": [
+      0,
+      0,
+      0
+     ]
+    },
+    "HEAD": {
+     "rot": [
+      0,
+      0,
+      0
+     ]
+    },
+    "ROOT": {
+     "loc": [
+      0,
+      0,
+      0
+     ]
+    },
+    "FK_UpperArm.R": {
+     "rot": [
+      -6,
+      0,
+      -10
+     ]
+    },
+    "FK_LowerArm.R": {
+     "rot": [
+      -8,
+      0,
+      0
+     ]
+    },
+    "FK_UpperArm.L": {
+     "rot": [
+      -6,
+      0,
+      10
+     ]
+    },
+    "FK_LowerArm.L": {
+     "rot": [
+      -8,
+      0,
+      0
+     ]
+    },
+    "FK_UpperLeg.L": {
+     "rot": [
+      0,
+      0,
+      -6
+     ]
+    },
+    "FK_LowerLeg.L": {
+     "rot": [
+      0,
+      0,
+      0
+     ]
+    },
+    "FK_Foot.L": {
+     "rot": [
+      0,
+      0,
+      0
+     ]
+    },
+    "FK_UpperLeg.R": {
+     "rot": [
+      -132,
+      0,
+      8
+     ]
+    },
+    "FK_LowerLeg.R": {
+     "rot": [
+      4,
+      0,
+      0
+     ]
+    },
+    "FK_Foot.R": {
+     "rot": [
+      -56,
+      0,
+      0
+     ]
+    }
+   }
+  },
+  {
+   "t": 0.8,
+   "ease": "linear",
+   "_note": "snaps back to guard in two frames",
+   "bones": {
+    "TORSO": {
+     "rot": [
+      0,
+      -12,
+      0
+     ]
+    },
+    "UpTorso": {
+     "rot": [
+      0,
+      -14,
+      0
+     ]
+    },
+    "HEAD": {
+     "rot": [
+      0,
+      16,
+      0
+     ]
+    },
+    "ROOT": {
+     "loc": [
+      0,
+      0,
+      0
+     ]
+    },
+    "FK_UpperLeg.R": {
+     "rot": [
+      12,
+      0,
+      8
+     ]
+    },
+    "FK_LowerLeg.R": {
+     "rot": [
+      -6,
+      0,
+      0
+     ]
+    },
+    "FK_Foot.R": {
+     "rot": [
+      -6,
+      0,
+      0
+     ]
+    },
+    "FK_UpperLeg.L": {
+     "rot": [
+      -10,
+      0,
+      -6
+     ]
+    },
+    "FK_LowerLeg.L": {
+     "rot": [
+      8,
+      0,
+      0
+     ]
+    },
+    "FK_Foot.L": {
+     "rot": [
+      2,
+      0,
+      0
+     ]
+    },
+    "FK_UpperArm.R": {
+     "rot": [
+      -40,
+      0,
+      -20
+     ]
+    },
+    "FK_LowerArm.R": {
+     "rot": [
+      -70,
+      0,
+      0
+     ]
+    },
+    "FK_UpperArm.L": {
+     "rot": [
+      -34,
+      0,
+      18
+     ]
+    },
+    "FK_LowerArm.L": {
+     "rot": [
+      -72,
+      0,
+      0
+     ]
+    }
+   }
+  }
+ ]
+}

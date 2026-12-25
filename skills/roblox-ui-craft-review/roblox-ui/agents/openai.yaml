@@ -1,0 +1,7 @@
+interface:
+  display_name: "Roblox UI"
+  short_description: "Build Roblox UI that does not look AI-generated"
+  default_prompt: "Use $roblox-ui to inspect this project's UI, write a design brief, and upgrade it without breaking existing behavior."
+
+policy:
+  allow_implicit_invocation: true

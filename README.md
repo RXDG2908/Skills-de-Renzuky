@@ -25,7 +25,7 @@ Two ways to find a skill:
 - **[`TEMAS.md`](TEMAS.md)** — topic map by *purpose* (code, web, design, video, audio,
   animation, 2D characters, image, content/social, ads, docs, automation, reference).
   Start here when you know *what you want to do*.
-- **[`CATALOG.md`](CATALOG.md)** — flat one-line index of all 6308 entries (skills +
+- **[`CATALOG.md`](CATALOG.md)** — flat one-line index of all 6347 entries (skills +
   design-systems + templates). Grep it by keyword, then open the `SKILL.md` / `DESIGN.md`
   at the path shown. Regenerate with `python .catalog/build_catalog.py`.
 
@@ -145,6 +145,21 @@ skill was extracted, and using it for real may require that tool installed/runni
 | [`animate-roblox-characters/`](skills/animate-roblox-characters/) | Tool+Skill | Full Roblox character animation in Blender — **needs Blender + Blender MCP**; its add-on zip is not in git (dillydog580, MIT) | 1 | 531K |
 | [`roblox-game-feel/`](skills/roblox-game-feel/) | Skill | Roblox hit feedback, camera shake, sound cues, accessibility review (guus6457, MIT) | 1 | 20K |
 | [`roblox-blood-fx/`](skills/roblox-blood-fx/) | Skill (authored) | Stylized Roblox blood: bursts, fading splats, off switch, mobile limits, maturity-label table | 1 | 20K |
+| [`roblox-vfxmith/`](skills/roblox-vfxmith/) | Tool+Skill | Roblox VFX: make, find (1,927 real open-source effects with layer values), replicate, scan downloaded packs for backdoors (Frxctured, MIT) | 6 | 42.1M |
+| [`roblox-vfx-animation/`](skills/roblox-vfx-animation/) | Skill | Roblox VFX synced with R6/R15/creature animation: slashes, impacts, hitstop, flipbooks, prefab pack (KanzeroG, MIT) | 1 | 2.3M |
+| [`roblox-vfx-v2/`](skills/roblox-vfx-v2/) | Tool+Skill | Anime-style Roblox VFX built in a browser simulator, exported as a Studio kit — needs Python, Blender for meshes (1nird, free licence: do not sell) | 1 | 1.3M |
+| [`roblox-moon-animator/`](skills/roblox-moon-animator/) | Skill | Roblox animation with Moon Animator 2: rig analysis, planning, export, Luau integration (japalarp-creator, MIT) | 1 | 38K |
+| [`roblox-r15-animator/`](skills/roblox-r15-animator/) | Tool+Skill | Roblox R15 moves made in Blender one at a time, with a preview to approve — **needs Blender** (JLKunakorn, MIT) | 1 | 661K |
+| [`roblox-animation-critic/`](skills/roblox-animation-critic/) | Skill | Reviews a Roblox animation frame by frame and fixes stiff poses and timing (1nird, free licence: do not sell) | 1 | 173K |
+| [`flowrpot-roblox-skills/`](skills/flowrpot-roblox-skills/) | Tool+Skill | Roblox part-built creatures and props: model, rig, animate, cinematics (Flowerpotqq, MIT) | 3 | 972K |
+| [`roblox-ui-craft-review/`](skills/roblox-ui-craft-review/) | Skill | Roblox UI that does not look AI-made, plus an adversarial UI review (isaiahagi, MIT) | 2 | 145K |
+| [`roblox-gui-reference/`](skills/roblox-gui-reference/) | Skill | Reference-exact Roblox UI through the Studio MCP, with layout comparison and device checks (V1yn1, MIT) | 1 | 61K |
+| [`roblox-ui-scaled/`](skills/roblox-ui-scaled/) | Skill | Clean, organized, correctly scaled Roblox UI with current engine features (eitan-campbell, MIT) | 1 | 25K |
+| [`figma-to-roblox-ui/`](skills/figma-to-roblox-ui/) | Skill | Figma frames to Roblox Studio GUI, scale-only layout (xtrair, MIT) | 1 | 25K |
+| [`voxel-skills/`](skills/voxel-skills/) | Skill | Roblox voxel creatures, weapons and objects made of small stud cubes, with animation, VFX and SFX (Likecheese67, MIT) | 6 | 14.6M |
+| [`el4cteo-roblox-skills/`](skills/el4cteo-roblox-skills/) | Skill | Roblox input, text chat, teleport and matchmaking, analytics and live ops, Open Cloud, testing, code review — 7 of 23 (EL4CTEO, MIT) | 7 | 79K |
+| [`reliasdomi-roblox-agent-skills/`](skills/reliasdomi-roblox-agent-skills/) | Skill | Roblox economy simulation, first-session funnel, market research, headless tests, mobile touch QA — 5 of 12 (reliasdomi, MIT) | 5 | 73K |
+| [`ashexplained-roblox-skills/`](skills/ashexplained-roblox-skills/) | Skill | Roblox Creator Store model security audit and policy compliance — 2 of 40 (AshExplained, MIT) | 2 | 8K |
 | [`roblox-blender-creature/`](skills/roblox-blender-creature/) | Tool+Skill | Reference image → Roblox-ready 3D model — **needs Blender MCP + Hunyuan3D-2 (NVIDIA GPU)** (VynoxGames, MIT) | 1 | 44K |
 | [`roblox-kitbash/`](skills/roblox-kitbash/) | Skill | Roblox weapons, turrets, vehicles, props from a reusable parts kit, not boxy (IloveCreatingSkills, MIT) | 1 | 100K |
 | [`stud-ui-clean-roblox/`](skills/stud-ui-clean-roblox/) | Skill | Stud/simulator-style Roblox UI kit with tested Luau: shop, HUD, rebirth, daily rewards (TemporaryLooker22, MIT) | 1 | 4.9M |

@@ -600,10 +600,12 @@ total += len(rows); out.append("\n".join(rows) + "\n")
 
 # 50. roblox batch [2026-12-21]
 section("Roblox: combate, animación, VFX, audio, sangre, NPC, partidas, cinemáticas, modelos 3D, UI, miniaturas (batch 2026-12-21)",
-        "roblox-get-started (oficial de Roblox: conecta Studio por MCP). rodesigner-roblox-skills (13 de 27, MIT), studio-kits-roblox-skills (12 de 39, MIT, con scripts), xyzin-r6-animation (MIT), animate-roblox-characters (Blender MCP, MIT), roblox-game-feel (MIT), roblox-blood-fx (autorada). Modelos/arte: roblox-blender-creature, roblox-kitbash, roblox-gfx, roblox-thumbnails (API Intelfy + Gemini). UI: stud-ui-clean-roblox. Música: roblox-game-score (MIT). Más Roblox en scenario-skills y awesome-gamedev-agent-skills.")
+        "roblox-get-started (oficial de Roblox: conecta Studio por MCP). rodesigner-roblox-skills (13 de 27, MIT), studio-kits-roblox-skills (12 de 39, MIT, con scripts), xyzin-r6-animation (MIT), animate-roblox-characters (Blender MCP, MIT), roblox-game-feel (MIT), roblox-blood-fx (autorada). Modelos/arte: roblox-blender-creature, roblox-kitbash, roblox-gfx, roblox-thumbnails (API Intelfy + Gemini). UI: stud-ui-clean-roblox. Música: roblox-game-score (MIT). VFX: roblox-vfxmith (6 skills, 1.927 efectos de referencia, MIT), roblox-vfx-animation (VFX + animación, MIT), roblox-vfx-v2 (simulador en navegador, licencia libre: no vender). [2026-12-24] Animación: roblox-moon-animator, roblox-r15-animator (Blender), roblox-animation-critic, flowrpot-roblox-skills. UI: roblox-ui-craft-review, roblox-gui-reference, roblox-ui-scaled, figma-to-roblox-ui. Vóxel: voxel-skills. Sistemas: el4cteo-, reliasdomi- y ashexplained-roblox-skills (subconjuntos, MIT). Más Roblox en scenario-skills y awesome-gamedev-agent-skills.")
 rows = []
 for repo in ["roblox-get-started", "rodesigner-roblox-skills", "studio-kits-roblox-skills", "xyzin-r6-animation", "animate-roblox-characters", "roblox-game-feel", "roblox-blood-fx",
-             "roblox-blender-creature", "roblox-kitbash", "stud-ui-clean-roblox", "roblox-thumbnails", "roblox-gfx", "roblox-game-score"]:
+             "roblox-blender-creature", "roblox-kitbash", "stud-ui-clean-roblox", "roblox-thumbnails", "roblox-gfx", "roblox-game-score",
+             "roblox-vfxmith", "roblox-vfx-animation", "roblox-vfx-v2",
+             "roblox-moon-animator", "roblox-r15-animator", "roblox-animation-critic", "flowrpot-roblox-skills", "roblox-ui-craft-review", "roblox-gui-reference", "roblox-ui-scaled", "figma-to-roblox-ui", "voxel-skills", "el4cteo-roblox-skills", "reliasdomi-roblox-agent-skills", "ashexplained-roblox-skills"]:
     for f in sorted(glob.glob(f"{BASE}/{repo}/**/SKILL.md", recursive=True)):
         fm = frontmatter(read(f))
         rows.append(entry(fm.get("name", os.path.basename(os.path.dirname(f))), clean(fm.get("description",""), 260), os.path.dirname(f), repo))

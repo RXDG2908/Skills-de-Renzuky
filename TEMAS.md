@@ -4,7 +4,7 @@ Dos formas de buscar una skill:
 
 1. **Este archivo (`TEMAS.md`)** — mapa por *propósito*: ¿qué quieres hacer? (code, web,
    diseño, vídeo, audio, animación, contenido…). Te lleva a la carpeta/skill correcta.
-2. **[`CATALOG.md`](CATALOG.md)** — índice plano de las 6308 entradas. Haz Ctrl-F por
+2. **[`CATALOG.md`](CATALOG.md)** — índice plano de las 6347 entradas. Haz Ctrl-F por
    palabra clave y abre el `SKILL.md`/`DESIGN.md` de la ruta indicada.
 
 Y en cualquier proyecto, di **"usa skills"** para que se elija y aplique la mejor
@@ -155,6 +155,21 @@ Pelea, animación, efectos, físicas, sonido, sangre, NPC, partidas, modelos 3D,
 | [`animate-roblox-characters/`](skills/animate-roblox-characters/) | Tool+Skill | Animar personajes en Blender (necesita Blender MCP) | 1 |
 | [`roblox-game-feel/`](skills/roblox-game-feel/) | Skill | Sensación de impacto: golpes, cámara, sonido | 1 |
 | [`roblox-blood-fx/`](skills/roblox-blood-fx/) | Skill (propia) | Sangre estilizada: ráfagas, manchas que se borran, opción de apagarla, límites y etiquetas de madurez | 1 |
+| [`roblox-vfxmith/`](skills/roblox-vfxmith/) | Tool+Skill | VFX: crear, buscar entre 1.927 efectos reales, copiar una referencia y revisar packs descargados (backdoors) | 6 |
+| [`roblox-vfx-animation/`](skills/roblox-vfx-animation/) | Skill | VFX sincronizados con animación R6/R15: slashes, impactos, hitstop, flipbooks | 1 |
+| [`roblox-vfx-v2/`](skills/roblox-vfx-v2/) | Tool+Skill | VFX estilo anime en un simulador de navegador, luego se exporta a Studio | 1 |
+| [`roblox-moon-animator/`](skills/roblox-moon-animator/) | Skill | Animar con Moon Animator 2: plan, exportar e integrar en el juego | 1 |
+| [`roblox-r15-animator/`](skills/roblox-r15-animator/) | Tool+Skill | Golpes, patadas y esquivas R15 en Blender, con vista previa para aprobar | 1 |
+| [`roblox-animation-critic/`](skills/roblox-animation-critic/) | Skill | Revisa animaciones frame a frame y corrige poses rígidas y tiempos | 1 |
+| [`flowrpot-roblox-skills/`](skills/flowrpot-roblox-skills/) | Tool+Skill | Criaturas y props por piezas: modelar, animar y hacer cinemáticas | 3 |
+| [`roblox-ui-craft-review/`](skills/roblox-ui-craft-review/) | Skill | UI que no parece hecha por IA, y una revisión crítica de la UI | 2 |
+| [`roblox-gui-reference/`](skills/roblox-gui-reference/) | Skill | Copiar una referencia de UI con precisión y comprobarla en varios dispositivos | 1 |
+| [`roblox-ui-scaled/`](skills/roblox-ui-scaled/) | Skill | UI ordenada que escala bien en móvil, tablet, PC y consola | 1 |
+| [`figma-to-roblox-ui/`](skills/figma-to-roblox-ui/) | Skill | Pasar diseños de Figma a la UI de Studio | 1 |
+| [`voxel-skills/`](skills/voxel-skills/) | Skill | Criaturas, armas y objetos de cubos con studs, con animación, efectos y sonido | 6 |
+| [`el4cteo-roblox-skills/`](skills/el4cteo-roblox-skills/) | Skill | Controles, chat, teletransporte y matchmaking, analíticas, Open Cloud, pruebas y revisión de código | 7 |
+| [`reliasdomi-roblox-agent-skills/`](skills/reliasdomi-roblox-agent-skills/) | Skill | Simular la economía, primer minuto del jugador, estudio de mercado, pruebas sin Studio y en móvil | 5 |
+| [`ashexplained-roblox-skills/`](skills/ashexplained-roblox-skills/) | Skill | Revisar la seguridad de modelos de la Creator Store y cumplir las políticas de Roblox | 2 |
 | [`roblox-blender-creature/`](skills/roblox-blender-creature/) | Tool+Skill | Imagen → modelo 3D listo para Roblox (Blender MCP + Hunyuan3D-2) | 1 |
 | [`roblox-kitbash/`](skills/roblox-kitbash/) | Skill | Armas, torretas, vehículos y props por piezas, sin aspecto de cajas | 1 |
 | [`stud-ui-clean-roblox/`](skills/stud-ui-clean-roblox/) | Skill | UI estilo simulador con studs: tienda, HUD, rebirth, recompensas | 1 |

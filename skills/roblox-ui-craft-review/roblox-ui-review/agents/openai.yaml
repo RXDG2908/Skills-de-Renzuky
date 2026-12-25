@@ -1,0 +1,7 @@
+interface:
+  display_name: "Roblox UI Review"
+  short_description: "Strict, scored audit of Roblox UI"
+  default_prompt: "Use $roblox-ui-review to audit the Roblox UI in this project. Do not edit; report located findings and a verdict."
+
+policy:
+  allow_implicit_invocation: true

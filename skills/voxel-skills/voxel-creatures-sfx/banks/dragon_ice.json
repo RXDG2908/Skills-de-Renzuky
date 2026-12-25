@@ -1,0 +1,74 @@
+{"reach": 16, "gain": 1.9, "wide": 0.6, "size": 1, "hold": 0.95, "every": [7, 13], "voice": {"low": 4, "mid": 0, "high": -1, "decay": 2.2, "wet": -12},
+ "events": {
+  "idle": [
+   {"id": 9113984056, "rms": 0.014, "level": -33, "pitch": 0.85, "loop": true, "fin": 1, "fout": 0.6, "on": "Mouth", "note": "deep monster breathing"},
+   {"id": 9112777512, "rms": 0.101, "level": -38, "pitch": 0.9, "loop": true, "fin": 1.5, "fout": 1, "note": "energy under the skin"}
+  ],
+  "call": [
+   {"ids": [9125469893, 9125470992, 9113971531], "rms": 0.08, "level": -25, "pitch": 0.75, "vary": 0.08, "fout": 0.4, "on": "Mouth", "voice": true, "note": "lion growl, lower"}
+  ],
+  "step": [
+   {"ids": [9114080709, 9114078861, 9114080407, 9114081009], "rms": 0.05, "level": -22, "pitch": 0.95, "vary": 0.08, "on": "Feet", "note": "dinosaur footsteps"},
+   {"ids": [9114857473, 9114857626], "rms": 0.12, "level": -26, "from": 0.4, "len": 0.5, "fout": 0.3, "pitch": 1.1, "vary": 0.15, "on": "Feet", "note": "ice under the claws"}
+  ],
+  "run": [
+   {"ids": [9116476844, 9116480331, 9116476627, 9116477297, 9116478399], "rms": 0.13, "level": -19, "from": 0.04, "len": 0.5, "fout": 0.35, "pitch": 1.1, "vary": 0.06, "on": "Feet", "note": "massive footstep, short"},
+   {"ids": [9114857473, 9114857626], "rms": 0.13, "level": -30, "from": 0.5, "len": 0.3, "fout": 0.22, "pitch": 1.1, "vary": 0.1, "on": "Feet", "note": "ice under the claws"}
+  ],
+  "run_2": [
+   {"ids": [9114080709, 9114078861, 9114080407, 9114081009], "rms": 0.05, "level": -26, "len": 0.35, "fout": 0.2, "pitch": 1.1, "vary": 0.08, "on": "Feet", "note": "second foot of the pair, only a touch"}
+  ],
+  "flap": [
+   {"ids": [9120775341, 9120776259, 9120775777, 9120776674, 9120776257, 9120775287, 9120776015, 9120775766, 9120775575], "rms": 0.064, "level": -17, "from": 0.05, "len": 0.6, "fout": 0.3, "pitch": 0.78, "vary": 0.07, "note": "big wing, the push down"},
+   {"ids": [9120775575, 9120775766, 9120776015, 9120775287, 9120776257, 9120776674, 9120775777, 9120776259, 9120775341], "rms": 0.064, "level": -19, "at": 0.4, "from": 0.95, "len": 0.5, "fin": 0.05, "fout": 0.25, "pitch": 0.9, "vary": 0.07, "note": "the same wing folding back up"},
+   {"ids": [9125442175, 9125442301, 9113840530], "rms": 0.06, "level": -25, "from": 0.6, "len": 0.75, "fin": 0.12, "fout": 0.4, "pitch": 0.85, "vary": 0.1, "note": "air rushing past"},
+   {"ids": [9117235033, 9117234750, 9117235915], "rms": 0.12, "level": -23, "from": 0.62, "len": 0.6, "fin": 0.04, "fout": 0.35, "pitch": 0.8, "vary": 0.08, "note": "canvas filling with air, weight"}
+  ],
+  "roar": [
+   {"id": 9120048136, "rms": 0.286, "level": -15, "from": 0.3, "len": 2.5, "fin": 0.05, "fout": 0.7, "pitch": 0.62, "on": "Mouth", "voice": true, "note": "tiger roar, body of the voice"},
+   {"id": 9126101025, "rms": 0.165, "level": -14, "from": 0.2, "len": 2.6, "fin": 0.05, "fout": 0.6, "pitch": 0.85, "on": "Mouth", "voice": true, "note": "thunder with lion, weight"},
+   {"id": 9113980512, "rms": 0.094, "level": -21, "at": 0.12, "len": 2.1, "fin": 0.15, "fout": 0.6, "pitch": 0.8, "on": "Mouth", "voice": true, "note": "monster shriek, edge"}
+  ],
+  "breath": [
+   {"id": 9126102694, "rms": 0.202, "level": -18, "from": 0.25, "len": 0.98, "fin": 0.8, "fout": 0.05, "pitch": 1.1, "on": "Mouth", "note": "air and energy sucked in"},
+   {"id": 9116303194, "rms": 0.114, "level": -22, "len": 0.95, "fin": 0.3, "fout": 0.1, "pitch": 0.7, "on": "Mouth", "voice": true, "note": "lion fills its lungs"},
+   {"id": 9114858775, "rms": 0.09, "level": -27, "from": 3.7, "len": 0.95, "fin": 0.4, "fout": 0.1, "pitch": 1.3, "on": "Mouth", "note": "frost growing"},
+   {"id": 9125484367, "rms": 0.155, "level": -13, "at": 0.93, "len": 2.4, "fout": 1.4, "pitch": 0.95, "on": "Feet", "note": "strike: deep boom"},
+   {"id": 9114858583, "rms": 0.206, "level": -14, "at": 0.93, "from": 0.15, "len": 1.8, "fout": 0.8, "pitch": 0.85, "on": "Feet", "note": "strike: ice block splits"},
+   {"id": 9114032006, "rms": 0.127, "level": -20, "at": 0.94, "pitch": 0.8, "fout": 0.4, "on": "Feet", "note": "strike: glassy edge, what a phone can play"},
+   {"id": 9116302511, "rms": 0.162, "level": -14, "at": 0.93, "from": 0.05, "len": 1.6, "fout": 0.7, "pitch": 0.6, "on": "Mouth", "voice": true, "note": "strike: short roar"},
+   {"id": 9126100301, "rms": 0.162, "level": -22, "at": 1.3, "from": 0.6, "len": 2.6, "loop": true, "fin": 0.5, "fout": 0.3, "pitch": 0.8, "on": "Mouth", "voice": true, "note": "throat under the breath"},
+   {"id": 9125742111, "rms": 0.063, "level": -18, "at": 0.95, "loop": true, "fin": 0.12, "fout": 0.35, "pitch": 1.1, "on": "Mouth", "note": "the stream of air"},
+   {"id": 9125636088, "rms": 0.071, "level": -19, "at": 0.95, "from": 3, "loop": true, "fin": 0.2, "fout": 0.4, "pitch": 0.9, "on": "Mouth", "note": "cold whistle"},
+   {"id": 9114858178, "rms": 0.07, "level": -16, "at": 1.0, "loop": true, "fin": 0.2, "fout": 0.5, "pitch": 1.05, "on": "Mouth", "note": "everything freezing and cracking"}
+  ],
+  "breath_end": [
+   {"id": 9116496074, "rms": 0.026, "level": -27, "len": 1.4, "fout": 1, "pitch": 0.8, "on": "Mouth", "note": "last of the air"},
+   {"id": 9114863352, "rms": 0.09, "level": -22, "at": 0.1, "pitch": 0.9, "on": "Feet", "note": "bits of ice falling"}
+  ],
+  "slam": [
+   {"id": 9125467848, "rms": 0.046, "level": -21, "len": 0.8, "fout": 0.15, "pitch": 1.1, "on": "Mouth", "voice": true, "note": "growl while it rears"},
+   {"id": 9120780380, "rms": 0.103, "level": -24, "at": 0.35, "from": 0.6, "len": 0.5, "fin": 0.2, "fout": 0.1, "pitch": 0.8, "note": "coming down"},
+   {"id": 9116480331, "rms": 0.169, "level": -7, "at": 0.71, "from": 0.04, "pitch": 0.85, "on": "Feet", "note": "massive hit"},
+   {"id": 9125484367, "rms": 0.155, "level": -9, "at": 0.77, "len": 2.6, "fout": 1.5, "pitch": 0.85, "on": "Feet", "note": "boom and its tail"},
+   {"id": 9114858583, "rms": 0.206, "level": -15, "at": 0.78, "from": 0.15, "len": 1.8, "fout": 0.8, "pitch": 0.75, "on": "Feet", "note": "ground of ice splits"},
+   {"id": 9118586292, "rms": 0.07, "level": -20, "at": 0.95, "from": 1.2, "len": 2, "fin": 0.1, "fout": 1.2, "pitch": 0.85, "on": "Feet", "note": "debris"}
+  ],
+  "bite": [
+   {"id": 9116302511, "rms": 0.162, "level": -20, "from": 0.05, "len": 0.5, "fout": 0.2, "pitch": 0.85, "on": "Mouth", "voice": true, "note": "lunge"},
+   {"ids": [9125466992, 9125467298], "rms": 0.247, "level": -15, "at": 0.27, "pitch": 0.75, "on": "Mouth", "note": "jaws close"},
+   {"id": 9125467570, "rms": 0.191, "level": -21, "at": 0.29, "pitch": 0.6, "on": "Mouth", "note": "crunch"}
+  ],
+  "power": [
+   {"id": 9120057087, "rms": 0.391, "level": -17, "from": 0.6, "fout": 0.4, "pitch": 0.9, "note": "aura bursts out"},
+   {"id": 9112777364, "rms": 0.103, "level": -23, "at": 0.4, "loop": true, "fin": 0.8, "fout": 0.9, "note": "energy presence"},
+   {"id": 9125742262, "rms": 0.038, "level": -23, "at": 0.4, "loop": true, "fin": 0.8, "fout": 0.9, "pitch": 1.1, "note": "wind turning around it"},
+   {"id": 9119379079, "rms": 0.072, "level": -26, "at": 0.4, "loop": true, "fin": 1, "fout": 0.9, "note": "hiss of power, middle and high"}
+  ],
+  "dissolve": [
+   {"id": 9126101636, "rms": 0.088, "level": -18, "from": 2.6, "len": 2.2, "fout": 1.2, "pitch": 0.7, "on": "Mouth", "voice": true, "note": "last roar"},
+   {"id": 9114858583, "rms": 0.206, "level": -15, "from": 0.15, "fout": 0.5, "note": "cracks all over"},
+   {"id": 9114031948, "rms": 0.12, "level": -19, "at": 0.35, "from": 0.4, "pitch": 0.8, "note": "bursts into ice"}
+  ]
+ }
+}
